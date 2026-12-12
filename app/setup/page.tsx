@@ -27,6 +27,7 @@ const GROUPS: { label: string; items: Master[] }[] = [
     items: [
       { path: '/setup/supervisor-master', icon: '👷', title: 'Supervisor Master', desc: 'Supervisors and the articles they handle', api: '/api/supervisors' },
       { path: '/setup/customer-master',   icon: '🏢', title: 'Customer Master',   desc: 'Parties, contact and phone', api: '/api/customers' },
+      { path: '/setup/branch-unit-master', icon: '🏬', title: 'Branch & Unit Master', desc: 'Lab Indent: branches with their people, and units' },
       { path: '/setup/user-management',   icon: '🔐', title: 'User Management',   desc: 'Logins, roles and page permissions', api: '/api/users', adminOnly: true },
     ],
   },

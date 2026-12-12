@@ -9,6 +9,13 @@ export default function RequestedUnitPage() {
   const [unit,     setUnit]     = useState('all')
   const [saving,   setSaving]   = useState(false)
   const [toast,    setToast]    = useState('')
+  // units from Branch & Unit Master (the old fixed list until the master is set up)
+  const [unitList, setUnitList] = useState<string[]>(LAB_UNIT_OPTIONS)
+  useEffect(() => {
+    fetch('/api/lab-masters', { cache: 'no-store' }).then(r => r.json())
+      .then(j => { if (j.ok && j.units?.length) setUnitList(j.units.filter((u: any) => u.is_active !== false).map((u: any) => u.name)) })
+      .catch(() => {})
+  }, [])
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
@@ -56,7 +63,7 @@ export default function RequestedUnitPage() {
             style={{ padding: '6px 10px', fontSize: 12, border: '1px solid var(--border-medium)',
               borderRadius: 5, background: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
             <option value="all">All Units</option>
-            {LAB_UNIT_OPTIONS.map(u => <option key={u} value={u}>{u}</option>)}
+            {unitList.map(u => <option key={u} value={u}>{u}</option>)}
           </select>
           <button className="small" onClick={load}>⟳</button>
         </div>

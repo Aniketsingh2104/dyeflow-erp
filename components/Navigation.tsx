@@ -299,6 +299,7 @@ export default function Navigation() {
         { name: 'Colour Chemical Master', path: '/setup/colour-chemical-master' },
         { name: 'Shade Master', path: '/setup/shade-master' },
         { name: 'Holiday Master', path: '/setup/holiday-master' },
+        { name: 'Branch & Unit Master', path: '/setup/branch-unit-master' },
       ]
     },
   ]

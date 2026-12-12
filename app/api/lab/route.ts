@@ -3,6 +3,32 @@ import { guard } from '@/lib/access'
 import { dbSelect, dbSelectAll, dbInsert, dbUpdate, dbDelete, sb, auditLog, currentUsername } from '@/lib/supabase'
 import { requireAdmin } from '@/lib/auth'
 import { labNoKey } from '@/lib/labNo'
+import { partyKey, cleanName, noLabMasterTable } from '@/lib/labMasters'
+
+// Lab Indent: "Request Given By" must be a person from Branch & Unit Master —
+// the branch comes from that person; a party typed differently from Customer
+// Master ("shree balaji tex") is saved with the Master spelling.
+async function indentPeopleAndParty(payload: any): Promise<{ error?: string; patch: Record<string, any> }> {
+  const patch: Record<string, any> = {}
+  if (payload.requestGivenById !== undefined) {
+    const { data, error } = await dbSelect<any>('lab_branch_members',
+      { id: `eq.${payload.requestGivenById}`, limit: '1' }, 'id,name,is_active,lab_branches(name)')
+    if (error) return { error: noLabMasterTable(error), patch }
+    const m = data?.[0]
+    if (!m) return { error: 'Pick "Request Given By" from the list (Branch & Unit Master).', patch }
+    patch.request_given_by_id = m.id
+    patch.request_given_by = m.name
+    patch.branch = m.lab_branches?.name || null
+  }
+  if (payload.partyName !== undefined) {
+    const name = cleanName(payload.partyName)
+    if (!name) return { error: 'Party Name is required.', patch }
+    const { data: cust } = await dbSelectAll<any>('customers', { is_active: 'eq.true' }, 'name')
+    const hit = (cust || []).find((c: any) => partyKey(c.name) === partyKey(name))
+    patch.party_name = hit ? hit.name : name
+  }
+  return { patch }
+}
 
 export async function GET(req: NextRequest) {
   { const g = await guard(req, 'lab', 'GET'); if (g.deny) return g.deny }
@@ -94,19 +120,18 @@ export async function POST(req: NextRequest) {
   // ── Indents ──────────────────────────────────────────────────────────────
 
   if (action === 'create_indent') {
+    if (!payload.requestGivenById) return NextResponse.json({ ok: false, error: 'Pick "Request Given By" from the list.' }, { status: 400 })
+    const pp = await indentPeopleAndParty(payload)
+    if (pp.error) return NextResponse.json({ ok: false, error: pp.error }, { status: 400 })
     const { data, error, id: newId } = await insertWithNextId('lab_indents', 'LAB-IND-', 3, {
       unit:              payload.unit,
-      party_name:        payload.partyName,
       quality:           payload.quality,
       num_lab_dip:       parseInt(payload.numberOfLabDip) || 1,
-      request_given_by:  payload.requestGivenBy,
       order_status:      payload.orderStatus,
-      branch:            payload.branch,
-      light_source:      payload.lightSource,
-      light_source_other: payload.lightSourceOther || null,
       remarks:           payload.remarks || null,
       request_image:     payload.requestImage || null,
       closed:            false,
+      ...pp.patch,      // party_name, request_given_by(_id), branch
     })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     return NextResponse.json({ ok: true, data, id: newId })
@@ -114,15 +139,13 @@ export async function POST(req: NextRequest) {
 
   if (action === 'update_indent') {
     const patch: Record<string, any> = {}
+    const pp = await indentPeopleAndParty(payload)
+    if (pp.error) return NextResponse.json({ ok: false, error: pp.error }, { status: 400 })
+    Object.assign(patch, pp.patch)
     if (payload.unit              !== undefined) patch.unit               = payload.unit
-    if (payload.partyName         !== undefined) patch.party_name         = payload.partyName
     if (payload.quality           !== undefined) patch.quality            = payload.quality
     if (payload.numberOfLabDip    !== undefined) patch.num_lab_dip        = parseInt(payload.numberOfLabDip) || 1
-    if (payload.requestGivenBy    !== undefined) patch.request_given_by   = payload.requestGivenBy
     if (payload.orderStatus       !== undefined) patch.order_status       = payload.orderStatus
-    if (payload.branch            !== undefined) patch.branch             = payload.branch
-    if (payload.lightSource       !== undefined) patch.light_source       = payload.lightSource
-    if (payload.lightSourceOther  !== undefined) patch.light_source_other = payload.lightSourceOther
     if (payload.remarks           !== undefined) patch.remarks            = payload.remarks
     if (payload.requestImage      !== undefined) patch.request_image      = payload.requestImage
     if (payload.closed            !== undefined) patch.closed             = payload.closed

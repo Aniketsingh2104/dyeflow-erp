@@ -131,7 +131,7 @@ export default function LabRequestedPage() {
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1400 }}>
             <thead style={{ background: 'var(--bg-secondary)' }}>
               <tr>
-                {['Lab Request No','Indent No','Date','Unit','Party','Quality','Request Given By','Order Status','Branch','Light Source','Yarn Design','Shade/Pantone','Fastness','Fastness Remark','Other Remark','Issues','Sample Received','Parameters OK','Actions'].map(h => (
+                {['Lab Request No','Indent No','Date','Unit','Party','Quality','Request Given By','Order Status','Branch','Yarn Design','Shade/Pantone','Fastness','Fastness Remark','Other Remark','Issues','Sample Received','Parameters OK','Actions'].map(h => (
                   <th key={h} style={{ padding: '9px 12px', textAlign: 'left', fontSize: 10,
                     fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
                     letterSpacing: '0.05em', borderBottom: '1px solid var(--border-light)',
@@ -155,7 +155,6 @@ export default function LabRequestedPage() {
                   <td style={td}>{ind?.request_given_by || '-'}</td>
                   <td style={td}>{ind?.order_status || '-'}</td>
                   <td style={td}>{ind?.branch || '-'}</td>
-                  <td style={td}>{r.light_source === 'Other' ? (r.light_source_other || 'Other') : (r.light_source || '-')}</td>
                   <td style={td}>{r.yarn_design || '-'}</td>
                   <td style={td}>{r.shade_pantone || '-'}</td>
                   <td style={td}>{r.fastness_type || '-'}</td>

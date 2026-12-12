@@ -3,14 +3,19 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import {
   labApi, labPost, StatCard, IssuesModal,
-  LAB_UNIT_OPTIONS, LAB_ORDER_STATUS, LAB_LIGHT_SOURCE, LAB_BRANCHES, LAB_FASTNESS_TYPES,
+  LAB_ORDER_STATUS, LAB_FASTNESS_TYPES,
   genIndentId, genRequestId, genIssueId, fmtDateTime,
 } from '../_shared'
+import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
+import { labNoKey } from '@/lib/labNo'
+
+// party match: letters + digits only (same as the server — lib/labMasters.ts)
+const partyKey = (v: any) => labNoKey(String(v ?? '').replace(/\s+/g, ' ').trim())
 
 const BLANK_INDENT = {
   unit: '', partyName: '', quality: '', numberOfLabDip: '',
-  requestGivenBy: '', orderStatus: '', branch: '', lightSource: '',
-  lightSourceOther: '', remarks: '', requestImage: '',
+  requestGivenBy: '', requestGivenById: '', orderStatus: '', branch: '',
+  remarks: '', requestImage: '',
 }
 
 const BLANK_REQUEST = {
@@ -22,6 +27,11 @@ export default function LabIndentPage() {
   const [requests,  setRequests]  = useState<any[]>([])
   const [issues,    setIssues]    = useState<any[]>([])
   const [customers, setCustomers] = useState<string[]>([])
+  const [units,     setUnits]     = useState<any[]>([])
+  const [members,   setMembers]   = useState<any[]>([])
+  const [masterErr, setMasterErr] = useState('')
+  const [personText, setPersonText] = useState('')
+  const [imgBusy,   setImgBusy]   = useState('')
   const [loading,   setLoading]   = useState(true)
   const [saving,    setSaving]    = useState(false)
   const [toast,     setToast]     = useState('')
@@ -40,10 +50,13 @@ export default function LabIndentPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [res, custRes] = await Promise.all([
+      const [res, custRes, mRes] = await Promise.all([
         labApi(),
         fetch('/api/customers', { cache: 'no-store' }).then(r => r.json()),
+        fetch('/api/lab-masters', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' })),
       ])
+      if (mRes.ok) { setUnits(mRes.units || []); setMembers(mRes.members || []); setMasterErr('') }
+      else setMasterErr(mRes.error || 'Branch & Unit Master could not be loaded')
       if (res.ok) { setIndents(res.indents || []); setRequests(res.requests || []) }
       const allIssuesRes = await labApi({ type: 'issues' })
       if (allIssuesRes.ok) setIssues(allIssuesRes.data || [])
@@ -71,14 +84,12 @@ export default function LabIndentPage() {
   // ── Save indent ────────────────────────────────────────────────────────────
 
   const saveIndent = async () => {
+    if (!form.requestGivenById) { alert('Pick "Request Given By" from the list (Branch & Unit Master).'); return }
     if (!form.unit || !form.partyName.trim() || !form.quality.trim() ||
-        !form.numberOfLabDip || !form.requestGivenBy || !form.orderStatus ||
-        !form.branch || !form.lightSource) {
+        !form.numberOfLabDip || !form.orderStatus) {
       alert('Please fill all required fields.'); return
     }
-    if (form.lightSource === 'Other' && !form.lightSourceOther.trim()) {
-      alert('Please enter Other Light Source.'); return
-    }
+    if (imgBusy) { alert('Wait — the image is still uploading.'); return }
     setSaving(true)
     try {
       if (editingId) {
@@ -121,8 +132,6 @@ export default function LabIndentPage() {
         unit:      requestModal.unit,
         party:     requestModal.party_name,
         quality:   requestModal.quality,
-        lightSource: requestModal.light_source,
-        lightSourceOther: requestModal.light_source_other || '',
         ...reqForm,
       })
       if (!res.ok) { alert('Error: ' + res.error); return }
@@ -169,7 +178,7 @@ export default function LabIndentPage() {
         <StatCard label="With Image"        value={stats.withImg} color="var(--warning)" />
         <StatCard label="Pending Requests"  value={stats.pending} color="var(--purple)" />
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center' }}>
-          <button className="primary" onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT }); setIndentModal(true) }}>
+          <button className="primary" onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT }); setPersonText(''); setIndentModal(true) }}>
             + New Indent
           </button>
         </div>
@@ -191,7 +200,7 @@ export default function LabIndentPage() {
             <div style={{ fontSize: 32, marginBottom: 10 }}>📋</div>
             <div style={{ fontSize: 14, fontWeight: 600 }}>No lab indents yet</div>
             <button className="primary" style={{ marginTop: 14 }}
-              onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT }); setIndentModal(true) }}>
+              onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT }); setPersonText(''); setIndentModal(true) }}>
               + Create First Indent
             </button>
           </div>
@@ -199,7 +208,7 @@ export default function LabIndentPage() {
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1100 }}>
             <thead style={{ background: 'var(--bg-secondary)' }}>
               <tr>
-                {['Indent No','Date','Unit','Party','Quality','LabDIP','Requested','Pending','Status','Branch','Light','Remarks','Actions'].map(h => (
+                {['Indent No','Date','Unit','Party','Quality','LabDIP','Requested','Pending','Status','Given By','Branch','Image','Remarks','Actions'].map(h => (
                   <th key={h} style={{ padding: '9px 12px', textAlign: 'left', fontSize: 10,
                     fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
                     letterSpacing: '0.05em', borderBottom: '1px solid var(--border-light)',
@@ -231,8 +240,13 @@ export default function LabIndentPage() {
                         {indent.closed ? 'Closed' : 'Open'}
                       </span>
                     </td>
+                    <td style={td}>{indent.request_given_by || '-'}</td>
                     <td style={td}>{indent.branch}</td>
-                    <td style={td}>{indent.light_source === 'Other' ? (indent.light_source_other || 'Other') : indent.light_source}</td>
+                    <td style={td}>{indent.request_image
+                      ? <a href={imageUrl(indent.request_image)} target="_blank" rel="noreferrer" title="Open full image">
+                          <img src={imageUrl(indent.request_image)} alt="" loading="lazy"
+                            style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--border-light)', display: 'block' }} /></a>
+                      : '-'}</td>
                     <td style={{ ...td, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}>{indent.remarks || '-'}</td>
                     <td style={{ ...td, whiteSpace: 'nowrap' }}>
                       <button className="xs primary" disabled={indent.closed || pending === 0}
@@ -245,11 +259,13 @@ export default function LabIndentPage() {
                           setEditingId(indent.id)
                           setForm({
                             unit: indent.unit, partyName: indent.party_name, quality: indent.quality,
-                            numberOfLabDip: String(indent.num_lab_dip), requestGivenBy: indent.request_given_by,
-                            orderStatus: indent.order_status, branch: indent.branch, lightSource: indent.light_source,
-                            lightSourceOther: indent.light_source_other || '', remarks: indent.remarks || '',
+                            numberOfLabDip: String(indent.num_lab_dip), requestGivenBy: indent.request_given_by || '',
+                            requestGivenById: indent.request_given_by_id
+                              || members.find(m => m.name.toLowerCase() === String(indent.request_given_by || '').trim().toLowerCase())?.id || '',
+                            orderStatus: indent.order_status, branch: indent.branch || '', remarks: indent.remarks || '',
                             requestImage: indent.request_image || '',
                           })
+                          setPersonText(indent.request_given_by || '')
                           setIndentModal(true)
                         }}>
                         Edit
@@ -276,56 +292,105 @@ export default function LabIndentPage() {
               <span className="modal-title">{editingId ? `Edit ${editingId}` : 'New Lab Indent'}</span>
               <button className="small" onClick={() => setIndentModal(false)}>✕</button>
             </div>
+            {masterErr && <div style={{ background: '#FEE2E2', color: '#991B1B', borderRadius: 6, padding: '6px 10px', fontSize: 12, marginBottom: 10 }}>⚠ {masterErr}</div>}
             <div className="form-grid" style={{ marginBottom: 14 }}>
-              {([
-                ['unit','Unit','select'],['partyName','Party Name','datalist'],
-                ['quality','Quality','text'],['numberOfLabDip','No. of LabDIP','number'],
-                ['requestGivenBy','Request Given By','text'],['orderStatus','Order Status','select3'],
-                ['branch','Branch','select4'],['lightSource','Light Source','select5'],
-              ] as [string,string,string][]).map(([key, label, type]) => (
-                <div key={key} className="form-group">
-                  <label>{label} *</label>
-                  {type === 'select' ? (
-                    <select value={(form as any)[key]} onChange={e => setForm(p => ({ ...p, [key]: e.target.value }))}>
-                      <option value="">Choose</option>
-                      {LAB_UNIT_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}
-                    </select>
-                  ) : type === 'select3' ? (
-                    <select value={(form as any)[key]} onChange={e => setForm(p => ({ ...p, [key]: e.target.value }))}>
-                      <option value="">Choose</option>
-                      {LAB_ORDER_STATUS.map(o => <option key={o} value={o}>{o}</option>)}
-                    </select>
-                  ) : type === 'select4' ? (
-                    <select value={(form as any)[key]} onChange={e => setForm(p => ({ ...p, [key]: e.target.value }))}>
-                      <option value="">Choose</option>
-                      {LAB_BRANCHES.map(o => <option key={o} value={o}>{o}</option>)}
-                    </select>
-                  ) : type === 'select5' ? (
-                    <select value={(form as any)[key]} onChange={e => setForm(p => ({ ...p, [key]: e.target.value }))}>
-                      <option value="">Choose</option>
-                      {LAB_LIGHT_SOURCE.map(o => <option key={o} value={o}>{o}</option>)}
-                    </select>
-                  ) : type === 'datalist' ? (
-                    <>
-                      <input list="party-list" value={(form as any)[key]} placeholder={label}
-                        onChange={e => setForm(p => ({ ...p, [key]: e.target.value }))} />
-                      <datalist id="party-list">
-                        {customers.map(c => <option key={c} value={c} />)}
-                      </datalist>
-                    </>
-                  ) : (
-                    <input type={type} value={(form as any)[key]} placeholder={label}
-                      onChange={e => setForm(p => ({ ...p, [key]: e.target.value }))} />
-                  )}
-                </div>
-              ))}
-              {form.lightSource === 'Other' && (
-                <div className="form-group">
-                  <label>Other Light Source *</label>
-                  <input value={form.lightSourceOther}
-                    onChange={e => setForm(p => ({ ...p, lightSourceOther: e.target.value }))} />
-                </div>
-              )}
+              <div className="form-group">
+                <label>Request Given By *</label>
+                <input list="lab-people" value={personText} placeholder="Type to search a person"
+                  onChange={e => {
+                    const t = e.target.value
+                    setPersonText(t)
+                    const m = members.find(x => x.is_active !== false && x.name.toLowerCase() === t.trim().toLowerCase())
+                    setForm(p => ({ ...p, requestGivenBy: m ? m.name : '', requestGivenById: m ? m.id : '', branch: m ? m.branch_name : '' }))
+                  }} />
+                <datalist id="lab-people">
+                  {members.filter(m => m.is_active !== false).map(m => (
+                    <option key={m.id} value={m.name}>{[m.designation, m.branch_name].filter(Boolean).join(' · ')}</option>
+                  ))}
+                </datalist>
+                {personText && !form.requestGivenById && (
+                  <div style={{ fontSize: 11, color: '#B45309', marginTop: 3 }}>
+                    Not in the list — <a href="/setup/branch-unit-master" target="_blank" rel="noreferrer">add them in Branch &amp; Unit Master</a>, then pick here.
+                  </div>
+                )}
+              </div>
+              <div className="form-group">
+                <label>Branch</label>
+                <input value={form.branch} disabled placeholder="Fills from the person" style={{ background: 'var(--bg-secondary)' }} />
+              </div>
+              <div className="form-group">
+                <label>Unit *</label>
+                <select value={form.unit} onChange={e => setForm(p => ({ ...p, unit: e.target.value }))}>
+                  <option value="">Choose</option>
+                  {units.filter(u => u.is_active !== false || u.name === form.unit).map(u => <option key={u.id} value={u.name}>{u.name}</option>)}
+                  {form.unit && !units.some(u => u.name === form.unit) && <option value={form.unit}>{form.unit}</option>}
+                </select>
+              </div>
+              <div className="form-group">
+                <label>Party Name *</label>
+                <input list="party-list" value={form.partyName} placeholder="Party Name"
+                  onChange={e => setForm(p => ({ ...p, partyName: e.target.value }))}
+                  onBlur={() => {
+                    const hit = customers.find(c => partyKey(c) === partyKey(form.partyName))
+                    if (hit && hit !== form.partyName) setForm(p => ({ ...p, partyName: hit }))
+                  }} />
+                <datalist id="party-list">
+                  {customers.map(c => <option key={c} value={c} />)}
+                </datalist>
+                {form.partyName.trim() && (customers.some(c => partyKey(c) === partyKey(form.partyName))
+                  ? <div style={{ fontSize: 11, color: '#065F46', marginTop: 3 }}>✓ In Customer Master</div>
+                  : <div style={{ fontSize: 11, color: '#B45309', marginTop: 3 }}>⚠ New party — will be suggested to Customer Master</div>)}
+              </div>
+              <div className="form-group">
+                <label>Quality *</label>
+                <input value={form.quality} placeholder="Quality" onChange={e => setForm(p => ({ ...p, quality: e.target.value }))} />
+              </div>
+              <div className="form-group">
+                <label>No. of LabDIP *</label>
+                <input type="number" min={1} value={form.numberOfLabDip} placeholder="No. of LabDIP"
+                  onChange={e => setForm(p => ({ ...p, numberOfLabDip: e.target.value }))} />
+              </div>
+              <div className="form-group">
+                <label>Order Status *</label>
+                <select value={form.orderStatus} onChange={e => setForm(p => ({ ...p, orderStatus: e.target.value }))}>
+                  <option value="">Choose</option>
+                  {LAB_ORDER_STATUS.map(o => <option key={o} value={o}>{o}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="form-group" style={{ marginBottom: 14 }}>
+              <label>Image <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}>(optional — made smaller before upload)</span></label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                {form.requestImage && (
+                  <a href={imageUrl(form.requestImage)} target="_blank" rel="noreferrer">
+                    <img src={imageUrl(form.requestImage)} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--border-light)' }} />
+                  </a>
+                )}
+                <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }}
+                  onChange={async e => {
+                    const f = e.target.files?.[0]; e.target.value = ''
+                    if (!f) return
+                    try {
+                      setImgBusy('Making the image smaller…')
+                      const blob = await compressImage(f)
+                      setImgBusy(`Uploading ${fmtKB(blob.size)} (was ${fmtKB(f.size)})…`)
+                      const fd = new FormData()
+                      fd.append('file', blob, blob.type === 'image/webp' ? 'image.webp' : blob.type === 'image/png' ? 'image.png' : 'image.jpg')
+                      const r = await fetch('/api/lab/image', { method: 'POST', body: fd }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+                      if (!r.ok) { alert('Image not uploaded: ' + (r.error || 'Unknown error')); return }
+                      setForm(p => ({ ...p, requestImage: r.path }))
+                      showToast(`✓ Image added (${fmtKB(blob.size)}, was ${fmtKB(f.size)})`)
+                    } catch (err: any) { alert(err?.message || 'Image could not be read.') }
+                    finally { setImgBusy('') }
+                  }} />
+                <button type="button" className="small" disabled={!!imgBusy} onClick={() => fileRef.current?.click()}>
+                  {form.requestImage ? '🔁 Change image' : '📷 Add image'}
+                </button>
+                {form.requestImage && !imgBusy && (
+                  <button type="button" className="small" onClick={() => setForm(p => ({ ...p, requestImage: '' }))}>Remove</button>
+                )}
+                {imgBusy && <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{imgBusy}</span>}
+              </div>
             </div>
             <div className="form-group" style={{ marginBottom: 14 }}>
               <label>Remarks</label>
@@ -336,7 +401,7 @@ export default function LabIndentPage() {
               <button className="primary" onClick={saveIndent} disabled={saving}>
                 {saving ? 'Saving…' : editingId ? '✓ Update' : '✓ Save Indent'}
               </button>
-              <button onClick={() => setForm({ ...BLANK_INDENT })}>Reset</button>
+              <button onClick={() => { setForm({ ...BLANK_INDENT }); setPersonText('') }}>Reset</button>
             </div>
           </div>
         </div>
@@ -358,7 +423,7 @@ export default function LabIndentPage() {
             <div className="form-grid" style={{ marginBottom: 14 }}>
               {[['Unit', requestModal.unit],['Party', requestModal.party_name],
                 ['Quality', requestModal.quality],
-                ['Light Source', requestModal.light_source === 'Other' ? (requestModal.light_source_other || 'Other') : requestModal.light_source]
+                ['Branch', requestModal.branch],
               ].map(([l, v]) => (
                 <div key={l} className="form-group">
                   <label>{l}</label>

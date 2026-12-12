@@ -107,6 +107,7 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/setup/colour-chemical-master',label: 'Colour Chemical Master',  group: 'Setup' },
   { path: '/setup/shade-master',          label: 'Shade Master',            group: 'Setup' },
   { path: '/setup/holiday-master',        label: 'Holiday Master',          group: 'Setup' },
+  { path: '/setup/branch-unit-master',    label: 'Branch & Unit Master',    group: 'Setup' },
   { path: '/mobile',                      label: 'Mobile / Floor View',     group: 'Other' },
   { path: '/leave/approve',               label: 'Approve Leave Requests',  group: 'Other' },
 ]

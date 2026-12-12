@@ -57,6 +57,9 @@ export const POLICY: Record<string, Record<string, Rule>> = {
   // Leave Requests: every staff login may ask / cancel its own; approving is
   // checked in the route (admin or Edit on '/leave/approve')
   leave: { GET: 'staff', POST: 'staff' },
+  // Branch & Unit Master (Lab Indent people) · Customer Master suggestions from Lab Indents
+  'lab-masters':       { GET: 'staff', POST: { edit: ['/setup/branch-unit-master'] } },
+  'party-suggestions': { GET: 'staff', POST: { edit: ['/setup/customer-master'] } },
   orders: {
     GET: 'staff',
     create: { edit: ['/orders', '/pending-approvals', '/import'] },

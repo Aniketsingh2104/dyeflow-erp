@@ -2,6 +2,48 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react'
 import * as XLSX from 'xlsx'
+import { usePageEdit } from '@/components/PageGuard'
+
+// Party names typed on Lab Indents that are not in this Master (/api/party-suggestions)
+function PartySuggestions({ onAdded }: { onAdded: () => void }) {
+  const { canEdit } = usePageEdit()
+  const [list, setList] = useState<any[]>([])
+  const [busy, setBusy] = useState('')
+  const load = useCallback(async () => {
+    const r = await fetch('/api/party-suggestions', { cache: 'no-store' }).then(x => x.json()).catch(() => null)
+    if (r?.ok) setList(r.data || [])
+  }, [])
+  useEffect(() => { load() }, [load])
+  if (!list.length) return null
+  const act = async (action: 'add' | 'ignore', name: string) => {
+    setBusy(name)
+    try {
+      const r = await fetch('/api/party-suggestions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, name }) })
+        .then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+      if (!r.ok) { alert(r.error || 'Failed'); return }
+      await load()
+      if (action === 'add') onAdded()
+    } finally { setBusy('') }
+  }
+  return (
+    <div style={{ background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: 10, padding: '12px 16px', marginBottom: 14 }}>
+      <div style={{ fontSize: 14, fontWeight: 700, color: '#92400E', marginBottom: 4 }}>💡 Parties used in Lab Indents but not in Master ({list.length})</div>
+      <div style={{ fontSize: 12, color: '#78350F', marginBottom: 8 }}>Add them here, or Ignore a name that is a typo / one-off.</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 220, overflowY: 'auto' }}>
+        {list.map(p => (
+          <div key={p.key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, background: '#fff', borderRadius: 6, padding: '5px 10px' }}>
+            <strong style={{ flex: 1 }}>{p.name}</strong>
+            <span style={{ fontSize: 11, color: '#92400E' }}>{p.count} indent{p.count === 1 ? '' : 's'}</span>
+            {canEdit && <>
+              <button className="xs primary" disabled={!!busy} onClick={() => act('add', p.name)}>{busy === p.name ? '…' : '+ Add'}</button>
+              <button className="xs" disabled={!!busy} onClick={() => act('ignore', p.name)}>Ignore</button>
+            </>}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
 
 interface Customer { id: string; name: string; contact?: string; phone?: string }
 
@@ -159,6 +201,8 @@ export default function CustomerMasterPage() {
           {toast}
         </div>
       )}
+
+      <PartySuggestions onAdded={() => { load(); showToast('✓ Party added to Customer Master') }} />
 
       {/* Import */}
       <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 10, padding: '14px 18px', marginBottom: 14 }}>
