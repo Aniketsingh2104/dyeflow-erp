@@ -260,6 +260,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true })
   }
 
+  // Set a few FMS fields of one request without touching the others (two
+  // cells of the same row saved one after the other can't wipe each other).
+  if (action === 'merge_fms') {
+    if (!id || !payload.fmsPatch || typeof payload.fmsPatch !== 'object') return NextResponse.json({ ok: false, error: 'id and fmsPatch required' }, { status: 400 })
+    const { data: rows, error: e1 } = await dbSelect<any>('lab_requests', { id: `eq.${id}`, limit: '1' }, 'id,fms_data')
+    if (e1) return NextResponse.json({ ok: false, error: e1 }, { status: 500 })
+    if (!rows?.[0]) return NextResponse.json({ ok: false, error: 'Request not found' }, { status: 404 })
+    const merged = { ...(rows[0].fms_data || {}), ...payload.fmsPatch }
+    const { error } = await dbUpdate('lab_requests', { id }, { fms_data: merged })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    return NextResponse.json({ ok: true, fms_data: merged })
+  }
+
   if (action === 'update_request') {
     const patch: Record<string, any> = {}
     if (payload.fmsData   !== undefined) patch.fms_data   = payload.fmsData

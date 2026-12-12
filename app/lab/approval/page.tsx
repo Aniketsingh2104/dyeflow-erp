@@ -135,7 +135,7 @@ export default function LabApprovalPage() {
                     <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 10,
                       background: 'var(--success)', color: '#fff' }}>{fd.approvedLabNumber || '-'}</span>
                   </td>
-                  <td style={td}>{fd.deliveryDate || '-'}</td>
+                  <td style={td}>{fd.deliveryDate ? String(fd.deliveryDate).slice(0, 10).split('-').reverse().join('/') : '-'}</td>
                   <td style={td}>{fd.lValue || '-'}</td>
                   <td style={td}>{fd.aValue || '-'}</td>
                   <td style={td}>{fd.bValue || '-'}</td>

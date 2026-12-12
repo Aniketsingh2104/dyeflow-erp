@@ -15,9 +15,10 @@
 //   3. 1st Submission: Planned = Delivery Date value written + first_submission_days.
 //   4. Lab Approval: Planned = 1st Submission's Actual + lab_approval_days.
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime } from '../_shared'
 import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
+import SheetCell, { ymdToDmy } from '@/components/SheetCell'
 
 function delay(planned: Date | null, actualIso: string | undefined | null, now: number): string {
   if (!planned) return '-'
@@ -98,6 +99,23 @@ export default function LabFmsPage() {
   const patchFmsData = async (r: any, extra: Record<string, any>) => {
     const payload = { ...(r.fms_data || {}), ...extra }
     return labPost({ action: 'update_request', id: r.id, fmsData: payload })
+  }
+
+  // Excel-like cells (Chart No, Delivery Date): only the changed field is sent;
+  // saves of one row run one after another; the row updates in place (no reload).
+  const rowChain = useRef<Record<string, Promise<any>>>({})
+  const saveCell = (r: any, field: 'chartNumber' | 'deliveryDate', value: string): Promise<boolean> => {
+    const fmsPatch: Record<string, any> = { [field]: value || null }
+    if (field === 'deliveryDate') fmsPatch.deliveryDateEnteredAt = value ? new Date().toISOString() : null
+    const run = async () => {
+      const res = await labPost({ action: 'merge_fms', id: r.id, fmsPatch })
+      if (!res.ok) { alert(`${field === 'chartNumber' ? 'Chart No' : 'Delivery Date'} not saved: ${res.error || 'Unknown error'}`); return false }
+      setRequests(prev => prev.map(x => x.id === r.id ? { ...x, fms_data: res.fms_data } : x))
+      return true
+    }
+    const p = (rowChain.current[r.id] || Promise.resolve()).then(run, run)
+    rowChain.current[r.id] = p
+    return p
   }
 
   const startEdit = (id: string, field: string, currentValue: string) => {
@@ -429,37 +447,14 @@ export default function LabFmsPage() {
                   <td style={{ ...td, maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.fastness_remark || '-'}</td>
                   <td style={{ ...td, maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.other_remark || '-'}</td>
 
-                  {/* Chart No — inline editable, plain field */}
-                  <td style={{ ...td, whiteSpace: 'normal', minWidth: 120 }}>
-                    {editingField === `${r.id}::chartNumber` ? (
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        <input autoFocus value={editValue} onChange={e => setEditValue(e.target.value)}
-                          onKeyDown={e => { if (e.key === 'Enter') saveField(r, 'chartNumber'); if (e.key === 'Escape') setEditingField(null) }}
-                          style={{ fontSize: 11, padding: '3px 6px', width: 90, border: '1px solid var(--border-medium)', borderRadius: 4 }} />
-                        <button className="xs" disabled={saving} onClick={() => saveField(r, 'chartNumber')}>✓</button>
-                      </div>
-                    ) : (
-                      <span style={{ cursor: 'pointer', fontWeight: fd.chartNumber ? 700 : 400 }}
-                        onClick={() => startEdit(r.id, 'chartNumber', fd.chartNumber)}>
-                        {fd.chartNumber || <span style={{ color: 'var(--text-tertiary)' }}>+ Enter</span>}
-                      </span>
-                    )}
+                  {/* Chart No / Delivery Date — Excel-like cells: type, Enter → next row */}
+                  <td style={{ ...td, padding: '4px 6px' }}>
+                    <SheetCell column="chartNumber" value={fd.chartNumber} placeholder="Chart no" width={100}
+                      onSave={v => saveCell(r, 'chartNumber', v)} />
                   </td>
-
-                  {/* Delivery Date — inline editable, plain field right beside Chart No */}
-                  <td style={{ ...td, whiteSpace: 'normal', minWidth: 130 }}>
-                    {editingField === `${r.id}::deliveryDate` ? (
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        <input autoFocus type="date" value={editValue} onChange={e => setEditValue(e.target.value)}
-                          style={{ fontSize: 11, padding: '3px 6px', border: '1px solid var(--border-medium)', borderRadius: 4 }} />
-                        <button className="xs" disabled={saving} onClick={() => saveField(r, 'deliveryDate')}>✓</button>
-                      </div>
-                    ) : (
-                      <span style={{ cursor: 'pointer', fontWeight: fd.deliveryDate ? 700 : 400 }}
-                        onClick={() => startEdit(r.id, 'deliveryDate', fd.deliveryDate)}>
-                        {fd.deliveryDate || <span style={{ color: 'var(--text-tertiary)' }}>+ Enter</span>}
-                      </span>
-                    )}
+                  <td style={{ ...td, padding: '4px 6px' }}>
+                    <SheetCell column="deliveryDate" kind="date" value={fd.deliveryDate} placeholder="dd/mm/yyyy" width={100}
+                      onSave={v => saveCell(r, 'deliveryDate', v)} />
                   </td>
 
                   {/* Fabric Required — Yes/No, then Supervisor dropdown if Yes */}
@@ -499,7 +494,7 @@ export default function LabFmsPage() {
 
                   {/* 2. Delivery Date Entry — Done only once BOTH Chart No + Delivery Date are set */}
                   <td style={{ ...td, background: '#C8E6C9' }}>{dPlanned ? fmtDateTime(dPlanned.toISOString()) : '-'}</td>
-                  <td style={{ ...td, background: '#C8E6C9', fontWeight: 700, color: '#1B5E20' }}>{fd.deliveryDate || '-'}</td>
+                  <td style={{ ...td, background: '#C8E6C9', fontWeight: 700, color: '#1B5E20' }}>{fd.deliveryDate ? ymdToDmy(fd.deliveryDate) : '-'}</td>
                   <td style={{ ...td, background: '#C8E6C9', textAlign: 'center' }}>{deliveryDone ? '✓' : '-'}</td>
                   <td style={{ ...td, background: '#C8E6C9',
                     color: !deliveryDone && dPlanned && now > dPlanned.getTime() ? 'var(--danger)' : 'inherit' }}>

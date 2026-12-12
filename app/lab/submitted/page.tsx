@@ -196,7 +196,7 @@ export default function LabSubmittedPage() {
                   <td style={{ ...td, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.fastness_remark || '-'}</td>
                   <td style={{ ...td, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.other_remark || '-'}</td>
                   <td style={{ ...td, fontWeight: 700, color: 'var(--success)' }}>{fd.chartNumber || '-'}</td>
-                  <td style={td}>{fd.deliveryDate || '-'}</td>
+                  <td style={td}>{fd.deliveryDate ? String(fd.deliveryDate).slice(0, 10).split('-').reverse().join('/') : '-'}</td>
                   <td style={{ ...td, whiteSpace: 'normal', minWidth: 100 }}>
                     {fd.labNumbers?.length > 0 ? (
                       <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>

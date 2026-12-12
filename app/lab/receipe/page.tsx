@@ -209,7 +209,7 @@ export default function LabRecipePage() {
                   <td style={td}>{fd.aValue || '-'}</td>
                   <td style={td}>{fd.bValue || '-'}</td>
                   <td style={{ ...td, fontWeight: 700, color: parseFloat(fd.deValue) <= 1 ? 'var(--success)' : 'var(--warning)' }}>{fd.deValue || '-'}</td>
-                  <td style={td}>{fd.deliveryDate || '-'}</td>
+                  <td style={td}>{fd.deliveryDate ? String(fd.deliveryDate).slice(0, 10).split('-').reverse().join('/') : '-'}</td>
                 </tr>
                 )
               })}
