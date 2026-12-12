@@ -12,11 +12,13 @@ export default function LabRequestedPage() {
   const [toast,    setToast]    = useState('')
   const [issuesModal, setIssuesModal] = useState<string|null>(null)
   const [filter,   setFilter]   = useState('')
+  const [busyIds,  setBusyIds]  = useState<Set<string>>(new Set())   // rows being saved (only these wait)
+  const [picked,   setPicked]   = useState<Set<string>>(new Set())   // ticked rows for the bulk buttons
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (silent: boolean | unknown = false) => {
+    if (silent !== true) setLoading(true)
     try {
       const [reqRes, issRes, indRes] = await Promise.all([
         labApi({ type: 'requests', recheck: '0' }),
@@ -31,7 +33,7 @@ export default function LabRequestedPage() {
 
   useEffect(() => {
     load()
-    const h = () => load()
+    const h = () => load(true)
     window.addEventListener('dyeflow-db-updated', h)
     return () => window.removeEventListener('dyeflow-db-updated', h)
   }, [load])
@@ -42,6 +44,10 @@ export default function LabRequestedPage() {
         r.party?.toLowerCase().includes(filter.toLowerCase()))
     : pending
 
+  const pickedShown = filtered.filter(r => picked.has(r.id))
+  const allPicked = filtered.length > 0 && filtered.every(r => picked.has(r.id))
+  const togglePick = (id: string) => setPicked(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
+
   const openCount = (reqId: string) => issues.filter(i => i.request_id === reqId && !i.solved).length
 
   const indentById = (id: string) => indents.find(ind => ind.id === id)
@@ -49,25 +55,37 @@ export default function LabRequestedPage() {
   // Two independent confirmations — request only moves to FMS once BOTH are
   // marked. No window.confirm dialog here (matches Greige Register's ERP✓/
   // Sikka✓ one-click pattern, and avoids the confirm-shadowing class of bug).
-  const markSampleReceived = async (id: string) => {
-    setSaving(true)
+  // Tick at once on screen, save in the background (no full reload): only the
+  // rows being saved wait, every other button stays usable. Works for one row
+  // or for all ticked rows. A failed save puts the rows back.
+  const mark = async (field: 'sample_received' | 'parameters_ok', ids: string[]) => {
+    ids = ids.filter(x => !busyIds.has(x) && !requests.find(r => r.id === x)?.[field])
+    if (!ids.length) return
+    const at = new Date().toISOString()
+    const before = new Map(requests.filter(r => ids.includes(r.id)).map(r => [r.id, r]))
+    setRequests(prev => prev.map(r => ids.includes(r.id) ? { ...r, [field]: true, [`${field}_at`]: at } : r))
+    setBusyIds(prev => new Set([...prev, ...ids]))
+    setPicked(prev => { const n = new Set(prev); ids.forEach(x => n.delete(x)); return n })
     try {
-      const res = await labPost({ action: 'mark_sample_received', id })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      showToast(res.movedToFms ? '✓ Sample Received — both confirmed, moved to FMS' : '✓ Sample Received')
-      load()
-    } finally { setSaving(false) }
+      const res = await labPost({ action: field === 'sample_received' ? 'mark_sample_received' : 'mark_parameters_ok', ids })
+      if (!res.ok) {
+        setRequests(prev => prev.map(r => before.get(r.id) || r))
+        alert('Not saved: ' + (res.error || 'Unknown error')); return
+      }
+      const moved = new Set<string>(res.movedIds || [])
+      setRequests(prev => prev.map(r => !ids.includes(r.id) ? r
+        : { ...r, [`${field}_at`]: res.at || at, ...(moved.has(r.id) ? { confirmed: true, confirmed_at: res.at || at } : {}) }))
+      const label = field === 'sample_received' ? 'Sample Received' : 'Parameters OK'
+      showToast(`✓ ${label}${ids.length > 1 ? ` · ${ids.length} requests` : ''}${moved.size ? ` — ${moved.size} moved to FMS (both done)` : ''}`)
+    } catch {
+      setRequests(prev => prev.map(r => before.get(r.id) || r))
+      alert('Not saved: network error')
+    } finally {
+      setBusyIds(prev => { const n = new Set(prev); ids.forEach(x => n.delete(x)); return n })
+    }
   }
-
-  const markParametersOk = async (id: string) => {
-    setSaving(true)
-    try {
-      const res = await labPost({ action: 'mark_parameters_ok', id })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      showToast(res.movedToFms ? '✓ Parameters OK — both confirmed, moved to FMS' : '✓ Parameters OK')
-      load()
-    } finally { setSaving(false) }
-  }
+  const markSampleReceived = (id: string) => mark('sample_received', [id])
+  const markParametersOk  = (id: string) => mark('parameters_ok', [id])
 
   const toggleIssue = async (id: string) => {
     await labPost({ action: 'toggle_issue', id, solved: !issues.find((i: any) => i.id === id)?.solved })
@@ -118,7 +136,15 @@ export default function LabRequestedPage() {
             border: '1px solid var(--border-medium)', borderRadius: 5,
             background: 'var(--bg-primary)', color: 'var(--text-primary)' }} />
         {filter && <button className="xs" onClick={() => setFilter('')}>✕</button>}
-        <button className="small" onClick={load} style={{ marginLeft: 'auto' }}>⟳</button>
+        {pickedShown.length > 0 && <>
+          <span style={{ fontSize: 12, fontWeight: 600, marginLeft: 8 }}>{pickedShown.length} selected</span>
+          <button className="small primary" disabled={!pickedShown.some(r => !r.sample_received)}
+            onClick={() => mark('sample_received', pickedShown.map(r => r.id))}>✓ Sample Received ({pickedShown.filter(r => !r.sample_received).length})</button>
+          <button className="small primary" disabled={!pickedShown.some(r => !r.parameters_ok)}
+            onClick={() => mark('parameters_ok', pickedShown.map(r => r.id))}>✓ Parameters OK ({pickedShown.filter(r => !r.parameters_ok).length})</button>
+          <button className="xs" onClick={() => setPicked(new Set())}>Clear</button>
+        </>}
+        <button className="small" onClick={() => load()} style={{ marginLeft: 'auto' }}>⟳</button>
       </div>
 
       <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
@@ -131,6 +157,10 @@ export default function LabRequestedPage() {
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1400 }}>
             <thead style={{ background: 'var(--bg-secondary)' }}>
               <tr>
+                <th style={{ padding: '9px 8px', borderBottom: '1px solid var(--border-light)', width: 30 }}>
+                  <input type="checkbox" checked={allPicked} title="Select all shown" style={{ width: 'auto', margin: 0, cursor: 'pointer' }}
+                    onChange={e => setPicked(e.target.checked ? new Set(filtered.map(r => r.id)) : new Set())} />
+                </th>
                 {['Lab Request No','Indent No','Date','Unit','Party','Quality','Request Given By','Order Status','Branch','Light Source','Yarn Design','Shade/Pantone','Fastness','Fastness Remark','Other Remark','Issues','Sample Received','Parameters OK','Actions'].map(h => (
                   <th key={h} style={{ padding: '9px 12px', textAlign: 'left', fontSize: 10,
                     fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
@@ -146,6 +176,9 @@ export default function LabRequestedPage() {
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>
+                  <td style={{ padding: '10px 8px' }}>
+                    <input type="checkbox" checked={picked.has(r.id)} onChange={() => togglePick(r.id)} style={{ width: 'auto', margin: 0, cursor: 'pointer' }} />
+                  </td>
                   <td style={{ ...td, fontWeight: 700, color: 'var(--accent)' }}>{r.id}</td>
                   <td style={td}>{r.indent_id || '-'}</td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.created_at)}</td>
@@ -170,16 +203,16 @@ export default function LabRequestedPage() {
                   </td>
                   <td style={td}>
                     {r.sample_received ? (
-                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)' }}>✓ {fmtDateTime(r.sample_received_at)}</span>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.sample_received_at)}</span>
                     ) : (
-                      <button className="xs primary" disabled={saving} onClick={() => markSampleReceived(r.id)}>Sample Received</button>
+                      <button className="xs primary" onClick={() => markSampleReceived(r.id)}>Sample Received</button>
                     )}
                   </td>
                   <td style={td}>
                     {r.parameters_ok ? (
-                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)' }}>✓ {fmtDateTime(r.parameters_ok_at)}</span>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.parameters_ok_at)}</span>
                     ) : (
-                      <button className="xs primary" disabled={saving} onClick={() => markParametersOk(r.id)}>Parameters OK</button>
+                      <button className="xs primary" onClick={() => markParametersOk(r.id)}>Parameters OK</button>
                     )}
                   </td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>

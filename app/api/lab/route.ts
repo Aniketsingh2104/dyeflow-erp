@@ -179,24 +179,31 @@ export async function POST(req: NextRequest) {
 
   // Two independent confirmations — request only moves to FMS (confirmed=true)
   // once BOTH sample_received and parameters_ok are true.
+  // One click or many (ids[]): one update for all rows, then one more that
+  // confirms (moves to FMS) the rows that now have BOTH ticks.
   if (action === 'mark_sample_received' || action === 'mark_parameters_ok') {
-    const { data: existing } = await dbSelect('lab_requests', { id: `eq.${id}` })
-    const reqRow = existing?.[0]
-    if (!reqRow) return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
-
+    const ids: string[] = (Array.isArray(payload.ids) ? payload.ids : [id]).map(String).filter(Boolean)
+    if (!ids.length) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    if (ids.length > 500) return NextResponse.json({ ok: false, error: 'Too many at once (max 500)' }, { status: 400 })
     const field = action === 'mark_sample_received' ? 'sample_received' : 'parameters_ok'
     const now = new Date().toISOString()
-    const { error } = await dbUpdate('lab_requests', { id }, { [field]: true, [`${field}_at`]: now })
+    const inList = `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})`
+    // only rows not ticked yet get the time (a second click keeps the first time)
+    const { data: upd, error } = await sb<any[]>('/lab_requests', {
+      method: 'PATCH', params: { id: inList, [field]: 'not.is.true', select: 'id' },
+      body: JSON.stringify({ [field]: true, [`${field}_at`]: now }),
+    })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-    // Then confirm in the database only if BOTH are ticked by now — whichever
-    // of two clicks at the same moment lands last does it (a read-then-write
-    // here let both clicks miss it).
+    // Then confirm in the database only where BOTH are ticked by now — whichever
+    // of two clicks at the same moment lands last does it.
     const { data: moved } = await sb<any[]>('/lab_requests', {
       method: 'PATCH',
-      params: { id: `eq.${id}`, sample_received: 'is.true', parameters_ok: 'is.true', confirmed: 'not.is.true' },
+      params: { id: inList, sample_received: 'is.true', parameters_ok: 'is.true', confirmed: 'not.is.true', select: 'id' },
       body: JSON.stringify({ confirmed: true, confirmed_at: now }),
     })
-    return NextResponse.json({ ok: true, movedToFms: Array.isArray(moved) && moved.length > 0 })
+    const movedIds = Array.isArray(moved) ? moved.map((m: any) => m.id) : []
+    return NextResponse.json({ ok: true, at: now, updated: Array.isArray(upd) ? upd.map((u: any) => u.id) : [],
+      movedIds, movedToFms: movedIds.length > 0 })
   }
 
   // Direct confirm (Rechecked / PC Lab / Requested Unit pages) — moves the
