@@ -55,15 +55,20 @@ export default function SheetCell({ value, onSave, column, kind = 'text', placeh
   const skipBlur = useRef(false)
   useEffect(() => { if (document.activeElement !== ref.current) { setText(show(value)); saved.current = value || '' } }, [value]) // eslint-disable-line
 
-  const save = async (): Promise<boolean> => {
+  // Checks the value at once and lets the cursor move on straight away; the
+  // save runs in the background (green flash when done, red + old value kept
+  // for a retry if it fails). Returns false only for a value that isn't valid.
+  const save = (): boolean => {
     const next = kind === 'date' ? parseDmy(text) : text.trim()
     if (next === null) { setState('bad'); return false }
-    if (next === (saved.current || '')) { setText(show(next)); setState('idle'); return true }
-    setState('saving')
-    const ok = await onSave(next)
-    if (!ok) { setState('bad'); return false }
-    saved.current = next; setText(show(next)); setState('saved')
-    setTimeout(() => setState(s => s === 'saved' ? 'idle' : s), 900)
+    if (next === (saved.current || '')) { setText(show(next)); if (state !== 'saving') setState('idle'); return true }
+    const prev = saved.current
+    saved.current = next; setText(show(next)); setState('saving')
+    onSave(next).then(ok => {
+      if (!ok) { saved.current = prev; setState('bad'); return }
+      setState(s => s === 'saving' ? 'saved' : s)
+      setTimeout(() => setState(s => s === 'saved' ? 'idle' : s), 900)
+    }, () => { saved.current = prev; setState('bad') })
     return true
   }
   const move = (dir: 1 | -1) => {
@@ -71,7 +76,7 @@ export default function SheetCell({ value, onSave, column, kind = 'text', placeh
     const to = all[all.indexOf(ref.current!) + dir]
     if (to) { skipBlur.current = true; to.focus(); to.select() }
   }
-  const border = state === 'bad' ? '#DC2626' : state === 'saved' ? '#16A34A' : focused ? 'var(--accent, #2563EB)' : hover ? 'var(--border-medium, #D1D5DB)' : 'var(--border-light, #E5E7EB)'
+  const border = state === 'bad' ? '#DC2626' : state === 'saved' ? '#16A34A' : state === 'saving' ? '#93C5FD' : focused ? 'var(--accent, #2563EB)' : hover ? 'var(--border-medium, #D1D5DB)' : 'var(--border-light, #E5E7EB)'
   return (
     <input ref={ref} data-sheetcol={column} value={text} disabled={disabled} maxLength={maxLength}
       placeholder={placeholder}
@@ -80,13 +85,13 @@ export default function SheetCell({ value, onSave, column, kind = 'text', placeh
       onChange={e => { setText(e.target.value); if (state === 'bad') setState('idle') }}
       onBlur={() => { setFocused(false); if (skipBlur.current) { skipBlur.current = false; return } save() }}
       onKeyDown={e => {
-        if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); save().then(ok => { if (ok) move(1) }) }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); save().then(ok => { if (ok) move(-1) }) }
+        if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); if (save()) move(1) }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); if (save()) move(-1) }
         else if (e.key === 'Escape') { setText(show(saved.current)); setState('idle'); skipBlur.current = true; ref.current?.blur() }
       }}
       style={{ width, fontSize: 12, padding: '5px 7px', borderRadius: 3, outline: 'none', fontWeight: text ? 700 : 400,
         border: `1px solid ${border}`, background: state === 'bad' ? '#FEF2F2' : focused ? 'var(--bg-primary, #fff)' : 'transparent',
-        boxShadow: focused ? '0 0 0 2px rgba(37,99,235,0.15)' : 'none', cursor: 'text', opacity: state === 'saving' ? 0.6 : 1 }}
+        boxShadow: focused ? '0 0 0 2px rgba(37,99,235,0.15)' : 'none', cursor: 'text' }}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} />
   )
 }

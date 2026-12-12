@@ -109,7 +109,7 @@ export default function LabFmsPage() {
     if (field === 'deliveryDate') fmsPatch.deliveryDateEnteredAt = value ? new Date().toISOString() : null
     const run = async () => {
       const res = await labPost({ action: 'merge_fms', id: r.id, fmsPatch })
-      if (!res.ok) { alert(`${field === 'chartNumber' ? 'Chart No' : 'Delivery Date'} not saved: ${res.error || 'Unknown error'}`); return false }
+      if (!res.ok) { showToast(`⚠ ${r.id} ${field === 'chartNumber' ? 'Chart No' : 'Delivery Date'} NOT saved: ${res.error || 'Unknown error'} — the cell is red, type it again`); return false }
       setRequests(prev => prev.map(x => x.id === r.id ? { ...x, fms_data: res.fms_data } : x))
       return true
     }
@@ -373,8 +373,8 @@ export default function LabFmsPage() {
       )}
 
       {toast && (
-        <div style={{ background: 'var(--success-light)', color: 'var(--success)',
-          border: '1px solid var(--success)', borderRadius: 8, padding: '8px 14px',
+        <div style={{ background: toast.startsWith('⚠') ? '#FEE2E2' : 'var(--success-light)', color: toast.startsWith('⚠') ? '#991B1B' : 'var(--success)',
+          border: `1px solid ${toast.startsWith('⚠') ? '#FCA5A5' : 'var(--success)'}`, borderRadius: 8, padding: '8px 14px',
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
