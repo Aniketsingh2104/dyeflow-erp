@@ -7,6 +7,7 @@ import {
   genIndentId, genRequestId, genIssueId, fmtDateTime,
 } from '../_shared'
 import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
+import SuggestInput from '@/components/SuggestInput'
 import { labNoKey } from '@/lib/labNo'
 
 // party match: letters + digits only (same as the server — lib/labMasters.ts)
@@ -295,30 +296,6 @@ export default function LabIndentPage() {
             {masterErr && <div style={{ background: '#FEE2E2', color: '#991B1B', borderRadius: 6, padding: '6px 10px', fontSize: 12, marginBottom: 10 }}>⚠ {masterErr}</div>}
             <div className="form-grid" style={{ marginBottom: 14 }}>
               <div className="form-group">
-                <label>Request Given By *</label>
-                <input list="lab-people" value={personText} placeholder="Type to search a person"
-                  onChange={e => {
-                    const t = e.target.value
-                    setPersonText(t)
-                    const m = members.find(x => x.is_active !== false && x.name.toLowerCase() === t.trim().toLowerCase())
-                    setForm(p => ({ ...p, requestGivenBy: m ? m.name : '', requestGivenById: m ? m.id : '', branch: m ? m.branch_name : '' }))
-                  }} />
-                <datalist id="lab-people">
-                  {members.filter(m => m.is_active !== false).map(m => (
-                    <option key={m.id} value={m.name}>{[m.designation, m.branch_name].filter(Boolean).join(' · ')}</option>
-                  ))}
-                </datalist>
-                {personText && !form.requestGivenById && (
-                  <div style={{ fontSize: 11, color: '#B45309', marginTop: 3 }}>
-                    Not in the list — <a href="/setup/branch-unit-master" target="_blank" rel="noreferrer">add them in Branch &amp; Unit Master</a>, then pick here.
-                  </div>
-                )}
-              </div>
-              <div className="form-group">
-                <label>Branch</label>
-                <input value={form.branch} disabled placeholder="Fills from the person" style={{ background: 'var(--bg-secondary)' }} />
-              </div>
-              <div className="form-group">
                 <label>Unit *</label>
                 <select value={form.unit} onChange={e => setForm(p => ({ ...p, unit: e.target.value }))}>
                   <option value="">Choose</option>
@@ -328,15 +305,10 @@ export default function LabIndentPage() {
               </div>
               <div className="form-group">
                 <label>Party Name *</label>
-                <input list="party-list" value={form.partyName} placeholder="Party Name"
-                  onChange={e => setForm(p => ({ ...p, partyName: e.target.value }))}
-                  onBlur={() => {
-                    const hit = customers.find(c => partyKey(c) === partyKey(form.partyName))
-                    if (hit && hit !== form.partyName) setForm(p => ({ ...p, partyName: hit }))
-                  }} />
-                <datalist id="party-list">
-                  {customers.map(c => <option key={c} value={c} />)}
-                </datalist>
+                <SuggestInput value={form.partyName} placeholder="Type a party name…"
+                  options={customers.map(c => ({ key: c, label: c }))}
+                  onChange={t => setForm(p => ({ ...p, partyName: t }))}
+                  onPick={o => setForm(p => ({ ...p, partyName: o.label }))} />
                 {form.partyName.trim() && (customers.some(c => partyKey(c) === partyKey(form.partyName))
                   ? <div style={{ fontSize: 11, color: '#065F46', marginTop: 3 }}>✓ In Customer Master</div>
                   : <div style={{ fontSize: 11, color: '#B45309', marginTop: 3 }}>⚠ New party — will be suggested to Customer Master</div>)}
@@ -356,6 +328,34 @@ export default function LabIndentPage() {
                   <option value="">Choose</option>
                   {LAB_ORDER_STATUS.map(o => <option key={o} value={o}>{o}</option>)}
                 </select>
+              </div>
+              <div className="form-group">
+                <label>Request Given By *</label>
+                <SuggestInput value={personText} placeholder="Type a name…"
+                  invalid={!!personText.trim() && !form.requestGivenById}
+                  options={members.filter(m => m.is_active !== false).map(m => ({
+                    key: m.id, label: m.name, sub: [m.designation, m.branch_name].filter(Boolean).join(' · '),
+                    search: [m.designation, m.branch_name, m.mobile].filter(Boolean).join(' '),
+                  }))}
+                  onChange={t => {
+                    setPersonText(t)
+                    const m = members.find(x => x.is_active !== false && x.name.toLowerCase() === t.trim().toLowerCase())
+                    setForm(p => ({ ...p, requestGivenBy: m ? m.name : '', requestGivenById: m ? m.id : '', branch: m ? m.branch_name : '' }))
+                  }}
+                  onPick={o => {
+                    const m = members.find(x => x.id === o.key)
+                    if (!m) return
+                    setPersonText(m.name)
+                    setForm(p => ({ ...p, requestGivenBy: m.name, requestGivenById: m.id, branch: m.branch_name }))
+                  }}
+                  noMatch={<>No person found — <a href="/setup/branch-unit-master" target="_blank" rel="noreferrer">add in Branch &amp; Unit Master</a></>} />
+                {personText.trim() && !form.requestGivenById && (
+                  <div style={{ fontSize: 11, color: '#B45309', marginTop: 3 }}>Pick a person from the list</div>
+                )}
+              </div>
+              <div className="form-group">
+                <label>Branch</label>
+                <input value={form.branch} disabled placeholder="Fills from the person" style={{ background: 'var(--bg-secondary)' }} />
               </div>
             </div>
             <div className="form-group" style={{ marginBottom: 14 }}>
