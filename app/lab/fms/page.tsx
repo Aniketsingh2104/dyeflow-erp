@@ -17,6 +17,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime } from '../_shared'
+import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 
 function delay(planned: Date | null, actualIso: string | undefined | null, now: number): string {
   if (!planned) return '-'
@@ -51,6 +52,11 @@ export default function LabFmsPage() {
   const [editingField, setEditingField] = useState<string | null>(null) // `${id}::${field}`
   const [editValue,    setEditValue]    = useState('')
 
+  // Planned-date rules: changed only by an admin, in the ⚙ Settings popup
+  const [isAdmin, setIsAdmin] = useState(false)
+  useEffect(() => { setIsAdmin(isAdminUser(getActiveUserRecord())) }, [])
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsDraft, setSettingsDraft] = useState<Record<string, string>>({})
   // Details modal for the secondary lab values (L/A/B/DE, Remark).
   const [detailsModal, setDetailsModal] = useState<any>(null)
   const [detailsForm,  setDetailsForm]  = useState<any>({})
@@ -212,9 +218,32 @@ export default function LabFmsPage() {
     } finally { setSaving(false) }
   }
 
-  const saveSetting = async (key: string, value: string) => {
-    setSettings((p) => ({ ...p, [key]: value }))
-    await labPost({ action: 'update_setting', key, value })
+  const saveSettings = async () => {
+    const keys = ['fabric_received_days', 'delivery_date_days', 'first_submission_days', 'lab_approval_days']
+    for (const k of keys) {
+      const v = String(Math.max(0, parseInt(settingsDraft[k]) || 0))
+      if (v === String(settings[k])) continue
+      const r = await labPost({ action: 'update_setting', key: k, value: v })
+      if (!r.ok) { alert('Settings NOT saved: ' + (r.error || 'Unknown error')); return }
+    }
+    setSettings(p => ({ ...p, ...Object.fromEntries(keys.map(k => [k, String(Math.max(0, parseInt(settingsDraft[k]) || 0))])) }))
+    setSettingsOpen(false)
+    showToast('✓ Planned-date rules saved')
+  }
+
+  // Delete from Lab FMS → back to the Lab Requested page (ticks + FMS progress cleared)
+  const returnToRequested = async (r: any) => {
+    const fd = r.fms_data || {}
+    const done = [fd.fabricReceivedAt && 'Fabric Received', fd.deliveryDate && 'Delivery Date', fd.firstSubmissionAt && '1st Submission', fd.labApprovalAt && 'Lab Approval'].filter(Boolean)
+    if (!confirm(`Remove ${r.id} from Lab FMS?\n\nIt goes back to Lab Requested — Sample Received and Parameters OK are cleared and have to be done again.` +
+      (done.length ? `\n\n⚠ Its FMS progress is cleared too: ${done.join(', ')}.` : ''))) return
+    setSaving(true)
+    try {
+      const res = await labPost({ action: 'return_to_requested', id: r.id })
+      if (!res.ok) { alert('Error: ' + res.error); if (res.stale) load(); return }
+      setRequests(prev => prev.filter(x => x.id !== r.id))
+      showToast(`✓ ${r.id} is back on Lab Requested`)
+    } finally { setSaving(false) }
   }
 
   // ── Planned-date calculations ──────────────────────────────────────────
@@ -288,43 +317,42 @@ export default function LabFmsPage() {
         <StatCard label="Lab Approval Done"   value={requests.filter(r=>r.fms_data?.labApprovalAt).length}        color="#8E24AA" />
       </div>
 
-      {/* Global planned-date settings — any user can edit for now */}
-      <div style={{ display: 'flex', gap: 20, marginBottom: 16, alignItems: 'center', fontSize: 12, flexWrap: 'wrap',
-        background: 'var(--bg-secondary)', border: '1px solid var(--border-light)', borderRadius: 8, padding: '10px 14px' }}>
-        <div style={{ fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', fontSize: 10 }}>Planned-date rules</div>
-        <div>
-          1. Fabric Received = FMS Date +
-          <input type="number" min="0" value={settings.fabric_received_days}
-            onChange={e => saveSetting('fabric_received_days', e.target.value)}
-            style={{ width: 44, margin: '0 6px', padding: '3px 6px', fontSize: 12,
-              border: '1px solid var(--border-medium)', borderRadius: 4, textAlign: 'center' }} />
-          day(s)
-        </div>
-        <div>
-          2. Delivery Date = (Fabric Actual or FMS Date) +
-          <input type="number" min="0" value={settings.delivery_date_days}
-            onChange={e => saveSetting('delivery_date_days', e.target.value)}
-            style={{ width: 44, margin: '0 6px', padding: '3px 6px', fontSize: 12,
-              border: '1px solid var(--border-medium)', borderRadius: 4, textAlign: 'center' }} />
-          day(s)
-        </div>
-        <div>
-          3. 1st Submission = Delivery Date +
-          <input type="number" min="0" value={settings.first_submission_days}
-            onChange={e => saveSetting('first_submission_days', e.target.value)}
-            style={{ width: 44, margin: '0 6px', padding: '3px 6px', fontSize: 12,
-              border: '1px solid var(--border-medium)', borderRadius: 4, textAlign: 'center' }} />
-          day(s)
-        </div>
-        <div>
-          4. Lab Approval = Submission Actual +
-          <input type="number" min="0" value={settings.lab_approval_days}
-            onChange={e => saveSetting('lab_approval_days', e.target.value)}
-            style={{ width: 44, margin: '0 6px', padding: '3px 6px', fontSize: 12,
-              border: '1px solid var(--border-medium)', borderRadius: 4, textAlign: 'center' }} />
-          day(s)
-        </div>
+      {/* Planned-date rules — shown as text; only an admin changes them (⚙ Settings) */}
+      <div style={{ display: 'flex', gap: 14, marginBottom: 16, alignItems: 'center', fontSize: 11, flexWrap: 'wrap', color: 'var(--text-tertiary)' }}>
+        <span style={{ fontWeight: 700, textTransform: 'uppercase', fontSize: 10 }}>Planned-date rules:</span>
+        <span>Fabric Received = FMS Date + {settings.fabric_received_days}d</span>
+        <span>Delivery Date = Fabric Actual / FMS Date + {settings.delivery_date_days}d</span>
+        <span>1st Submission = Delivery Date + {settings.first_submission_days}d</span>
+        <span>Lab Approval = Submission Actual + {settings.lab_approval_days}d</span>
+        {isAdmin && <button className="small" style={{ marginLeft: 'auto' }} onClick={() => { setSettingsDraft({ ...settings }); setSettingsOpen(true) }}>⚙ Settings</button>}
       </div>
+
+      {settingsOpen && (
+        <div className="modal-overlay" onClick={() => setSettingsOpen(false)}>
+          <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+            <div className="modal-header"><span className="modal-title">⚙ Lab FMS — Planned-date rules</span><button className="small" onClick={() => setSettingsOpen(false)}>✕</button></div>
+            {([
+              ['fabric_received_days', '1. Fabric Received', 'FMS Date +'],
+              ['delivery_date_days', '2. Delivery Date', '(Fabric Actual or FMS Date) +'],
+              ['first_submission_days', '3. 1st Submission', 'Delivery Date +'],
+              ['lab_approval_days', '4. Lab Approval', 'Submission Actual +'],
+            ] as [string, string, string][]).map(([k, label, rule]) => (
+              <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 13 }}>
+                <span style={{ fontWeight: 700, minWidth: 140 }}>{label}</span>
+                <span style={{ color: 'var(--text-secondary)', flex: 1 }}>= {rule}</span>
+                <input type="number" min="0" value={settingsDraft[k] ?? ''} onChange={e => setSettingsDraft(p => ({ ...p, [k]: e.target.value }))}
+                  style={{ width: 64, textAlign: 'center' }} />
+                <span>day(s)</span>
+              </div>
+            ))}
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 12 }}>Only an admin can change these. They apply to every request in Lab FMS.</div>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button onClick={() => setSettingsOpen(false)}>Cancel</button>
+              <button className="primary" onClick={saveSettings}>✓ Save</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div style={{ background: 'var(--success-light)', color: 'var(--success)',
@@ -508,6 +536,8 @@ export default function LabFmsPage() {
 
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
                     <button className="xs" onClick={() => { setDetailsModal(r); setDetailsForm(fd) }}>L/A/B/DE</button>
+                    <button className="xs danger" style={{ marginLeft: 4 }} disabled={saving} title="Send back to Lab Requested"
+                      onClick={() => returnToRequested(r)}>Delete</button>
                   </td>
                 </tr>
                 )

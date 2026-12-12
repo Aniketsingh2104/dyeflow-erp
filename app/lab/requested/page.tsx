@@ -73,10 +73,12 @@ export default function LabRequestedPage() {
         alert('Not saved: ' + (res.error || 'Unknown error')); return
       }
       const moved = new Set<string>(res.movedIds || [])
+      const blocked: string[] = res.blockedIds || []
       setRequests(prev => prev.map(r => !ids.includes(r.id) ? r
         : { ...r, [`${field}_at`]: res.at || at, ...(moved.has(r.id) ? { confirmed: true, confirmed_at: res.at || at } : {}) }))
       const label = field === 'sample_received' ? 'Sample Received' : 'Parameters OK'
-      showToast(`✓ ${label}${ids.length > 1 ? ` · ${ids.length} requests` : ''}${moved.size ? ` — ${moved.size} moved to FMS (both done)` : ''}`)
+      showToast(`✓ ${label}${ids.length > 1 ? ` · ${ids.length} requests` : ''}${moved.size ? ` — ${moved.size} moved to FMS (both done)` : ''}` +
+        (blocked.length ? ` · ⚠ ${blocked.length} stay here — open issue (${blocked.slice(0, 3).join(', ')}${blocked.length > 3 ? '…' : ''})` : ''))
     } catch {
       setRequests(prev => prev.map(r => before.get(r.id) || r))
       alert('Not saved: network error')
@@ -88,9 +90,16 @@ export default function LabRequestedPage() {
   const markParametersOk  = (id: string) => mark('parameters_ok', [id])
 
   const toggleIssue = async (id: string) => {
-    await labPost({ action: 'toggle_issue', id, solved: !issues.find((i: any) => i.id === id)?.solved })
+    const r = await labPost({ action: 'toggle_issue', id, solved: !issues.find((i: any) => i.id === id)?.solved })
+    if (!r.ok) { alert('Not saved: ' + (r.error || 'Unknown error')); return }
     const res = await labApi({ type: 'issues' })
     if (res.ok) setIssues(res.data || [])
+    // the last open issue solved → a request with both ticks moves to FMS now
+    if (r.movedToFms) {
+      const moved = new Set<string>(r.movedIds || [])
+      setRequests(prev => prev.map(x => moved.has(x.id) ? { ...x, confirmed: true } : x))
+      showToast(`✓ Issue solved — ${[...moved].join(', ')} moved to Lab FMS`)
+    }
   }
 
   const addIssue = async (requestId: string, desc: string, priority: string) => {
@@ -200,6 +209,12 @@ export default function LabRequestedPage() {
                       color: openCount(r.id) > 0 ? 'var(--warning)' : 'var(--success)' }}>
                       {openCount(r.id) > 0 ? `${openCount(r.id)} Open` : 'Clear'}
                     </span>
+                    {openCount(r.id) > 0 && (
+                      <div style={{ fontSize: 10, color: 'var(--warning)', marginTop: 3, whiteSpace: 'nowrap' }}
+                        title="A request with an open issue does not move to Lab FMS">
+                        {r.sample_received && r.parameters_ok ? '⚠ Waiting — solve issue' : 'Blocks move to FMS'}
+                      </div>
+                    )}
                   </td>
                   <td style={td}>
                     {r.sample_received ? (

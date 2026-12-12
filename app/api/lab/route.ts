@@ -94,6 +94,37 @@ export async function GET(req: NextRequest) {
   })
 }
 
+// A request with an OPEN issue never moves on to Lab FMS (it waits on the
+// Requested page until every issue is solved).
+async function withOpenIssues(ids: string[]): Promise<Set<string>> {
+  if (!ids.length) return new Set()
+  const { data } = await dbSelectAll<any>('lab_issues',
+    { request_id: `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})`, solved: 'not.is.true' }, 'request_id')
+  return new Set((data || []).map((x: any) => x.request_id))
+}
+
+// Confirm (move to Lab FMS) the rows that have both ticks and no open issue.
+async function confirmReady(ids: string[], now: string): Promise<{ moved: string[]; blocked: string[] }> {
+  const blockedSet = await withOpenIssues(ids)
+  const ok = ids.filter(x => !blockedSet.has(x))
+  let moved: string[] = []
+  if (ok.length) {
+    const { data } = await sb<any[]>('/lab_requests', {
+      method: 'PATCH',
+      params: { id: `in.(${ok.map(x => `"${x.replace(/"/g, '')}"`).join(',')})`, sample_received: 'is.true', parameters_ok: 'is.true', confirmed: 'not.is.true', select: 'id' },
+      body: JSON.stringify({ confirmed: true, confirmed_at: now }),
+    })
+    moved = Array.isArray(data) ? data.map((m: any) => m.id) : []
+  }
+  // "blocked" = both ticks done but held back by an open issue
+  let blocked: string[] = []
+  if (blockedSet.size) {
+    const { data } = await dbSelect<any>('lab_requests', { id: `in.(${[...blockedSet].map(x => `"${x}"`).join(',')})`, sample_received: 'is.true', parameters_ok: 'is.true' }, 'id')
+    blocked = (data || []).map((x: any) => x.id)
+  }
+  return { moved, blocked }
+}
+
 // Lab ids (LAB-IND-001, LR-0001, ISSUE-0001) are handed out HERE: the next
 // number after the highest one in the table, and if two saves pick the same
 // number at once the second simply takes the next one (it used to be worked
@@ -194,16 +225,11 @@ export async function POST(req: NextRequest) {
       body: JSON.stringify({ [field]: true, [`${field}_at`]: now }),
     })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-    // Then confirm in the database only where BOTH are ticked by now — whichever
-    // of two clicks at the same moment lands last does it.
-    const { data: moved } = await sb<any[]>('/lab_requests', {
-      method: 'PATCH',
-      params: { id: inList, sample_received: 'is.true', parameters_ok: 'is.true', confirmed: 'not.is.true', select: 'id' },
-      body: JSON.stringify({ confirmed: true, confirmed_at: now }),
-    })
-    const movedIds = Array.isArray(moved) ? moved.map((m: any) => m.id) : []
+    // Then confirm (move to FMS) only where BOTH are ticked by now and no issue
+    // is open — whichever of two clicks at the same moment lands last does it.
+    const { moved, blocked } = await confirmReady(ids, now)
     return NextResponse.json({ ok: true, at: now, updated: Array.isArray(upd) ? upd.map((u: any) => u.id) : [],
-      movedIds, movedToFms: movedIds.length > 0 })
+      movedIds: moved, blockedIds: blocked, movedToFms: moved.length > 0 })
   }
 
   // Direct confirm (Rechecked / PC Lab / Requested Unit pages) — moves the
@@ -211,10 +237,27 @@ export async function POST(req: NextRequest) {
   // showed "Confirmed" even though nothing was saved.
   if (action === 'confirm_request') {
     if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    if ((await withOpenIssues([id])).size) {
+      return NextResponse.json({ ok: false, error: `${id} has an open issue — solve it first, then it can move to Lab FMS.` }, { status: 409 })
+    }
     const now = new Date().toISOString()
     const { error } = await dbUpdate('lab_requests', { id }, { confirmed: true, confirmed_at: now })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     return NextResponse.json({ ok: true, movedToFms: true })
+  }
+
+  // Lab FMS "Delete": the request goes back to the Requested page — both
+  // ticks are cleared (they are done again there) and its FMS progress is wiped.
+  if (action === 'return_to_requested') {
+    if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    const { data: rows } = await sb<any[]>('/lab_requests', {
+      method: 'PATCH', params: { id: `eq.${id}`, confirmed: 'is.true', select: 'id,fms_data' },
+      body: JSON.stringify({ confirmed: false, confirmed_at: null, sample_received: false, sample_received_at: null,
+        parameters_ok: false, parameters_ok_at: null, fms_data: {} }),
+    })
+    if (!Array.isArray(rows) || !rows.length) return NextResponse.json({ ok: false, stale: true, error: 'This request is not in Lab FMS any more. Refresh the page.' }, { status: 409 })
+    await auditLog({ action: 'return_to_requested', entity_type: 'lab_request', entity_id: id, note: 'removed from Lab FMS — back on Lab Requested' })
+    return NextResponse.json({ ok: true })
   }
 
   if (action === 'update_request') {
@@ -249,12 +292,15 @@ export async function POST(req: NextRequest) {
     // the page sends the value it wants (a double click no longer flips it back)
     const solved = typeof payload.solved === 'boolean' ? payload.solved : !issue.solved
     if (solved === !!issue.solved) return NextResponse.json({ ok: true })
+    const now = new Date().toISOString()
     const { error } = await dbUpdate('lab_issues', { id }, {
       solved,
-      solved_at: solved ? new Date().toISOString() : null,
+      solved_at: solved ? now : null,
     })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-    return NextResponse.json({ ok: true })
+    // last open issue solved and both ticks done → the request moves to FMS now
+    const { moved } = solved && issue.request_id ? await confirmReady([issue.request_id], now) : { moved: [] as string[] }
+    return NextResponse.json({ ok: true, movedToFms: moved.length > 0, movedIds: moved })
   }
 
   // ── Settings ─────────────────────────────────────────────────────
