@@ -165,7 +165,7 @@ export default function LabSubmittedPage() {
             <thead style={{ background: 'var(--bg-secondary)' }}>
               <tr>
                 {['Request No','Indent No','Date','Unit','Party','Quality','Request Given By','Order Status','Branch',
-                  'Yarn Design','Shade/Pantone','Fastness','Fastness Remark','Other Remark',
+                  'Light Source','Yarn Design','Shade/Pantone','Fastness','Fastness Remark','Other Remark',
                   'Chart No','Delivery Date','Lab No(s)','1st Submission','Decision','Actions'].map(h => (
                   <th key={h} style={{ padding: '8px 10px', textAlign: 'left', fontSize: 9,
                     fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
@@ -189,6 +189,7 @@ export default function LabSubmittedPage() {
                   <td style={td}>{indentById(r.indent_id)?.request_given_by || '-'}</td>
                   <td style={td}>{indentById(r.indent_id)?.order_status || '-'}</td>
                   <td style={td}>{indentById(r.indent_id)?.branch || '-'}</td>
+                  <td style={td}>{r.light_source === 'Other' ? (r.light_source_other || 'Other') : (r.light_source || '-')}</td>
                   <td style={td}>{r.yarn_design || '-'}</td>
                   <td style={td}>{r.shade_pantone || '-'}</td>
                   <td style={td}>{r.fastness_type || '-'}</td>

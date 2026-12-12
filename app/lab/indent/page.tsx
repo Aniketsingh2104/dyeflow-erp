@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import {
   labApi, labPost, StatCard, IssuesModal,
-  LAB_ORDER_STATUS, LAB_FASTNESS_TYPES,
+  LAB_ORDER_STATUS, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE,
   genIndentId, genRequestId, genIssueId, fmtDateTime,
 } from '../_shared'
 import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
@@ -21,6 +21,7 @@ const BLANK_INDENT = {
 
 const BLANK_REQUEST = {
   yarnDesign: '', shadePantone: '', fastnessType: '', fastnessRemark: '', otherRemark: '',
+  lightSource: '', lightSourceOther: '',
 }
 
 export default function LabIndentPage() {
@@ -120,8 +121,11 @@ export default function LabIndentPage() {
   // ── Save request ───────────────────────────────────────────────────────────
 
   const saveRequest = async () => {
-    if (!reqForm.yarnDesign.trim() || !reqForm.shadePantone.trim() || !reqForm.fastnessType) {
+    if (!reqForm.yarnDesign.trim() || !reqForm.shadePantone.trim() || !reqForm.fastnessType || !reqForm.lightSource) {
       alert('Please fill all required fields.'); return
+    }
+    if (reqForm.lightSource === 'Other' && !reqForm.lightSourceOther.trim()) {
+      alert('Please enter the Other Light Source.'); return
     }
     if (!requestModal) return
     setSaving(true)
@@ -453,6 +457,21 @@ export default function LabIndentPage() {
                 <input value={reqForm.fastnessRemark} placeholder="Optional"
                   onChange={e => setReqForm(p => ({ ...p, fastnessRemark: e.target.value }))} />
               </div>
+              <div className="form-group">
+                <label>Light Source *</label>
+                <select value={reqForm.lightSource}
+                  onChange={e => setReqForm(p => ({ ...p, lightSource: e.target.value, lightSourceOther: e.target.value === 'Other' ? p.lightSourceOther : '' }))}>
+                  <option value="">Choose</option>
+                  {LAB_LIGHT_SOURCE.map(o => <option key={o} value={o}>{o}</option>)}
+                </select>
+              </div>
+              {reqForm.lightSource === 'Other' && (
+                <div className="form-group">
+                  <label>Other Light Source *</label>
+                  <input value={reqForm.lightSourceOther} placeholder="e.g. UV, A, F11"
+                    onChange={e => setReqForm(p => ({ ...p, lightSourceOther: e.target.value }))} />
+                </div>
+              )}
             </div>
             <div className="form-group" style={{ marginBottom: 14 }}>
               <label>Other Remark</label>

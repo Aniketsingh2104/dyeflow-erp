@@ -351,6 +351,7 @@ export default function LabFmsPage() {
                 <th rowSpan={2} style={hd()}>Request Given By</th>
                 <th rowSpan={2} style={hd()}>Order Status</th>
                 <th rowSpan={2} style={hd()}>Branch</th>
+                <th rowSpan={2} style={hd()}>Light Source</th>
                 <th rowSpan={2} style={hd()}>Yarn Design</th>
                 <th rowSpan={2} style={hd()}>Shade/Pantone</th>
                 <th rowSpan={2} style={hd()}>Fastness</th>
@@ -393,6 +394,7 @@ export default function LabFmsPage() {
                   <td style={td}>{indentById(r.indent_id)?.request_given_by || '-'}</td>
                   <td style={td}>{indentById(r.indent_id)?.order_status || '-'}</td>
                   <td style={td}>{indentById(r.indent_id)?.branch || '-'}</td>
+                  <td style={td}>{r.light_source === 'Other' ? (r.light_source_other || 'Other') : (r.light_source || '-')}</td>
                   <td style={td}>{r.yarn_design || '-'}</td>
                   <td style={td}>{r.shade_pantone || '-'}</td>
                   <td style={td}>{r.fastness_type || '-'}</td>
