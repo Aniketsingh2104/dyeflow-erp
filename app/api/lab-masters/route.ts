@@ -6,7 +6,9 @@
  * POST { action }   admin, or Edit on '/setup/branch-unit-master'
  *   save_unit    { id?, name, is_active? }
  *   save_branch  { id?, name, is_active? }
- *   save_member  { id?, branch_id, name, email?, mobile?, designation?, is_active? }
+ *   save_branch  also { address?, remarks? }
+ *   save_designation { id?, name, is_active? }   (rename also renames it on the people)
+ *   save_member  { id?, branch_id, name, email?, mobile?, designation? (from Designation Master), is_active? }
  *   delete_unit / delete_branch / delete_member  { id }
  *
  * One person belongs to ONE branch (name is unique, ignoring case / spaces),
@@ -24,7 +26,7 @@ export async function GET(req: NextRequest) {
   { const g = await guard(req, 'lab-masters', 'GET'); if (g.deny) return g.deny }
   const r = await loadLabMasters()
   if (r.error) return bad(r.error, 500)
-  return NextResponse.json({ ok: true, units: r.units, branches: r.branches, members: r.members })
+  return NextResponse.json({ ok: true, units: r.units, branches: r.branches, members: r.members, designations: r.designations })
 }
 
 export async function POST(req: NextRequest) {
@@ -33,9 +35,9 @@ export async function POST(req: NextRequest) {
   const { action } = body
   const now = new Date().toISOString()
 
-  if (action === 'save_unit' || action === 'save_branch') {
-    const table = action === 'save_unit' ? 'lab_units' : 'lab_branches'
-    const what = action === 'save_unit' ? 'Unit' : 'Branch'
+  if (action === 'save_unit' || action === 'save_branch' || action === 'save_designation') {
+    const table = action === 'save_unit' ? 'lab_units' : action === 'save_branch' ? 'lab_branches' : 'lab_designations'
+    const what = action === 'save_unit' ? 'Unit' : action === 'save_branch' ? 'Branch' : 'Designation'
     const name = clean(body.name)
     if (!name) return bad(`${what} name is required.`)
     const { data: all, error } = await dbSelect<any>(table, {}, 'id,name,sort_order')
@@ -43,6 +45,11 @@ export async function POST(req: NextRequest) {
     if ((all || []).some((x: any) => same(x.name, name) && x.id !== body.id)) return bad(`${what} "${name}" already exists.`, 409)
     const row: Record<string, any> = { name, updated_at: now }
     if (body.is_active !== undefined) row.is_active = !!body.is_active
+    if (action === 'save_branch') {
+      if (body.address !== undefined) row.address = String(body.address || '').trim() || null
+      if (body.remarks !== undefined) row.remarks = String(body.remarks || '').trim() || null
+    }
+    const old = body.id ? (all || []).find((x: any) => x.id === body.id) : null
     if (body.id) {
       const { error: e } = await dbUpdate(table, { id: body.id }, row)
       if (e) return bad(e, 500)
@@ -51,7 +58,12 @@ export async function POST(req: NextRequest) {
       const { error: e } = await dbInsert(table, row)
       if (e) return bad(e, 500)
     }
-    await auditLog({ action: body.id ? 'update' : 'create', entity_type: table, entity_id: body.id || name, new_value: name })
+    // a renamed designation is renamed on its people too
+    if (action === 'save_designation' && old && old.name !== name) {
+      const { data: ppl } = await dbSelect<any>('lab_branch_members', {}, 'id,designation')
+      for (const p of ppl || []) if (same(p.designation, old.name)) await dbUpdate('lab_branch_members', { id: p.id }, { designation: name, updated_at: now })
+    }
+    await auditLog({ action: body.id ? 'update' : 'create', entity_type: table, entity_id: body.id || name, old_value: old?.name, new_value: name })
     return NextResponse.json({ ok: true })
   }
 
@@ -63,6 +75,15 @@ export async function POST(req: NextRequest) {
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return bad('Email address is not valid.')
     const mobile = clean(body.mobile)
     if (mobile && !/^\+?[\d\s-]{10,15}$/.test(mobile)) return bad('Mobile number is not valid (10 digits, optionally with +91).')
+    // designation: only from Designation Master
+    let designation: string | null = null
+    if (clean(body.designation)) {
+      const { data: ds, error: dErr } = await dbSelect<any>('lab_designations', {}, 'name,is_active')
+      if (dErr) return bad(noTable(dErr), 500)
+      const hit = (ds || []).find((x: any) => same(x.name, body.designation))
+      if (!hit) return bad(`Designation "${clean(body.designation)}" is not in Designation Master — add it there first.`)
+      designation = hit.name
+    }
     const { data: all, error } = await dbSelect<any>('lab_branch_members', {}, 'id,name,branch_id')
     if (error) return bad(noTable(error), 500)
     const dup = (all || []).find((x: any) => same(x.name, name) && x.id !== body.id)
@@ -72,7 +93,7 @@ export async function POST(req: NextRequest) {
     }
     const row: Record<string, any> = {
       branch_id: body.branch_id, name, email: email || null, mobile: mobile || null,
-      designation: clean(body.designation) || null, updated_at: now,
+      designation, updated_at: now,
     }
     if (body.is_active !== undefined) row.is_active = !!body.is_active
     const { error: e } = body.id ? await dbUpdate('lab_branch_members', { id: body.id }, row) : await dbInsert('lab_branch_members', row)
@@ -81,9 +102,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true })
   }
 
-  if (action === 'delete_unit' || action === 'delete_branch' || action === 'delete_member') {
+  if (action === 'delete_unit' || action === 'delete_branch' || action === 'delete_member' || action === 'delete_designation') {
     if (!body.id) return bad('id required')
-    const table = action === 'delete_unit' ? 'lab_units' : action === 'delete_branch' ? 'lab_branches' : 'lab_branch_members'
+    const table = action === 'delete_unit' ? 'lab_units' : action === 'delete_branch' ? 'lab_branches'
+      : action === 'delete_designation' ? 'lab_designations' : 'lab_branch_members'
+    if (action === 'delete_designation') {
+      const { data: d } = await dbSelect<any>('lab_designations', { id: `eq.${body.id}`, limit: '1' }, 'name')
+      const { data: ppl } = await dbSelect<any>('lab_branch_members', {}, 'designation')
+      const n = (ppl || []).filter((p: any) => d?.[0] && same(p.designation, d[0].name)).length
+      if (n) return bad(`${n} person(s) have this designation — change them first, or switch it off.`, 409)
+    }
     if (action === 'delete_branch') {
       const { data: m } = await dbSelect<any>('lab_branch_members', { branch_id: `eq.${body.id}`, limit: '1' }, 'id')
       if (m?.length) return bad('This branch still has people — move or delete them first, or switch the branch off.', 409)
