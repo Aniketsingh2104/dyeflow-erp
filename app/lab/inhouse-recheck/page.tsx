@@ -34,7 +34,7 @@ export default function InhouseRecheckPage() {
       <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
         <StatCard label="InHouse Rechecks" value={requests.length} color="var(--purple)" />
       </div>
-      <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
+      <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {requests.length === 0 ? (
           <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-tertiary)', fontSize: 14 }}>

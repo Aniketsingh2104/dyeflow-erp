@@ -1,10 +1,14 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
+import { usePageEdit } from '@/components/PageGuard'
 import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope } from '../_shared'
 
 export default function LabRequestedPage() {
-  const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
+  const scopeMine = useMyScope()
+  const { canEdit } = usePageEdit()
+  // restricted login (unit / party / branch) or View-only: Lab's buttons are hidden
+  const myScope = scopeMine || !canEdit
   const [requests, setRequests] = useState<any[]>([])
   const [indents,  setIndents]  = useState<any[]>([])
   const [issues,   setIssues]   = useState<any[]>([])
@@ -173,7 +177,7 @@ export default function LabRequestedPage() {
         <button className="small" onClick={() => load()} style={{ marginLeft: 'auto' }}>⟳</button>
       </div>
 
-      <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
+      <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {filtered.length === 0 ? (
           <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-tertiary)', fontSize: 14 }}>

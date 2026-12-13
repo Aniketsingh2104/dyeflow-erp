@@ -104,12 +104,6 @@ export default function PageGuard({ children }: { children: React.ReactNode }) {
   return (
     <PageEditCtx.Provider value={{ canEdit: state.edit, canDelete: state.del }}>
       <div className={readOnly ? 'dyeflow-readonly' : undefined} style={{ display: 'contents' }}>
-        {readOnly && (
-          <div style={{ background: '#FEF3C7', color: '#92400E', fontSize: 12, fontWeight: 600, padding: '6px 16px',
-            borderBottom: '1px solid #FCD34D' }}>
-            👁 View only — you can look at this page but not change it. Ask an admin for Edit permission.
-          </div>
-        )}
         {children}
       </div>
     </PageEditCtx.Provider>

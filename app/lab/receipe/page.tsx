@@ -168,7 +168,7 @@ export default function LabRecipePage() {
       </div>
 
       {/* ── Recipes from the lab request flow ── */}
-      <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 10, overflow: 'auto' }}>
+      <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 10, overflow: 'auto' }}>
         <div style={{ padding: '8px 12px', fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
           borderBottom: '1px solid var(--border-light)', background: 'var(--bg-secondary)' }}>
           Recipes from Lab Requests · {flowShown.length}

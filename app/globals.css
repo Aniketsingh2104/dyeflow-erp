@@ -824,3 +824,8 @@ a.danger {
   .machine-sheet-page .print-only { display: block !important; }
   nav, header, .navbar, .mobile-nav { display: none !important; }
 }
+
+/* Lab tables: the list scrolls inside its box and the header row stays in view */
+.lab-table-wrap { max-height: calc(100vh - 120px); }
+.lab-table-wrap thead { position: sticky; top: 0; z-index: 5; }
+.lab-table-wrap thead th { background: var(--bg-secondary); }

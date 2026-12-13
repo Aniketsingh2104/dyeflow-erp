@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { scopeOf, scopeLabel } from '@/lib/scope'
+import { usePageEdit } from '@/components/PageGuard'
 
 // ── Options ───────────────────────────────────────────────────────────────────
 export const LAB_UNIT_OPTIONS    = ['UDHNA','CKU','EMB','EYEHOOK','WWF','VAU','Others (external)']
@@ -128,13 +129,11 @@ export function IssuesModal({ requestId, onClose, onToggle, onAdd }: {
   const [links, setLinks] = useState<Record<string, { url: string; msg: string; wa: string }>>({})
   const fileFor = useRef<string>('')
   const fileRef = useRef<HTMLInputElement>(null)
-  const isLab = useRef(true)
-  useEffect(() => {
-    try {
-      const s = JSON.parse(localStorage.getItem('dyeflow_session') || 'null')
-      isLab.current = !scopeOf(s)
-    } catch {}
-  }, [])
+  // View-only on this page → nothing can be written (no reply, no new issue).
+  // With Edit: Lab (no Data-access restriction) raises / solves / sends WhatsApp; unit staff only reply.
+  const { canEdit } = usePageEdit()
+  const myScope = useMyScope()
+  const isLab = { current: canEdit && !myScope }
 
   const load = useCallback(async () => {
     const r = await fetch(`/api/lab?type=issue_thread&request_id=${encodeURIComponent(requestId)}`, { cache: 'no-store' }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
@@ -261,7 +260,7 @@ export function IssuesModal({ requestId, onClose, onToggle, onAdd }: {
                 )}
 
                 {/* reply */}
-                {!solved && (
+                {!solved && canEdit && (
                   <div style={{ marginTop: 8 }}>
                     <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
                       <textarea rows={1} value={d.text} placeholder="Write a reply…" onChange={e => setDraft(issue.id, { text: e.target.value })}

@@ -201,7 +201,7 @@ export default function LabIndentPage() {
       )}
 
       {/* Table */}
-      <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
+      <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {indents.length === 0 ? (
           <div style={{ textAlign: 'center', padding: 60, color: 'var(--text-tertiary)' }}>
