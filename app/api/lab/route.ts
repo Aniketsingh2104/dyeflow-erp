@@ -232,7 +232,7 @@ export async function POST(req: NextRequest) {
       movedIds: moved, blockedIds: blocked, movedToFms: moved.length > 0 })
   }
 
-  // Direct confirm (Rechecked / PC Lab / Requested Unit pages) — moves the
+  // Direct confirm (Rechecked / PC Lab pages) — moves the
   // request to Lab FMS. These pages called this action before it existed and
   // showed "Confirmed" even though nothing was saved.
   if (action === 'confirm_request') {

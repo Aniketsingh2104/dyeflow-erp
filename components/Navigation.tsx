@@ -244,7 +244,6 @@ export default function Navigation() {
       items: [
         { name: 'Indent', path: '/lab/indent' },
         { name: 'Lab Requested', path: '/lab/requested' },
-        { name: 'Lab Requested (Unit)', path: '/lab/requested-unit' },
         { name: 'Rechecked Lab', path: '/lab/rechecked' },
         { name: 'InHouse Lab Recheck', path: '/lab/inhouse-recheck' },
         { name: 'FMS', path: '/lab/fms' },

@@ -79,7 +79,6 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/greige/recheck',              label: 'Greige Recheck',          group: 'Greige' },
   { path: '/lab/indent',                  label: 'Lab Indent',              group: 'Lab' },
   { path: '/lab/requested',               label: 'Lab Requested',           group: 'Lab' },
-  { path: '/lab/requested-unit',          label: 'Lab Requested (Unit)',    group: 'Lab' },
   { path: '/lab/rechecked',               label: 'Rechecked Lab',           group: 'Lab' },
   { path: '/lab/inhouse-recheck',         label: 'InHouse Lab Recheck',     group: 'Lab' },
   { path: '/lab/fms',                     label: 'Lab FMS',                 group: 'Lab' },

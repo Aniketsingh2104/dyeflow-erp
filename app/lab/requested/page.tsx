@@ -12,6 +12,14 @@ export default function LabRequestedPage() {
   const [toast,    setToast]    = useState('')
   const [issuesModal, setIssuesModal] = useState<string|null>(null)
   const [filter,   setFilter]   = useState('')
+  const [unit,     setUnit]     = useState('all')
+  // units from Branch & Unit Master
+  const [unitList, setUnitList] = useState<string[]>([])
+  useEffect(() => {
+    fetch('/api/lab-masters', { cache: 'no-store' }).then(r => r.json())
+      .then(j => { if (j.ok) setUnitList((j.units || []).filter((u: any) => u.is_active !== false).map((u: any) => u.name)) })
+      .catch(() => {})
+  }, [])
   const [busyIds,  setBusyIds]  = useState<Set<string>>(new Set())   // rows being saved (only these wait)
   const [picked,   setPicked]   = useState<Set<string>>(new Set())   // ticked rows for the bulk buttons
 
@@ -39,10 +47,11 @@ export default function LabRequestedPage() {
   }, [load])
 
   const pending = requests.filter(r => !r.confirmed)
+  const byUnit = unit === 'all' ? pending : pending.filter(r => (r.unit || '') === unit)
   const filtered = filter
-    ? pending.filter(r => r.indent_id?.toLowerCase().includes(filter.toLowerCase()) ||
+    ? byUnit.filter(r => r.indent_id?.toLowerCase().includes(filter.toLowerCase()) ||
         r.party?.toLowerCase().includes(filter.toLowerCase()))
-    : pending
+    : byUnit
 
   const pickedShown = filtered.filter(r => picked.has(r.id))
   const allPicked = filtered.length > 0 && filtered.every(r => picked.has(r.id))
@@ -145,6 +154,12 @@ export default function LabRequestedPage() {
             border: '1px solid var(--border-medium)', borderRadius: 5,
             background: 'var(--bg-primary)', color: 'var(--text-primary)' }} />
         {filter && <button className="xs" onClick={() => setFilter('')}>✕</button>}
+        <select value={unit} onChange={e => setUnit(e.target.value)} title="Filter by Unit"
+          style={{ width: 'auto', padding: '6px 10px', fontSize: 12, border: '1px solid var(--border-medium)',
+            borderRadius: 5, background: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
+          <option value="all">All Units</option>
+          {[...new Set([...unitList, ...pending.map(r => r.unit).filter(Boolean)])].map(u => <option key={u} value={u}>{u}</option>)}
+        </select>
         {pickedShown.length > 0 && <>
           <span style={{ fontSize: 12, fontWeight: 600, marginLeft: 8 }}>{pickedShown.length} selected</span>
           <button className="small primary" disabled={!pickedShown.some(r => !r.sample_received)}
