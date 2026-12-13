@@ -604,8 +604,17 @@ export default function LabFmsPage() {
             </div>
             {labNumberRows.map((val, idx) => (
               <div key={idx} style={{ display: 'flex', gap: 8, marginBottom: 8, alignItems: 'center' }}>
-                <input value={val} placeholder="e.g. LN-001" autoFocus={idx === 0}
+                <input value={val} placeholder="e.g. LN-001" autoFocus={idx === labNumberRows.length - 1} data-labnum={idx}
                   onChange={e => updateLabNumberRow(idx, e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key !== 'Enter') return
+                    e.preventDefault()
+                    const focusRow = (i: number) => setTimeout(() => document.querySelector<HTMLInputElement>(`input[data-labnum="${i}"]`)?.focus(), 0)
+                    if (idx < labNumberRows.length - 1) { focusRow(idx + 1); return }
+                    // Enter on the last row: typed → a new row below · empty → save
+                    if (val.trim()) { addLabNumberRow(); focusRow(idx + 1) }
+                    else if (labNumberRows.some(v => v.trim())) saveLabNumbers()
+                  }}
                   style={{ flex: 1, padding: '7px 10px', fontSize: 13,
                     border: '1px solid var(--border-medium)', borderRadius: 6 }} />
                 <button className="xs" onClick={() => removeLabNumberRow(idx)}
@@ -613,6 +622,7 @@ export default function LabFmsPage() {
                   style={{ opacity: labNumberRows.length === 1 ? 0.3 : 1 }}>✕</button>
               </div>
             ))}
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', margin: '-2px 0 8px' }}>Enter = next / new row · Enter on an empty last row = Save</div>
             <button className="small" onClick={addLabNumberRow} style={{ marginBottom: 14 }}>
               + Add Another Lab Number
             </button>

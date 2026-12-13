@@ -188,7 +188,7 @@ export async function POST(req: NextRequest) {
   // ── Requests ──────────────────────────────────────────────────────────────
 
   if (action === 'create_request') {
-    const { data, error, id: newId } = await insertWithNextId('lab_requests', 'LR-', 4, {
+    const row = {
       indent_id:                payload.indentId || null,
       unit:                     payload.unit || null,
       party:                    payload.party || null,
@@ -203,7 +203,21 @@ export async function POST(req: NextRequest) {
       is_recheck:               payload.isRecheck || false,
       recheck_from_request_id:  payload.recheckFromRequestId || null,
       recheck_remark:           payload.recheckRemark || null,
-    })
+    }
+    // A recheck keeps the old number: LR-0026 → LR-0026-R → LR-0026-RR …
+    // (if that number is somehow taken, one more R is added)
+    if (payload.isRecheck && payload.recheckFromRequestId) {
+      const from = String(payload.recheckFromRequestId)
+      let rid = /-R+$/.test(from) ? from + 'R' : from + '-R'
+      for (let i = 0; i < 10; i++) {
+        const { data, error } = await dbInsert('lab_requests', { ...row, id: rid })
+        if (!error) return NextResponse.json({ ok: true, data, id: rid })
+        if (!/duplicate|already exists/i.test(error)) return NextResponse.json({ ok: false, error }, { status: 500 })
+        rid += 'R'
+      }
+      return NextResponse.json({ ok: false, error: 'Could not get a free recheck number.' }, { status: 500 })
+    }
+    const { data, error, id: newId } = await insertWithNextId('lab_requests', 'LR-', 4, row)
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     return NextResponse.json({ ok: true, data, id: newId })
   }

@@ -260,12 +260,14 @@ export default function LabSubmittedPage() {
             ) : (
               <div style={{ marginBottom: 14 }}>
                 {(approveModal.fms_data?.labNumbers || []).map((ln: string) => (
-                  <label key={ln} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px',
-                    border: '1px solid var(--border-light)', borderRadius: 6, marginBottom: 6, cursor: 'pointer',
-                    background: approveChoice === ln ? 'var(--success-light)' : 'var(--bg-primary)' }}>
+                  <label key={ln} style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 10, padding: '10px 12px',
+                    border: `1px solid ${approveChoice === ln ? 'var(--success)' : 'var(--border-light)'}`, borderRadius: 8, marginBottom: 6, cursor: 'pointer',
+                    background: approveChoice === ln ? 'var(--success-light)' : 'var(--bg-primary)', textAlign: 'left' }}>
                     <input type="radio" name="labNumberChoice" value={ln} checked={approveChoice === ln}
-                      onChange={() => setApproveChoice(ln)} />
-                    <span style={{ fontWeight: 700 }}>{ln}</span>
+                      onChange={() => setApproveChoice(ln)}
+                      style={{ width: 16, height: 16, margin: 0, flex: '0 0 auto', cursor: 'pointer' }} />
+                    <span style={{ fontWeight: 700, fontSize: 14, whiteSpace: 'nowrap', flex: 1 }}>{ln}</span>
+                    {approveChoice === ln && <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)' }}>✓ Selected</span>}
                   </label>
                 ))}
               </div>
