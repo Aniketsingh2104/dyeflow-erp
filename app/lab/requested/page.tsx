@@ -1,9 +1,10 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId } from '../_shared'
+import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope } from '../_shared'
 
 export default function LabRequestedPage() {
+  const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
   const [requests, setRequests] = useState<any[]>([])
   const [indents,  setIndents]  = useState<any[]>([])
   const [issues,   setIssues]   = useState<any[]>([])
@@ -133,6 +134,7 @@ export default function LabRequestedPage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
+      <ScopeTag />
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
         <StatCard label="Pending Requests" value={pending.length}  color="var(--success)" />
         <StatCard label="Created Today"    value={today}           color="var(--accent)" />
@@ -160,7 +162,7 @@ export default function LabRequestedPage() {
           <option value="all">All Units</option>
           {[...new Set([...unitList, ...pending.map(r => r.unit).filter(Boolean)])].map(u => <option key={u} value={u}>{u}</option>)}
         </select>
-        {pickedShown.length > 0 && <>
+        {!myScope && pickedShown.length > 0 && <>
           <span style={{ fontSize: 12, fontWeight: 600, marginLeft: 8 }}>{pickedShown.length} selected</span>
           <button className="small primary" disabled={!pickedShown.some(r => !r.sample_received)}
             onClick={() => mark('sample_received', pickedShown.map(r => r.id))}>✓ Sample Received ({pickedShown.filter(r => !r.sample_received).length})</button>
@@ -235,14 +237,14 @@ export default function LabRequestedPage() {
                     {r.sample_received ? (
                       <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.sample_received_at)}</span>
                     ) : (
-                      <button className="xs primary" onClick={() => markSampleReceived(r.id)}>Sample Received</button>
+                      myScope ? <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>Pending</span> : <button className="xs primary" onClick={() => markSampleReceived(r.id)}>Sample Received</button>
                     )}
                   </td>
                   <td style={td}>
                     {r.parameters_ok ? (
                       <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.parameters_ok_at)}</span>
                     ) : (
-                      <button className="xs primary" onClick={() => markParametersOk(r.id)}>Parameters OK</button>
+                      myScope ? <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>Pending</span> : <button className="xs primary" onClick={() => markParametersOk(r.id)}>Parameters OK</button>
                     )}
                   </td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>

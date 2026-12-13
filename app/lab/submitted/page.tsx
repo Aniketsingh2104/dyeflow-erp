@@ -10,9 +10,10 @@
 //   new linked recheck request via the existing is_recheck mechanism —
 //   shows up automatically on the Rechecked page).
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime, genRequestId } from '../_shared'
+import { labApi, labPost, StatCard, fmtDateTime, genRequestId , ScopeTag, useMyScope } from '../_shared'
 
 export default function LabSubmittedPage() {
+  const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
   const [requests, setRequests] = useState<any[]>([])
   const [allRequests, setAllRequests] = useState<any[]>([]) // unfiltered, needed for genRequestId
   const [indents,  setIndents]  = useState<any[]>([])
@@ -141,6 +142,7 @@ export default function LabSubmittedPage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
+      <ScopeTag />
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
         <StatCard label="Submitted"      value={requests.length}                                                     color="var(--accent)" />
         <StatCard label="Approved"       value={requests.filter(r=>r.fms_data?.labDecision==='approved').length}     color="var(--success)" />
@@ -228,8 +230,8 @@ export default function LabSubmittedPage() {
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
                     {!fd.labDecision && (
                       <>
-                        <button className="xs primary" disabled={saving} onClick={() => openApproveModal(r)}>Approve</button>
-                        <button className="xs" style={{ marginLeft: 4 }} disabled={saving} onClick={() => openRejectModal(r)}>Reject</button>
+                        {!myScope && <button className="xs primary" disabled={saving} onClick={() => openApproveModal(r)}>Approve</button>}
+                        {!myScope && <button className="xs" style={{ marginLeft: 4 }} disabled={saving} onClick={() => openRejectModal(r)}>Reject</button>}
                       </>
                     )}
                   </td>

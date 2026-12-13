@@ -4,6 +4,7 @@ import { dbSelect, dbSelectAll, dbInsert, dbUpdate, dbDelete, sb, auditLog, curr
 import { requireAdmin } from '@/lib/auth'
 import { labNoKey } from '@/lib/labNo'
 import { partyKey, cleanName, noLabMasterTable } from '@/lib/labMasters'
+import { labVisible, scopeLabel, type DataScope } from '@/lib/scope'
 import { userKind, addMessage, newToken, hashToken, issueContext, noIssueTable, REPLY_LINK_DAYS } from '@/lib/labIssues'
 
 // Lab Indent: "Request Given By" must be a person from Branch & Unit Master —
@@ -31,8 +32,28 @@ async function indentPeopleAndParty(payload: any): Promise<{ error?: string; pat
   return { patch }
 }
 
+// ── Data access (lib/scope.ts): a restricted login sees only the indents of
+// its units / parties / branches, their requests and those requests' issues.
+async function visibleLab(sc: DataScope | null): Promise<{ indents: Set<string>; reqOk: (r: any) => boolean } | null> {
+  if (!sc) return null
+  const { data } = await dbSelectAll<any>('lab_indents', {}, 'id,unit,party_name,branch')
+  const indents = new Set<string>((data || []).filter((i: any) => labVisible(sc, { unit: i.unit, party: i.party_name, branch: i.branch })).map((i: any) => i.id))
+  return { indents, reqOk: (r: any) => !!r && (r.indent_id ? indents.has(r.indent_id) : (!sc.branches.length && labVisible(sc, { unit: r.unit, party: r.party }))) }
+}
+async function requestVisible(sc: DataScope | null, requestId: string): Promise<boolean> {
+  if (!sc) return true
+  const v = await visibleLab(sc)
+  const { data } = await dbSelect<any>('lab_requests', { id: `eq.${requestId}`, limit: '1' }, 'id,indent_id,unit,party')
+  return !!v && v.reqOk(data?.[0])
+}
+const notYours = () => NextResponse.json({ ok: false, error: 'This is outside your data access (unit / party / branch).' }, { status: 403 })
+// what a restricted (unit / party / branch) login may do in Lab; everything else is Lab's work
+const UNIT_ACTIONS = ['create_indent', 'update_indent', 'create_request', 'post_message']
+
 export async function GET(req: NextRequest) {
-  { const g = await guard(req, 'lab', 'GET'); if (g.deny) return g.deny }
+  const g = await guard(req, 'lab', 'GET'); if (g.deny) return g.deny
+  const sc = g.user?.scope || null
+  const vis = await visibleLab(sc)
   const { searchParams } = new URL(req.url)
   const type      = searchParams.get('type')      // indents | requests | issues
   const indentId  = searchParams.get('indent_id')
@@ -42,7 +63,7 @@ export async function GET(req: NextRequest) {
   if (type === 'indents') {
     const { data, error } = await dbSelect('lab_indents', { order: 'created_at.desc' })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-    return NextResponse.json({ ok: true, data })
+    return NextResponse.json({ ok: true, data: vis ? (data || []).filter((i: any) => vis.indents.has(i.id)) : data })
   }
 
   if (type === 'requests') {
@@ -52,7 +73,7 @@ export async function GET(req: NextRequest) {
     if (recheck === '0')  query['is_recheck']  = 'eq.false'
     const { data, error } = await dbSelect('lab_requests', query)
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-    return NextResponse.json({ ok: true, data })
+    return NextResponse.json({ ok: true, data: vis ? (data || []).filter(vis.reqOk) : data })
   }
 
   // Manual recipes by Lab No. (Lab → Receipe page "Add Recipe"); ?lab_no=… → that one
@@ -67,6 +88,7 @@ export async function GET(req: NextRequest) {
   // one request's issues with their threads (the Issues popup)
   if (type === 'issue_thread') {
     if (!requestId) return NextResponse.json({ ok: false, error: 'request_id required' }, { status: 400 })
+    if (!(await requestVisible(sc, requestId))) return notYours()
     const { data: iss, error } = await dbSelect<any>('lab_issues', { request_id: `eq.${requestId}`, order: 'created_at.asc' })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     const ids = (iss || []).map((i: any) => i.id)
@@ -87,6 +109,11 @@ export async function GET(req: NextRequest) {
     if (requestId) query['request_id'] = `eq.${requestId}`
     const { data, error } = await dbSelect('lab_issues', query)
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    if (vis) {
+      const { data: rq } = await dbSelectAll<any>('lab_requests', {}, 'id,indent_id,unit,party')
+      const okReq = new Set((rq || []).filter(vis.reqOk).map((r: any) => r.id))
+      return NextResponse.json({ ok: true, data: (data || []).filter((i: any) => okReq.has(i.request_id)) })
+    }
     return NextResponse.json({ ok: true, data })
   }
 
@@ -108,8 +135,8 @@ export async function GET(req: NextRequest) {
   ])
   return NextResponse.json({
     ok: true,
-    indents:  indentsRes.data  || [],
-    requests: requestsRes.data || [],
+    indents:  vis ? (indentsRes.data || []).filter((i: any) => vis.indents.has(i.id)) : (indentsRes.data || []),
+    requests: vis ? (requestsRes.data || []).filter(vis.reqOk) : (requestsRes.data || []),
   })
 }
 
@@ -167,12 +194,32 @@ export async function POST(req: NextRequest) {
   const g0 = await guard(req, 'lab', (body as any)?.action); if (g0.deny) return g0.deny
   const { action, id, ...payload } = body
 
+  // Data access: a restricted login works only on its own unit / party / branch,
+  // and only on the unit-side actions
+  const sc = g0.user?.scope || null
+  if (sc) {
+    if (!UNIT_ACTIONS.includes(action)) return NextResponse.json({ ok: false, error: 'Only Lab can do this.' }, { status: 403 })
+    const vis = await visibleLab(sc)
+    if (action === 'update_indent' && !vis!.indents.has(String(id))) return notYours()
+    if (action === 'create_request') {
+      if (payload.isRecheck) return NextResponse.json({ ok: false, error: 'Only Lab can do this.' }, { status: 403 })
+      if (!vis!.indents.has(String(payload.indentId))) return notYours()
+    }
+    if (action === 'post_message') {
+      const { data: iss } = await dbSelect<any>('lab_issues', { id: `eq.${payload.issueId}`, limit: '1' }, 'request_id')
+      if (!iss?.[0] || !(await requestVisible(sc, iss[0].request_id))) return notYours()
+    }
+  }
+
   // ── Indents ──────────────────────────────────────────────────────────────
 
   if (action === 'create_indent') {
     if (!payload.requestGivenById) return NextResponse.json({ ok: false, error: 'Pick "Request Given By" from the list.' }, { status: 400 })
     const pp = await indentPeopleAndParty(payload)
     if (pp.error) return NextResponse.json({ ok: false, error: pp.error }, { status: 400 })
+    if (!labVisible(sc, { unit: payload.unit, party: pp.patch.party_name, branch: pp.patch.branch })) {
+      return NextResponse.json({ ok: false, error: `You can only make indents for your own data access (${scopeLabel(sc)}).` }, { status: 403 })
+    }
     const { data, error, id: newId } = await insertWithNextId('lab_indents', 'LAB-IND-', 3, {
       unit:              payload.unit,
       quality:           payload.quality,
@@ -192,6 +239,11 @@ export async function POST(req: NextRequest) {
     const pp = await indentPeopleAndParty(payload)
     if (pp.error) return NextResponse.json({ ok: false, error: pp.error }, { status: 400 })
     Object.assign(patch, pp.patch)
+    if (sc) {
+      const { data: cur } = await dbSelect<any>('lab_indents', { id: `eq.${id}`, limit: '1' }, 'unit,party_name,branch')
+      const after = { unit: payload.unit ?? cur?.[0]?.unit, party: patch.party_name ?? cur?.[0]?.party_name, branch: patch.branch ?? cur?.[0]?.branch }
+      if (!labVisible(sc, after)) return NextResponse.json({ ok: false, error: `Unit / party / person must stay inside your data access (${scopeLabel(sc)}).` }, { status: 403 })
+    }
     if (payload.unit              !== undefined) patch.unit               = payload.unit
     if (payload.quality           !== undefined) patch.quality            = payload.quality
     if (payload.numberOfLabDip    !== undefined) patch.num_lab_dip        = parseInt(payload.numberOfLabDip) || 1

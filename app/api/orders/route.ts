@@ -4,6 +4,7 @@ import { dbSelect, dbSelectAll, dbInsert, dbUpdate, dbDelete, sb, auditLog } fro
 import { requireAdmin } from '@/lib/auth'
 import { refreshOrderStatus } from '@/lib/orderStatus'
 import { guard } from '@/lib/access'
+import { orderVisible } from '@/lib/scope'
 import { createOrder, cleanOrderFields, ORDER_STATUSES } from '@/lib/orderCreate'
 import { canonicalCode } from '@/lib/processCodes'
 import { deriveMachineMap } from '@/lib/machineMap'
@@ -17,6 +18,7 @@ const sameJson = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringif
 export async function GET(req: NextRequest) {
   const g = await guard(req, 'orders', 'GET')
   if (g.deny) return g.deny
+  const sc = g.user?.scope || null
   const { searchParams } = new URL(req.url)
   const status       = searchParams.get('status')
   const supervisorId = searchParams.get('supervisor_id')
@@ -37,9 +39,9 @@ export async function GET(req: NextRequest) {
 
   // fields=lab_nos → just id + lab_no (Lab Recipe page suggestion list)
   if (searchParams.get('fields') === 'lab_nos') {
-    const { data, error } = await dbSelect('orders', { ...query, lab_no: 'not.is.null' }, 'id,lab_no')
+    const { data, error } = await dbSelect('orders', { ...query, lab_no: 'not.is.null' }, 'id,lab_no,party,sub_party')
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-    return NextResponse.json({ ok: true, data })
+    return NextResponse.json({ ok: true, data: (data || []).filter((o: any) => orderVisible(sc, o)).map((o: any) => ({ id: o.id, lab_no: o.lab_no })) })
   }
 
   const { data, error } = await dbSelect(
@@ -54,7 +56,8 @@ export async function GET(req: NextRequest) {
     'created_at,updated_at,supervisors(id,name),machines(id,name,capacity)'
   )
   if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-  return NextResponse.json({ ok: true, data })
+  // Data access (User Management): a restricted login gets only its units / parties
+  return NextResponse.json({ ok: true, data: sc ? (data || []).filter((o: any) => orderVisible(sc, o)) : data })
 }
 
 // POST /api/orders — who may do what: lib/access.ts (POLICY.orders)

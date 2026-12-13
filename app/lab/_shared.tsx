@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, useCallback, useRef } from 'react'
+import { scopeOf, scopeLabel } from '@/lib/scope'
 
 // ── Options ───────────────────────────────────────────────────────────────────
 export const LAB_UNIT_OPTIONS    = ['UDHNA','CKU','EMB','EYEHOOK','WWF','VAU','Others (external)']
@@ -23,6 +24,23 @@ export async function labPost(body: Record<string, any>) {
     body: JSON.stringify(body),
   })
   return res.json()
+}
+
+/** the signed-in user's Data access (null = Full access) — for the tag and to hide Lab-only buttons */
+export function useMyScope() {
+  const [sc, setSc] = useState<ReturnType<typeof scopeOf>>(null)
+  useEffect(() => {
+    const read = () => { try { setSc(scopeOf(JSON.parse(localStorage.getItem('dyeflow_session') || 'null'))) } catch {} }
+    read(); window.addEventListener('storage', read)
+    return () => window.removeEventListener('storage', read)
+  }, [])
+  return sc
+}
+export function ScopeTag() {
+  const sc = useMyScope()
+  if (!sc) return null
+  return <div style={{ display: 'inline-block', fontSize: 11, fontWeight: 700, padding: '3px 10px', borderRadius: 12, marginBottom: 10,
+    background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE' }}>Showing only: {scopeLabel(sc)}</div>
 }
 
 // ── Compact Stat Card ─────────────────────────────────────────────────────────
@@ -114,7 +132,7 @@ export function IssuesModal({ requestId, onClose, onToggle, onAdd }: {
   useEffect(() => {
     try {
       const s = JSON.parse(localStorage.getItem('dyeflow_session') || 'null')
-      isLab.current = s?.role === 'admin' || !String(s?.unit || '').trim()
+      isLab.current = !scopeOf(s)
     } catch {}
   }, [])
 

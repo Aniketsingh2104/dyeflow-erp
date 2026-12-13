@@ -1,9 +1,10 @@
 'use client'
 // With Issue = requests that have open issues
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId } from '../_shared'
+import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope } from '../_shared'
 
 export default function LabWithIssuePage() {
+  const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
   const [requests, setRequests] = useState<any[]>([])
   const [issues,   setIssues]   = useState<any[]>([])
   const [loading,  setLoading]  = useState(true)
@@ -61,6 +62,7 @@ export default function LabWithIssuePage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
+      <ScopeTag />
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
         <StatCard label="With Open Issues" value={requests.length}                                                  color="var(--danger)" />
         <StatCard label="Total Open Issues" value={issues.filter(i=>!i.solved).length}                             color="var(--warning)" />

@@ -22,6 +22,7 @@ import { dbSelect } from '@/lib/supabase'
 import { SESSION_COOKIE, verifySessionToken } from '@/lib/session'
 import { sameCode } from '@/lib/processCodes'
 import { coverFor, mergePages, type CoveringEntry } from '@/lib/leaveCover'
+import { scopeOf, type DataScope } from '@/lib/scope'
 
 export type Level = 'view' | 'edit' | 'delete'
 
@@ -35,6 +36,8 @@ export interface AccessUser {
   /** the user's own pages (pages = own + pages held as cover for someone on leave today) */
   ownPages: Record<string, { view?: boolean; edit?: boolean; delete?: boolean }>
   covering: CoveringEntry[]
+  /** Data access (lib/scope.ts): null = Full access; else only these units / parties / branches */
+  scope: DataScope | null
   allowedSheets: string[]
   sessionVersion: number
 }
@@ -143,7 +146,7 @@ async function loadUserRow(uid: string): Promise<{ row: any; error: string | nul
   const hit = cache.get(uid)
   if (hit && Date.now() - hit.at < TTL_MS) return { row: hit.row, error: null }
   const { data, error } = await dbSelect('dyeflow_users', { id: `eq.${uid}`, limit: '1' },
-    'id,username,role,permissions,is_active,session_version')
+    'id,username,role,permissions,is_active,session_version,scope_mode,unit,party')
   if (error) return { row: null, error }
   const row = data?.[0] || null
   cache.set(uid, { at: Date.now(), row })
@@ -181,6 +184,7 @@ export async function getAccessUser(req: NextRequest): Promise<{ user: AccessUse
     pages: perms.pages || {},
     ownPages: perms.pages || {},
     covering: [],
+    scope: scopeOf(row),
     allowedSheets: Array.isArray(perms.allowedSheets) ? perms.allowedSheets.map(String) : [],
     sessionVersion: row.session_version || 0,
   }

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, useMemo, useCallback } from 'react'
+import { scopeOf, scopeLabel, type DataScope } from '@/lib/scope'
 import {
   fetchPageList, buildPermissionsFromRole,
   ROLE_LABELS, EMPTY_PERM, FULL_PERM, VIEW_PERM,
@@ -23,16 +24,34 @@ const SCOPE_LABELS: Record<string, string> = {
 }
 
 function getScopeSummary(user: DyeflowUser): string {
-  if (user.scopeMode === 'all' || !user.scopeMode) return 'All data'
-  if (user.scopeMode === 'unit')  return `Unit: ${user.unit || '-'}`
-  if (user.scopeMode === 'party') return `Party: ${user.party || '-'}`
-  if (user.scopeMode === 'unit_or_party') {
-    const parts: string[] = []
-    if (user.unit)  parts.push(`Unit: ${user.unit}`)
-    if (user.party) parts.push(`Party: ${user.party}`)
-    return parts.join(' OR ') || '-'
-  }
-  return '-'
+  return scopeLabel(scopeOf(user as any))
+}
+
+// A searchable tick list (Data access: units / parties / branches)
+function MultiPick({ title, hint, options, value, onChange }: { title: string; hint: string; options: string[]; value: string[]; onChange: (v: string[]) => void }) {
+  const [q, setQ] = useState('')
+  const all = [...new Set([...value, ...options])]
+  const shown = all.filter(o => !q.trim() || o.toLowerCase().includes(q.trim().toLowerCase()))
+  const toggle = (o: string) => onChange(value.includes(o) ? value.filter(x => x !== o) : [...value, o])
+  return (
+    <div style={{ flex: '1 1 200px', minWidth: 0, border: '1px solid var(--border-light)', borderRadius: 8, padding: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, marginBottom: 4 }}>
+        <strong style={{ fontSize: 12 }}>{title}</strong>
+        <span style={{ fontSize: 11, color: value.length ? 'var(--accent)' : 'var(--text-tertiary)', fontWeight: value.length ? 700 : 400 }}>{value.length ? `${value.length} selected` : hint}</span>
+        <span style={{ flex: 1 }} />
+        {value.length > 0 && <button type="button" className="xs" onClick={() => onChange([])}>Clear</button>}
+      </div>
+      {all.length > 8 && <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search…" style={{ fontSize: 12, padding: '4px 6px', marginBottom: 4 }} />}
+      <div style={{ maxHeight: 150, overflowY: 'auto' }}>
+        {shown.map(o => (
+          <label key={o} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '2px 2px', cursor: 'pointer' }}>
+            <input type="checkbox" checked={value.includes(o)} onChange={() => toggle(o)} style={{ width: 'auto', margin: 0 }} />{o}
+          </label>
+        ))}
+        {!shown.length && <div style={{ fontSize: 11, color: 'var(--text-tertiary)', padding: 4 }}>Nothing found</div>}
+      </div>
+    </div>
+  )
 }
 
 function countGranted(perms: UserPermissions): number {
@@ -125,6 +144,16 @@ export default function UserManagementPage() {
     role: 'custom' as RolePreset, scopeMode: 'all', unit: '', party: '', notes: '',
   })
   const [formPerms, setFormPerms] = useState<UserPermissions>(DEFAULT_USER_PERMISSIONS)
+  // Data access (lib/scope.ts): empty lists = Full access
+  const [formScope, setFormScope] = useState<DataScope>({ units: [], parties: [], branches: [] })
+  const [unitNames, setUnitNames] = useState<string[]>([])
+  const [branchNames, setBranchNames] = useState<string[]>([])
+  useEffect(() => {
+    fetch('/api/lab-masters', { cache: 'no-store' }).then(r => r.json()).then(j => {
+      if (!j.ok) return
+      setUnitNames((j.units || []).map((u: any) => u.name)); setBranchNames((j.branches || []).map((b: any) => b.name))
+    }).catch(() => {})
+  }, [])
 
   // ── Load all data from Supabase ──────────────────────────────────────────
   const loadData = useCallback(async () => {
@@ -178,6 +207,7 @@ export default function UserManagementPage() {
     setEditingUserId(''); setSaveError('')
     setFormData({ username: '', fullName: '', password: '', confirmPassword: '', role: 'custom', scopeMode: 'all', unit: '', party: '', notes: '' })
     setFormPerms(DEFAULT_USER_PERMISSIONS)
+    setFormScope({ units: [], parties: [], branches: [] })
     setModalTab('basic'); setIsModalOpen(true)
   }
   const openEditModal = (userId: string) => {
@@ -190,6 +220,7 @@ export default function UserManagementPage() {
       unit: user.unit || '', party: user.party || '', notes: user.notes || '',
     })
     setFormPerms(user.permissions || DEFAULT_USER_PERMISSIONS)
+    setFormScope(scopeOf(user as any) || { units: [], parties: [], branches: [] })
     setModalTab('basic'); setIsModalOpen(true)
   }
   const closeModal = () => { setIsModalOpen(false); setEditingUserId(''); setSaveError('') }
@@ -208,10 +239,11 @@ export default function UserManagementPage() {
         username:    formData.username.trim().toLowerCase(),
         full_name:   formData.fullName.trim() || formData.username.trim(),
         role:        formData.role,
-        permissions: formData.role === 'admin' ? null : formPerms,
-        scope_mode:  formData.scopeMode,
-        unit:        formData.unit.trim() || null,
-        party:       formData.party.trim() || null,
+        permissions: formData.role === 'admin' ? null : { ...formPerms, scope: formScope },
+        // old columns kept in step (shown in lists; the rule itself is permissions.scope)
+        scope_mode:  'all',
+        unit:        formScope.units.join(', ') || null,
+        party:       formScope.parties.join(', ') || null,
         notes:       formData.notes.trim() || null,
       }
       if (formData.password.trim()) payload.password = formData.password.trim()
@@ -488,28 +520,24 @@ export default function UserManagementPage() {
                     )}
                   </div>
 
-                  {/* Scope */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, marginBottom: 14 }}>
-                    <div className="form-group">
-                      <label>Data Scope</label>
-                      <select value={formData.scopeMode} onChange={e => setFormData(f => ({ ...f, scopeMode: e.target.value }))}>
-                        {SCOPE_MODES.map(m => <option key={m} value={m}>{SCOPE_LABELS[m]}</option>)}
-                      </select>
+                  {/* Data access */}
+                  {formData.role !== 'admin' && formData.role !== 'party' && (
+                    <div style={{ marginBottom: 14 }}>
+                      <label style={{ fontWeight: 600, fontSize: 12 }}>Data access</label>
+                      <div style={{ fontSize: 11, color: 'var(--text-tertiary)', margin: '2px 0 6px' }}>
+                        Nothing ticked = <strong>Full access</strong>. Tick to restrict — the user then sees only that data on every page.
+                        Units + Parties together mean both must match. A Branch-restricted user sees Lab data only (orders have no branch).
+                      </div>
+                      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                        <MultiPick title="Units" hint="all units" options={unitNames} value={formScope.units} onChange={v => setFormScope(p => ({ ...p, units: v }))} />
+                        <MultiPick title="Parties" hint="all parties" options={availableParties} value={formScope.parties} onChange={v => setFormScope(p => ({ ...p, parties: v }))} />
+                        <MultiPick title="Branches" hint="all branches" options={branchNames} value={formScope.branches} onChange={v => setFormScope(p => ({ ...p, branches: v }))} />
+                      </div>
+                      <div style={{ fontSize: 12, fontWeight: 700, marginTop: 6, color: formScope.units.length || formScope.parties.length || formScope.branches.length ? '#1D4ED8' : 'var(--success)' }}>
+                        → {scopeLabel(formScope.units.length || formScope.parties.length || formScope.branches.length ? formScope : null)}
+                      </div>
                     </div>
-                    <div className="form-group">
-                      <label>Unit</label>
-                      <input value={formData.unit} onChange={e => setFormData(f => ({ ...f, unit: e.target.value }))}
-                        placeholder="Unit name" autoComplete="off"
-                        disabled={formData.scopeMode === 'all' || formData.scopeMode === 'party'} />
-                    </div>
-                    <div className="form-group">
-                      <label>Party</label>
-                      <input value={formData.party} onChange={e => setFormData(f => ({ ...f, party: e.target.value }))}
-                        placeholder="Party name" list="party-list" autoComplete="off"
-                        disabled={formData.scopeMode === 'all' || formData.scopeMode === 'unit'} />
-                      <datalist id="party-list">{availableParties.map(p => <option key={p} value={p} />)}</datalist>
-                    </div>
-                  </div>
+                  )}
 
                   <div className="form-group" style={{ marginBottom: 14 }}>
                     <label>Notes</label>

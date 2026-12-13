@@ -88,8 +88,7 @@ export async function GET(req: NextRequest) {
         title: `${pend.length} Leave Request${pend.length > 1 ? 's' : ''} to approve`, body: list(pend.map((r: any) => r.username)), link: '/leave' })
     }
     // Lab issue replies waiting for Lab (unit / branch answered) — for Lab users
-    const { data: meRow } = await dbSelect<any>('dyeflow_users', { id: `eq.${me.id}`, limit: '1' }, 'unit')
-    const isLabUser = me.isAdmin || (!String(meRow?.[0]?.unit || '').trim() && hasPage(me, ['/lab'], 'edit'))
+    const isLabUser = me.isAdmin || (!me.scope && hasPage(me, ['/lab'], 'edit'))
     if (isLabUser) {
       const { data: rep } = await dbSelect<any>('lab_issues', { status: 'eq.replied', solved: 'not.is.true', order: 'last_message_at.desc', limit: '50' }, 'id,request_id,last_message_by')
       if (rep?.length) notes.push({ id: 'lab-issue-replied', type: 'lab', urgent: false,

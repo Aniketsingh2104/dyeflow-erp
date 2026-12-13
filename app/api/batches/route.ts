@@ -3,6 +3,7 @@ import { dbSelect, dbInsert, dbUpdate, dbDelete, sb, auditLog, dbSelectAll } fro
 import { requireAdmin } from '@/lib/auth'
 import { canonicalCode } from '@/lib/processCodes'
 import { guard, pick, canWorkProcess } from '@/lib/access'
+import { visibleOrderIds } from '@/lib/scopeServer'
 import { rpc, rpcFail } from '@/lib/rpc'
 import { loadHolidaySet } from '@/lib/holidays'
 import { scheduleDates, hoursSettingsFrom } from '@/lib/workdays'
@@ -44,6 +45,8 @@ export async function GET(req: NextRequest) {
     const status     = searchParams.get('status')
     const limit      = searchParams.get('limit')   // none = all batches
 
+    // Data access (User Management): a restricted login gets only the batches of its orders
+    const mine = await visibleOrderIds(g.user?.scope || null)
     const query: Record<string, string> = { order: 'batch_number.asc,id.asc' }
     if (limit) query.limit = limit
     if (uuid_id)    query['id']         = `eq.${uuid_id}`
@@ -59,7 +62,7 @@ export async function GET(req: NextRequest) {
       const { data, error } = await dbSelect('batches', query,
         'id,batch_id,sub_prod_no,order_id,machine_id,supervisor_id,kg,status,current_process,is_done,is_faulty')
       if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-      return NextResponse.json({ ok: true, data })
+      return NextResponse.json({ ok: true, data: mine ? (data || []).filter((b: any) => mine.has(b.order_id)) : data })
     }
 
     const { data, error } = await dbSelect('batches', query,
@@ -75,7 +78,7 @@ export async function GET(req: NextRequest) {
       console.error('[/api/batches GET] Supabase error:', error)
       return NextResponse.json({ ok: false, error }, { status: 500 })
     }
-    return NextResponse.json({ ok: true, data })
+    return NextResponse.json({ ok: true, data: mine ? (data || []).filter((b: any) => mine.has(b.order_id)) : data })
   } catch (err: any) {
     console.error('[/api/batches GET] Unexpected error:', err)
     return NextResponse.json({ ok: false, error: err.message || 'Server error' }, { status: 500 })

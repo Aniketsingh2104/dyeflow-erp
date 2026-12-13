@@ -10,6 +10,7 @@
  */
 import crypto from 'crypto'
 import { dbSelect, dbInsert, dbUpdate } from '@/lib/supabase'
+import { scopeOf } from '@/lib/scope'
 
 export const REPLY_LINK_DAYS = 30
 export const MAX_IMAGES = 3
@@ -19,12 +20,13 @@ export const noIssueTable = (e: string) => /lab_issue_messages|reply_token|statu
   ? 'Issue replies are not set up yet — run dyeflow-section32-lab-issue-replies.sql in Supabase first.' : e
 export const okImagePath = (p: string) => /^(indents|issues)\/[0-9a-f-]{36}\.(webp|jpg|png)$/.test(p)
 
-/** ERP user → 'lab' or 'unit' (a login with a Unit set in User Management is unit staff; admin = lab) */
+/** ERP user → 'lab' or 'unit' */
 export async function userKind(uid: string): Promise<{ username: string; kind: 'lab' | 'unit'; isAdmin: boolean }> {
-  const { data } = await dbSelect<any>('dyeflow_users', { id: `eq.${uid}`, limit: '1' }, 'username,role,unit')
+  const { data } = await dbSelect<any>('dyeflow_users', { id: `eq.${uid}`, limit: '1' }, 'username,role,unit,party,scope_mode,permissions')
   const u = data?.[0] || {}
   const isAdmin = u.role === 'admin'
-  return { username: u.username || 'user', isAdmin, kind: !isAdmin && String(u.unit || '').trim() ? 'unit' : 'lab' }
+  // a login with restricted Data access (lib/scope.ts) is unit staff; everyone else is Lab
+  return { username: u.username || 'user', isAdmin, kind: scopeOf(u) ? 'unit' : 'lab' }
 }
 
 export async function addMessage(issue: any, m: { author: string; kind: 'lab' | 'unit' | 'branch'; via: 'erp' | 'link'; body: string; images: string[] }) {

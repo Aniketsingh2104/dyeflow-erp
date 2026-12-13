@@ -5,6 +5,7 @@ import {
   labApi, labPost, StatCard, IssuesModal,
   LAB_ORDER_STATUS, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE,
   genIndentId, genRequestId, genIssueId, fmtDateTime,
+  ScopeTag, useMyScope,
 } from '../_shared'
 import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
 import SuggestInput from '@/components/SuggestInput'
@@ -25,6 +26,7 @@ const BLANK_REQUEST = {
 }
 
 export default function LabIndentPage() {
+  const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
   const [indents,   setIndents]   = useState<any[]>([])
   const [requests,  setRequests]  = useState<any[]>([])
   const [issues,    setIssues]    = useState<any[]>([])
@@ -175,6 +177,7 @@ export default function LabIndentPage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
+      <ScopeTag />
 
       {/* Stats + New button */}
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap', alignItems: 'stretch' }}>
@@ -183,7 +186,7 @@ export default function LabIndentPage() {
         <StatCard label="With Image"        value={stats.withImg} color="var(--warning)" />
         <StatCard label="Pending Requests"  value={stats.pending} color="var(--purple)" />
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center' }}>
-          <button className="primary" onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT }); setPersonText(''); setIndentModal(true) }}>
+          <button className="primary" onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT, unit: myScope?.units.length === 1 ? myScope.units[0] : '' }); setPersonText(''); setIndentModal(true) }}>
             + New Indent
           </button>
         </div>
@@ -205,7 +208,7 @@ export default function LabIndentPage() {
             <div style={{ fontSize: 32, marginBottom: 10 }}>📋</div>
             <div style={{ fontSize: 14, fontWeight: 600 }}>No lab indents yet</div>
             <button className="primary" style={{ marginTop: 14 }}
-              onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT }); setPersonText(''); setIndentModal(true) }}>
+              onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT, unit: myScope?.units.length === 1 ? myScope.units[0] : '' }); setPersonText(''); setIndentModal(true) }}>
               + Create First Indent
             </button>
           </div>
@@ -303,14 +306,14 @@ export default function LabIndentPage() {
                 <label>Unit *</label>
                 <select value={form.unit} onChange={e => setForm(p => ({ ...p, unit: e.target.value }))}>
                   <option value="">Choose</option>
-                  {units.filter(u => u.is_active !== false || u.name === form.unit).map(u => <option key={u.id} value={u.name}>{u.name}</option>)}
+                  {units.filter(u => (u.is_active !== false || u.name === form.unit) && (!myScope?.units.length || myScope.units.some(x => x.toLowerCase() === String(u.name).toLowerCase()))).map(u => <option key={u.id} value={u.name}>{u.name}</option>)}
                   {form.unit && !units.some(u => u.name === form.unit) && <option value={form.unit}>{form.unit}</option>}
                 </select>
               </div>
               <div className="form-group">
                 <label>Party Name *</label>
                 <SuggestInput value={form.partyName} placeholder="Type a party name…"
-                  options={customers.map(c => ({ key: c, label: c }))}
+                  options={(myScope?.parties.length ? myScope.parties : customers).map(c => ({ key: c, label: c }))}
                   onChange={t => setForm(p => ({ ...p, partyName: t }))}
                   onPick={o => setForm(p => ({ ...p, partyName: o.label }))} />
                 {form.partyName.trim() && (customers.some(c => partyKey(c) === partyKey(form.partyName))
@@ -337,7 +340,7 @@ export default function LabIndentPage() {
                 <label>Request Given By *</label>
                 <SuggestInput value={personText} placeholder="Type a name…"
                   invalid={!!personText.trim() && !form.requestGivenById}
-                  options={members.filter(m => m.is_active !== false).map(m => ({
+                  options={members.filter(m => m.is_active !== false && (!myScope?.branches.length || myScope.branches.some(b => b.toLowerCase() === String(m.branch_name).toLowerCase()))).map(m => ({
                     key: m.id, label: m.name, sub: [m.designation, m.branch_name].filter(Boolean).join(' · '),
                     search: [m.designation, m.branch_name, m.mobile].filter(Boolean).join(' '),
                   }))}

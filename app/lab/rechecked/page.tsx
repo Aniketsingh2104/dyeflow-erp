@@ -1,10 +1,11 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId } from '../_shared'
+import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope } from '../_shared'
 
 // Rechecked = isRecheck requests
 export default function RecheckedLabPage() {
+  const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
   const [requests, setRequests] = useState<any[]>([])
   const [issues,   setIssues]   = useState<any[]>([])
   const [loading,  setLoading]  = useState(true)
@@ -67,6 +68,7 @@ export default function RecheckedLabPage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
+      <ScopeTag />
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
         <StatCard label="Recheck Requests" value={requests.length}                         color="var(--purple)" />
         <StatCard label="Pending"          value={requests.filter(r=>!r.confirmed).length} color="var(--warning)" />
@@ -124,7 +126,7 @@ export default function RecheckedLabPage() {
                     </span>
                   </td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
-                    {!r.confirmed && <button className="xs primary" disabled={saving} onClick={() => confirmRequest(r.id)}>Confirm</button>}
+                    {!myScope && !r.confirmed && <button className="xs primary" disabled={saving} onClick={() => confirmRequest(r.id)}>Confirm</button>}
                     <button className="xs" style={{ marginLeft: r.confirmed ? 0 : 4 }} onClick={() => setIssuesModal(r.id)}>Issues</button>
                   </td>
                 </tr>
