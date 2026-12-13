@@ -826,6 +826,12 @@ a.danger {
 }
 
 /* Lab tables: the list scrolls inside its box and the header row stays in view */
-.lab-table-wrap { max-height: calc(100vh - 120px); }
+/* Desktop: the page fits the screen exactly — only the table scrolls (one scrollbar) */
+@media (min-width: 769px) {
+  .content:has(> .lab-table-wrap) { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; overflow: hidden; }
+  .content:has(> .lab-table-wrap) > * { flex: 0 0 auto; }
+  .content:has(> .lab-table-wrap) > .lab-table-wrap { flex: 1 1 0; min-height: 200px; }
+}
+@media (max-width: 768px) { .lab-table-wrap { max-height: calc(100vh - 120px); } }
 .lab-table-wrap thead { position: sticky; top: 0; z-index: 5; }
 .lab-table-wrap thead th { background: var(--bg-secondary); }
