@@ -11,7 +11,8 @@
  *    first, so they can't be faked. Roles and permissions are NOT taken from
  *    here — every API reads them from the database (lib/access.ts).
  *
- * Public: /login, /api/auth (sign in / out / who-am-I), /api/keep-alive and the Ollama relay
+ * Public: /login, /api/auth (sign in / out / who-am-I), /api/keep-alive, the Lab issue
+ * reply page (/lab-reply/<token> + /api/lab-reply, token-checked) and the Ollama relay
  * (it checks its own shared secret).
  */
 import { NextResponse } from 'next/server'
@@ -35,6 +36,8 @@ function isPublic(pathname: string): boolean {
       || pathname === '/api/auth'
       || pathname.startsWith('/api/ollama-relay/')
       || pathname === '/api/keep-alive'          // Vercel cron; checks CRON_SECRET itself
+      || pathname.startsWith('/lab-reply/')      // branch reply page — its API checks the issue token
+      || pathname === '/api/lab-reply' || pathname === '/api/lab-reply/image'
 }
 
 export function proxy(req: NextRequest) {

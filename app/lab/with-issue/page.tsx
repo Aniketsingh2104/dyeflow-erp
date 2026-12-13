@@ -32,6 +32,12 @@ export default function LabWithIssuePage() {
   useEffect(() => { load() }, [load])
 
   const openCount = (id: string) => issues.filter(i => i.request_id === id && !i.solved).length
+  // replied = the unit / branch answered, Lab has to look
+  const repliedCount = (id: string) => issues.filter(i => i.request_id === id && !i.solved && i.status === 'replied').length
+  const [unit, setUnit] = useState('all')
+  const units = [...new Set(requests.map(r => r.unit).filter(Boolean))].sort()
+  const shown = (unit === 'all' ? requests : requests.filter(r => r.unit === unit))
+    .slice().sort((a, b) => repliedCount(b.id) - repliedCount(a.id))
 
   const toggleIssue = async (id: string) => {
     await labPost({ action: 'toggle_issue', id, solved: !issues.find((i: any) => i.id === id)?.solved })
@@ -55,9 +61,17 @@ export default function LabWithIssuePage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
         <StatCard label="With Open Issues" value={requests.length}                                                  color="var(--danger)" />
         <StatCard label="Total Open Issues" value={issues.filter(i=>!i.solved).length}                             color="var(--warning)" />
+        <StatCard label="Replied — Lab to check" value={issues.filter(i=>!i.solved && i.status === 'replied').length} color="#B45309" />
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Unit:</label>
+          <select value={unit} onChange={e => setUnit(e.target.value)} style={{ width: 'auto', padding: '6px 10px', fontSize: 12 }}>
+            <option value="all">All Units</option>
+            {units.map(u => <option key={u} value={u}>{u}</option>)}
+          </select>
+        </div>
       </div>
 
       {toast && (
@@ -84,7 +98,7 @@ export default function LabWithIssuePage() {
               </tr>
             </thead>
             <tbody>
-              {requests.map((r, i) => (
+              {shown.map((r, i) => (
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>
@@ -98,6 +112,11 @@ export default function LabWithIssuePage() {
                       background: 'var(--danger-light)', color: 'var(--danger)' }}>
                       {openCount(r.id)} Open
                     </span>
+                    {repliedCount(r.id) > 0 && (
+                      <span style={{ marginLeft: 6, padding: '3px 9px', borderRadius: 4, fontSize: 11, fontWeight: 700, background: '#FEF3C7', color: '#92400E' }}>
+                        🟡 {repliedCount(r.id)} replied
+                      </span>
+                    )}
                   </td>
                   <td style={td}>
                     <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 9px', borderRadius: 4,

@@ -4,6 +4,7 @@ import { dbSelect, dbSelectAll, dbInsert, dbUpdate, dbDelete, sb, auditLog, curr
 import { requireAdmin } from '@/lib/auth'
 import { labNoKey } from '@/lib/labNo'
 import { partyKey, cleanName, noLabMasterTable } from '@/lib/labMasters'
+import { userKind, addMessage, newToken, hashToken, issueContext, noIssueTable, REPLY_LINK_DAYS } from '@/lib/labIssues'
 
 // Lab Indent: "Request Given By" must be a person from Branch & Unit Master —
 // the branch comes from that person; a party typed differently from Customer
@@ -61,6 +62,24 @@ export async function GET(req: NextRequest) {
     // ?lab_no=L1850 also finds "L-1850" (only letters and digits count — lib/labNo.ts)
     const want = labNoKey(searchParams.get('lab_no'))
     return NextResponse.json({ ok: true, data: want ? (data || []).filter((r: any) => labNoKey(r.lab_no) === want) : data })
+  }
+
+  // one request's issues with their threads (the Issues popup)
+  if (type === 'issue_thread') {
+    if (!requestId) return NextResponse.json({ ok: false, error: 'request_id required' }, { status: 400 })
+    const { data: iss, error } = await dbSelect<any>('lab_issues', { request_id: `eq.${requestId}`, order: 'created_at.asc' })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    const ids = (iss || []).map((i: any) => i.id)
+    let msgs: any[] = []
+    if (ids.length) {
+      const r = await dbSelect<any>('lab_issue_messages', { issue_id: `in.(${ids.map((x: string) => `"${x}"`).join(',')})`, order: 'created_at.asc' })
+      if (r.error) return NextResponse.json({ ok: false, error: noIssueTable(r.error) }, { status: 500 })
+      msgs = r.data || []
+    }
+    const ctx = iss?.[0] ? await issueContext(iss[0]) : { request: null, person: null }
+    return NextResponse.json({ ok: true,
+      issues: (iss || []).map((i: any) => ({ ...i, reply_token_hash: undefined, has_link: !!i.reply_token_hash, messages: msgs.filter(m => m.issue_id === i.id) })),
+      person: ctx.person })
   }
 
   if (type === 'issues') {
@@ -145,7 +164,7 @@ async function insertWithNextId(table: string, prefix: string, width: number, ro
 
 export async function POST(req: NextRequest) {
   const body = await req.json()
-  { const g = await guard(req, 'lab', (body as any)?.action); if (g.deny) return g.deny }
+  const g0 = await guard(req, 'lab', (body as any)?.action); if (g0.deny) return g0.deny
   const { action, id, ...payload } = body
 
   // ── Indents ──────────────────────────────────────────────────────────────
@@ -307,6 +326,8 @@ export async function POST(req: NextRequest) {
       description: payload.description,
       priority:    payload.priority || 'Medium',
       solved:      false,
+      status:      'open',
+      raised_by:   g0.user?.username || null,
     })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     return NextResponse.json({ ok: true, data, id: newId })
@@ -316,6 +337,9 @@ export async function POST(req: NextRequest) {
     const { data: existing } = await dbSelect('lab_issues', { id: `eq.${id}` })
     const issue = existing?.[0]
     if (!issue) return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
+    // only Lab marks an issue solved (unit staff can only reply)
+    const who = await userKind(g0.user!.id)
+    if (who.kind !== 'lab') return NextResponse.json({ ok: false, error: 'Only Lab can mark an issue solved — reply in the thread instead.' }, { status: 403 })
     // the page sends the value it wants (a double click no longer flips it back)
     const solved = typeof payload.solved === 'boolean' ? payload.solved : !issue.solved
     if (solved === !!issue.solved) return NextResponse.json({ ok: true })
@@ -323,11 +347,42 @@ export async function POST(req: NextRequest) {
     const { error } = await dbUpdate('lab_issues', { id }, {
       solved,
       solved_at: solved ? now : null,
+      status: solved ? 'solved' : 'open',
+      solved_by: solved ? who.username : null,
+      // (the reply link then only shows "already solved" — lib/labIssues issueByToken)
     })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     // last open issue solved and both ticks done → the request moves to FMS now
     const { moved } = solved && issue.request_id ? await confirmReady([issue.request_id], now) : { moved: [] as string[] }
     return NextResponse.json({ ok: true, movedToFms: moved.length > 0, movedIds: moved })
+  }
+
+  // a message in an issue thread (Lab or unit staff, from the ERP)
+  if (action === 'post_message') {
+    const { data: rows } = await dbSelect<any>('lab_issues', { id: `eq.${payload.issueId}`, limit: '1' })
+    const issue = rows?.[0]
+    if (!issue) return NextResponse.json({ ok: false, error: 'Issue not found' }, { status: 404 })
+    const who = await userKind(g0.user!.id)
+    const r = await addMessage(issue, { author: who.username, kind: who.kind, via: 'erp', body: payload.body, images: payload.images || [] })
+    if (r.error) return NextResponse.json({ ok: false, error: r.error }, { status: 400 })
+    return NextResponse.json({ ok: true, data: r.data })
+  }
+
+  // a private reply link for the branch person (sent on WhatsApp by Lab).
+  // A new link replaces the old one.
+  if (action === 'reply_link') {
+    const { data: rows, error: e1 } = await dbSelect<any>('lab_issues', { id: `eq.${payload.issueId}`, limit: '1' })
+    if (e1) return NextResponse.json({ ok: false, error: noIssueTable(e1) }, { status: 500 })
+    const issue = rows?.[0]
+    if (!issue) return NextResponse.json({ ok: false, error: 'Issue not found' }, { status: 404 })
+    if (issue.solved) return NextResponse.json({ ok: false, error: 'This issue is already solved.' }, { status: 409 })
+    const ctx = await issueContext(issue)
+    const token = newToken()
+    const expires = new Date(Date.now() + REPLY_LINK_DAYS * 86400_000).toISOString()
+    const { error } = await dbUpdate('lab_issues', { id: issue.id }, { reply_token_hash: hashToken(token), reply_expires_at: expires, reply_to_name: ctx.person?.name || null })
+    if (error) return NextResponse.json({ ok: false, error: noIssueTable(error) }, { status: 500 })
+    await auditLog({ action: 'issue_reply_link', entity_type: 'lab_issue', entity_id: issue.id, new_value: ctx.person?.name || '' })
+    return NextResponse.json({ ok: true, token, expires, person: ctx.person, request: ctx.request })
   }
 
   // ── Settings ─────────────────────────────────────────────────────
