@@ -31,7 +31,7 @@ export default function LabRecipePage() {
     if (silent !== true) setLoading(true)
     try {
       const [reqRes, indRes, recRes, chemRes, ordRes] = await Promise.all([
-        labApi({ type: 'requests' }),
+        labApi({ type: 'requests', view: 'approved' }),
         labApi({ type: 'indents' }),
         labApi({ type: 'recipes' }),
         fetch('/api/colour-chemicals', { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),

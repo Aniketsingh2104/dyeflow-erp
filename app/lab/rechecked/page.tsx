@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import LabBar, { useLabBar } from '@/components/LabBar'
 
 // Rechecked = isRecheck requests
 export default function RecheckedLabPage() {
@@ -15,6 +16,7 @@ export default function RecheckedLabPage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
+  const bar = useLabBar('rechecked')
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
@@ -55,6 +57,8 @@ export default function RecheckedLabPage() {
       height: '60vh', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</div>
   )
 
+  const view = bar.apply(requests)
+
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
@@ -70,6 +74,7 @@ export default function RecheckedLabPage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
+      <LabBar bar={bar} view={view} name="Lab Rechecked" />
       <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
@@ -90,7 +95,7 @@ export default function RecheckedLabPage() {
               </tr>
             </thead>
             <tbody>
-              {requests.map((r, i) => (
+              {view.rows.map((r, i) => (
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>

@@ -17,6 +17,7 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import LabBar, { useLabBar } from '@/components/LabBar'
 import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 import SheetCell, { ymdToDmy } from '@/components/SheetCell'
 
@@ -73,24 +74,25 @@ export default function LabFmsPage() {
 
   // saves still on their way — a refresh must not put older data over them
   const pendingSaves = useRef(0)
+  const bar = useLabBar('fms')
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
       const [reqRes, indRes, setRes, supRes] = await Promise.all([
-        labApi({ type: 'requests' }),
+        labApi({ type: 'requests', view: 'fms', ...bar.serverParams() }),
         labApi({ type: 'indents' }),
         labApi({ type: 'settings' }),
         fetch('/api/supervisors', { cache: 'no-store' }).then(r => r.json()),
       ])
       if (silent === true && pendingSaves.current > 0) return
-      if (reqRes.ok) setRequests((reqRes.data || []).filter((r: any) => r.confirmed))
+      if (reqRes.ok) setRequests(reqRes.data || [])
       if (indRes.ok) setIndents(indRes.data || [])
       if (setRes.ok) setSettings((prev) => ({ ...prev, ...setRes.data }))
       if (supRes.ok) setSupervisors(supRes.data || [])
     } finally { setLoading(false) }
   }, [])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { load() }, [load, bar.serverKey])   // also when "Show completed" / its dates change
 
   const indentById = (id: string) => indents.find(ind => ind.id === id)
 
@@ -261,6 +263,8 @@ export default function LabFmsPage() {
     background: bg || 'var(--bg-secondary)', color: color || 'var(--text-tertiary)',
   })
 
+  const view = bar.apply(requests, indents)
+
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
@@ -316,6 +320,7 @@ export default function LabFmsPage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
+      <LabBar bar={bar} view={view} name="Lab FMS" doneLabel="Show completed" doneHint="requests of the last 30 days — pick dates for older" />
       <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
@@ -359,7 +364,7 @@ export default function LabFmsPage() {
               </tr>
             </thead>
             <tbody>
-              {requests.map((r, i) => {
+              {view.rows.map((r, i) => {
                 const fd = r.fms_data || {}
                 const fPlanned = fabricPlanned(r)
                 const dPlanned = deliveryPlanned(r)

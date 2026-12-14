@@ -92,9 +92,52 @@ export async function GET(req: NextRequest) {
     if (indentId)         query['indent_id']   = `eq.${indentId}`
     if (recheck === '1')  query['is_recheck']  = 'eq.true'
     if (recheck === '0')  query['is_recheck']  = 'eq.false'
+    // ?view=… → only the rows that page works on (the open ones), so the
+    // pages stay quick however many finished requests pile up.
+    //   requested  not yet in Lab FMS
+    //   fms        in Lab FMS, no Approve / Reject yet
+    //   submitted  1st Submission done: waiting for a decision + decided in the last 7 days
+    //   approved   approved ones (Approved Lab / Recipe pages)
+    //   issues     requests with an open issue
+    // &done=1&from=YYYY-MM-DD&to=YYYY-MM-DD (fms / submitted): also the finished
+    // ones whose request date is in that range (last 30 days when not given).
+    const view = searchParams.get('view')
+    const J = (k: string) => `fms_data->>${k}`
+    const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19) + 'Z'
+    let doneQuery: Record<string, string> | null = null
+    if (view === 'requested') query.confirmed = 'not.is.true'
+    else if (view === 'fms') {
+      query.confirmed = 'is.true'; query[J('labDecision')] = 'is.null'
+      doneQuery = { confirmed: 'is.true', [J('labDecision')]: 'not.is.null' }
+    } else if (view === 'submitted') {
+      query.confirmed = 'is.true'; query[J('firstSubmissionAt')] = 'not.is.null'
+      query.or = `(${J('labDecision')}.is.null,${J('labDecisionAt')}.gte.${utc(Date.now() - 7 * 86400000)})`
+      doneQuery = { confirmed: 'is.true', [J('firstSubmissionAt')]: 'not.is.null', [J('labDecision')]: 'not.is.null' }
+    } else if (view === 'approved') query[J('labDecision')] = 'eq.approved'
+    else if (view === 'issues') {
+      const { data: open, error: e1 } = await dbSelectAll<any>('lab_issues', { solved: 'not.is.true' }, 'request_id')
+      if (e1) return NextResponse.json({ ok: false, error: e1 }, { status: 500 })
+      const ids = [...new Set((open || []).map((i: any) => String(i.request_id)).filter(Boolean))]
+      if (!ids.length) return NextResponse.json({ ok: true, data: [] })
+      query.id = `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})`
+    }
     const { data, error } = await dbSelect('lab_requests', query)
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-    return NextResponse.json({ ok: true, data: vis ? (data || []).filter(vis.reqOk) : data })
+    let rows: any[] = data || []
+    if (doneQuery && searchParams.get('done') === '1') {
+      const day = (v: string | null) => /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v! : ''
+      const IST = 5.5 * 3600000
+      const from = day(searchParams.get('from')), to = day(searchParams.get('to'))
+      const fromMs = from ? Date.parse(from + 'T00:00:00Z') - IST : Date.now() - 30 * 86400000
+      const parts = [`created_at.gte.${utc(fromMs)}`]
+      if (to) parts.push(`created_at.lt.${utc(Date.parse(to + 'T00:00:00Z') - IST + 86400000)}`)
+      const r2 = await dbSelect('lab_requests', { ...doneQuery, and: `(${parts.join(',')})`, order: 'created_at.desc' })
+      if (r2.error) return NextResponse.json({ ok: false, error: r2.error }, { status: 500 })
+      const have = new Set(rows.map(r => r.id))
+      rows = [...rows, ...(r2.data || []).filter((r: any) => !have.has(r.id))]
+        .sort((x, y) => String(y.created_at || '').localeCompare(String(x.created_at || '')))
+    }
+    return NextResponse.json({ ok: true, data: vis ? rows.filter(vis.reqOk) : rows })
   }
 
   // Manual recipes by Lab No. (Lab → Receipe page "Add Recipe"); ?lab_no=… → that one

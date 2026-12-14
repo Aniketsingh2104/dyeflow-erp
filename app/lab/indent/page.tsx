@@ -6,6 +6,7 @@ import {
   LAB_ORDER_STATUS, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE,
   genIndentId, genRequestId, genIssueId, fmtDateTime,
   ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import LabBar, { useLabBar } from '@/components/LabBar'
 import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
 import SuggestInput from '@/components/SuggestInput'
 import { labNoKey } from '@/lib/labNo'
@@ -50,6 +51,7 @@ export default function LabIndentPage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
+  const bar = useLabBar('indent')
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
@@ -174,6 +176,18 @@ export default function LabIndentPage() {
     </div>
   )
 
+  // closed indents are hidden until "Show closed" is ticked
+  const view = bar.apply(bar.done ? indents : indents.filter(i => !i.closed), [], {
+    unit: i => i.unit || '', branch: i => i.branch || '', date: i => i.created_at || '',
+    text: i => [i.id, i.unit, i.party_name, i.quality, i.request_given_by, i.branch, i.order_status, i.remarks,
+      ...requests.filter(r => r.indent_id === i.id).flatMap(r => [r.id, r.shade_pantone])],
+  })
+  const indentExport = (rows: any[]) => rows.map(i => ({
+    'Indent No': i.id, 'Date': fmtDateTime(i.created_at), 'Unit': i.unit || '', 'Party': i.party_name || '', 'Quality': i.quality || '',
+    'LabDIP': i.num_lab_dip ?? '', 'Requested': reqCount(i.id), 'Pending': pendingCnt(i), 'Status': i.closed ? 'Closed' : 'Open',
+    'Order Status': i.order_status || '', 'Given By': i.request_given_by || '', 'Branch': i.branch || '', 'Remarks': i.remarks || '',
+  }))
+
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
@@ -200,6 +214,8 @@ export default function LabIndentPage() {
       )}
 
       {/* Table */}
+      <LabBar bar={bar} view={view} name="Lab Indent" doneLabel="Show closed" exportRows={indentExport}
+        placeholder="Search indent, party, quality, person, request no, shade…" />
       <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
@@ -225,7 +241,7 @@ export default function LabIndentPage() {
               </tr>
             </thead>
             <tbody>
-              {indents.map((indent, i) => {
+              {view.rows.map((indent, i) => {
                 const requested = reqCount(indent.id)
                 const pending   = pendingCnt(indent)
                 return (

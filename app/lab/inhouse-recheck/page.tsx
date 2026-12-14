@@ -2,6 +2,7 @@
 // InHouse Recheck - requests sent back for internal recheck
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function InhouseRecheckPage() {
   const [requests, setRequests] = useState<any[]>([])
@@ -11,10 +12,11 @@ export default function InhouseRecheckPage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
+  const bar = useLabBar('inhouse')
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
-      const res = await labApi({ type: 'requests' })
+      const res = await labApi({ type: 'requests', recheck: '1' })
       // InHouse recheck = is_recheck + confirmed
       if (res.ok) setRequests((res.data || []).filter((r: any) => r.is_recheck && r.confirmed))
     } finally { setLoading(false) }
@@ -29,11 +31,14 @@ export default function InhouseRecheckPage() {
       height: '60vh', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</div>
   )
 
+  const view = bar.apply(requests)
+
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
         <StatCard label="InHouse Rechecks" value={requests.length} color="var(--purple)" />
       </div>
+      <LabBar bar={bar} view={view} name="InHouse Recheck" />
       <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
@@ -53,7 +58,7 @@ export default function InhouseRecheckPage() {
               </tr>
             </thead>
             <tbody>
-              {requests.map((r, i) => (
+              {view.rows.map((r, i) => (
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>

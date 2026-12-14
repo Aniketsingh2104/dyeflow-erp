@@ -11,11 +11,11 @@
 //   shows up automatically on the Rechecked page).
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, genRequestId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function LabSubmittedPage() {
   const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
   const [requests, setRequests] = useState<any[]>([])
-  const [allRequests, setAllRequests] = useState<any[]>([]) // unfiltered, needed for genRequestId
   const [indents,  setIndents]  = useState<any[]>([])
   const [loading,  setLoading]  = useState(true)
   const [saving,   setSaving]   = useState(false)
@@ -30,23 +30,22 @@ export default function LabSubmittedPage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
+  const bar = useLabBar('submitted')
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
       const [reqRes, indRes] = await Promise.all([
-        labApi({ type: 'requests' }),
+        labApi({ type: 'requests', view: 'submitted', ...bar.serverParams() }),
         labApi({ type: 'indents' }),
       ])
       if (reqRes.ok) {
-        setAllRequests(reqRes.data || [])
-        const submitted = (reqRes.data || []).filter((r: any) => r.confirmed && r.fms_data?.firstSubmissionAt)
-        setRequests(submitted)
+        setRequests(reqRes.data || [])
       }
       if (indRes.ok) setIndents(indRes.data || [])
     } finally { setLoading(false) }
   }, [])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { load() }, [load, bar.serverKey])   // also when "Show completed" / its dates change
 
   const indentById = (id: string) => indents.find(ind => ind.id === id)
 
@@ -140,6 +139,8 @@ export default function LabSubmittedPage() {
       height: '60vh', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</div>
   )
 
+  const view = bar.apply(requests, indents)
+
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
@@ -156,6 +157,7 @@ export default function LabSubmittedPage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
+      <LabBar bar={bar} view={view} name="Lab Submitted" doneLabel="Show completed" doneHint="requests of the last 30 days — pick dates for older" />
       <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
@@ -177,7 +179,7 @@ export default function LabSubmittedPage() {
               </tr>
             </thead>
             <tbody>
-              {requests.map((r, i) => {
+              {view.rows.map((r, i) => {
                 const fd = r.fms_data || {}
                 return (
                 <tr key={r.id} style={{

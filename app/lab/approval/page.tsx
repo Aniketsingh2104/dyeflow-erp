@@ -5,6 +5,7 @@
 // master list) gets entered. Saved recipes show on the Lab Receipe page.
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function LabApprovalPage() {
   const [requests, setRequests] = useState<any[]>([])
@@ -19,11 +20,12 @@ export default function LabApprovalPage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
+  const bar = useLabBar('approval')
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
       const [reqRes, indRes, chemRes] = await Promise.all([
-        labApi({ type: 'requests' }),
+        labApi({ type: 'requests', view: 'approved' }),
         labApi({ type: 'indents' }),
         fetch('/api/colour-chemicals', { cache: 'no-store' }).then(r => r.json()),
       ])
@@ -80,6 +82,8 @@ export default function LabApprovalPage() {
       height: '60vh', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</div>
   )
 
+  const view = bar.apply(requests, indents)
+
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
@@ -94,6 +98,7 @@ export default function LabApprovalPage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
+      <LabBar bar={bar} view={view} name="Approved Lab" />
       <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
@@ -114,7 +119,7 @@ export default function LabApprovalPage() {
               </tr>
             </thead>
             <tbody>
-              {requests.map((r, i) => {
+              {view.rows.map((r, i) => {
                 const fd = r.fms_data || {}
                 const recipe = fd.recipe || []
                 return (

@@ -2,6 +2,7 @@
 // With Issue = requests that have open issues
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function LabWithIssuePage() {
   const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
@@ -13,11 +14,12 @@ export default function LabWithIssuePage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
+  const bar = useLabBar('with-issue')
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
       const [reqRes, issRes] = await Promise.all([
-        labApi({ type: 'requests' }),
+        labApi({ type: 'requests', view: 'issues' }),
         labApi({ type: 'issues' }),
       ])
       const allIssues = issRes.data || []
@@ -35,10 +37,7 @@ export default function LabWithIssuePage() {
   const openCount = (id: string) => issues.filter(i => i.request_id === id && !i.solved).length
   // replied = the unit / branch answered, Lab has to look
   const repliedCount = (id: string) => issues.filter(i => i.request_id === id && !i.solved && i.status === 'replied').length
-  const [unit, setUnit] = useState('all')
-  const units = [...new Set(requests.map(r => r.unit).filter(Boolean))].sort()
-  const shown = (unit === 'all' ? requests : requests.filter(r => r.unit === unit))
-    .slice().sort((a, b) => repliedCount(b.id) - repliedCount(a.id))
+  const shown = requests.slice().sort((a, b) => repliedCount(b.id) - repliedCount(a.id))
 
   const toggleIssue = async (id: string) => {
     await labPost({ action: 'toggle_issue', id, solved: !issues.find((i: any) => i.id === id)?.solved })
@@ -60,6 +59,8 @@ export default function LabWithIssuePage() {
       height: '60vh', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</div>
   )
 
+  const view = bar.apply(shown)
+
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
@@ -67,13 +68,6 @@ export default function LabWithIssuePage() {
         <StatCard label="With Open Issues" value={requests.length}                                                  color="var(--danger)" />
         <StatCard label="Total Open Issues" value={issues.filter(i=>!i.solved).length}                             color="var(--warning)" />
         <StatCard label="Replied — Lab to check" value={issues.filter(i=>!i.solved && i.status === 'replied').length} color="#B45309" />
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-          <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Unit:</label>
-          <select value={unit} onChange={e => setUnit(e.target.value)} style={{ width: 'auto', padding: '6px 10px', fontSize: 12 }}>
-            <option value="all">All Units</option>
-            {units.map(u => <option key={u} value={u}>{u}</option>)}
-          </select>
-        </div>
       </div>
 
       {toast && (
@@ -82,6 +76,7 @@ export default function LabWithIssuePage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
+      <LabBar bar={bar} view={view} name="Lab With Issue" />
       <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
@@ -101,7 +96,7 @@ export default function LabWithIssuePage() {
               </tr>
             </thead>
             <tbody>
-              {shown.map((r, i) => (
+              {view.rows.map((r, i) => (
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>

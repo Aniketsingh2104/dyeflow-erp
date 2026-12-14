@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { usePageEdit } from '@/components/PageGuard'
 import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function LabRequestedPage() {
   const scopeMine = useMyScope()
@@ -16,25 +17,17 @@ export default function LabRequestedPage() {
   const [saving,   setSaving]   = useState(false)
   const [toast,    setToast]    = useState('')
   const [issuesModal, setIssuesModal] = useState<string|null>(null)
-  const [filter,   setFilter]   = useState('')
-  const [unit,     setUnit]     = useState('all')
-  // units from Branch & Unit Master
-  const [unitList, setUnitList] = useState<string[]>([])
-  useEffect(() => {
-    fetch('/api/lab-masters', { cache: 'no-store' }).then(r => r.json())
-      .then(j => { if (j.ok) setUnitList((j.units || []).filter((u: any) => u.is_active !== false).map((u: any) => u.name)) })
-      .catch(() => {})
-  }, [])
   const [busyIds,  setBusyIds]  = useState<Set<string>>(new Set())   // rows being saved (only these wait)
   const [picked,   setPicked]   = useState<Set<string>>(new Set())   // ticked rows for the bulk buttons
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
+  const bar = useLabBar('requested')
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
       const [reqRes, issRes, indRes] = await Promise.all([
-        labApi({ type: 'requests', recheck: '0' }),
+        labApi({ type: 'requests', recheck: '0', view: 'requested' }),
         labApi({ type: 'issues' }),
         labApi({ type: 'indents' }),
       ])
@@ -52,14 +45,11 @@ export default function LabRequestedPage() {
   }, [load])
 
   const pending = requests.filter(r => !r.confirmed)
-  const byUnit = unit === 'all' ? pending : pending.filter(r => (r.unit || '') === unit)
-  const filtered = filter
-    ? byUnit.filter(r => r.indent_id?.toLowerCase().includes(filter.toLowerCase()) ||
-        r.party?.toLowerCase().includes(filter.toLowerCase()))
-    : byUnit
+  const view = bar.apply(pending, indents)
+  const filtered = view.all
 
   const pickedShown = filtered.filter(r => picked.has(r.id))
-  const allPicked = filtered.length > 0 && filtered.every(r => picked.has(r.id))
+  const allPicked = view.rows.length > 0 && view.rows.every(r => picked.has(r.id))
   const togglePick = (id: string) => setPicked(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
 
   const openCount = (reqId: string) => issues.filter(i => i.request_id === reqId && !i.solved).length
@@ -127,7 +117,6 @@ export default function LabRequestedPage() {
 
   const today = pending.filter(r => new Date(r.created_at).toDateString() === new Date().toDateString()).length
   const openTotal = issues.filter(i => !i.solved && pending.some(r => r.id === i.request_id)).length
-  const confirmed = requests.filter(r => r.confirmed).length
 
   // Only blank the page on the true first load; actions here call load()
   // again afterward, which would otherwise wipe the whole page every time.
@@ -143,8 +132,6 @@ export default function LabRequestedPage() {
         <StatCard label="Pending Requests" value={pending.length}  color="var(--success)" />
         <StatCard label="Created Today"    value={today}           color="var(--accent)" />
         <StatCard label="Open Issues"      value={openTotal}       color="var(--warning)" />
-        <StatCard label="Moved to FMS"     value={confirmed}       color="var(--purple)" />
-        <StatCard label="All Requests"     value={requests.length} color="var(--text-secondary)" />
       </div>
 
       {toast && (
@@ -153,19 +140,7 @@ export default function LabRequestedPage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
-      <div style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center' }}>
-        <input value={filter} onChange={e => setFilter(e.target.value)}
-          placeholder="Filter by indent / party…"
-          style={{ width: 240, padding: '6px 10px', fontSize: 12,
-            border: '1px solid var(--border-medium)', borderRadius: 5,
-            background: 'var(--bg-primary)', color: 'var(--text-primary)' }} />
-        {filter && <button className="xs" onClick={() => setFilter('')}>✕</button>}
-        <select value={unit} onChange={e => setUnit(e.target.value)} title="Filter by Unit"
-          style={{ width: 'auto', padding: '6px 10px', fontSize: 12, border: '1px solid var(--border-medium)',
-            borderRadius: 5, background: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
-          <option value="all">All Units</option>
-          {[...new Set([...unitList, ...pending.map(r => r.unit).filter(Boolean)])].map(u => <option key={u} value={u}>{u}</option>)}
-        </select>
+      <LabBar bar={bar} view={view} name="Lab Requested">
         {!myScope && pickedShown.length > 0 && <>
           <span style={{ fontSize: 12, fontWeight: 600, marginLeft: 8 }}>{pickedShown.length} selected</span>
           <button className="small primary" disabled={!pickedShown.some(r => !r.sample_received)}
@@ -174,8 +149,8 @@ export default function LabRequestedPage() {
             onClick={() => mark('parameters_ok', pickedShown.map(r => r.id))}>✓ Parameters OK ({pickedShown.filter(r => !r.parameters_ok).length})</button>
           <button className="xs" onClick={() => setPicked(new Set())}>Clear</button>
         </>}
-        <button className="small" onClick={() => load()} style={{ marginLeft: 'auto' }}>⟳</button>
-      </div>
+        <button className="small" onClick={() => load()}>⟳</button>
+      </LabBar>
 
       <LabRefresh load={() => load(true)} enabled={busyIds.size === 0} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
@@ -190,7 +165,7 @@ export default function LabRequestedPage() {
               <tr>
                 <th style={{ padding: '9px 8px', borderBottom: '1px solid var(--border-light)', width: 30 }}>
                   <input type="checkbox" checked={allPicked} title="Select all shown" style={{ width: 'auto', margin: 0, cursor: 'pointer' }}
-                    onChange={e => setPicked(e.target.checked ? new Set(filtered.map(r => r.id)) : new Set())} />
+                    onChange={e => setPicked(e.target.checked ? new Set(view.rows.map(r => r.id)) : new Set())} />
                 </th>
                 {['Lab Request No','Indent No','Date','Unit','Party','Quality','Request Given By','Order Status','Branch','Light Source','Yarn Design','Shade/Pantone','Fastness','Fastness Remark','Other Remark','Issues','Sample Received','Parameters OK','Actions'].map(h => (
                   <th key={h} style={{ padding: '9px 12px', textAlign: 'left', fontSize: 10,
@@ -201,7 +176,7 @@ export default function LabRequestedPage() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((r, i) => {
+              {view.rows.map((r, i) => {
                 const ind = indentById(r.indent_id)
                 return (
                 <tr key={r.id} style={{
