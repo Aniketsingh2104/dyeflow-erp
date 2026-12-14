@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import { labApi, labPost, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import LabHeader from '@/components/lab/LabHeader'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 
@@ -63,11 +64,7 @@ export default function RecheckedLabPage() {
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <StatCard label="Recheck Requests" value={requests.length}                         color="var(--purple)" />
-        <StatCard label="Pending"          value={requests.filter(r=>!r.confirmed).length} color="var(--warning)" />
-        <StatCard label="In FMS"           value={requests.filter(r=>r.confirmed).length}  color="var(--success)" />
-      </div>
+      <LabHeader title="Lab Rechecked" />
 
       {toast && (
         <div style={{ background: 'var(--success-light)', color: 'var(--success)',

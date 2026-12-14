@@ -6,7 +6,8 @@
 //   • Recipes from the lab request flow (Approved Lab page → fms_data.recipe).
 // Colour / chemical names are suggested from the colour_chemicals master.
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import { labApi, labPost, fmtDateTime, LabRefresh } from '../_shared'
+import LabHeader from '@/components/lab/LabHeader'
 import { RequestLink, IndentLink } from '../_panel'
 import { usePermission } from '@/lib/permissions'
 import RecipeCost, { unitOf, COST_UNITS, type CostUnit } from '@/components/RecipeCost'
@@ -119,10 +120,9 @@ export default function LabRecipePage() {
       {toast && <div style={{ position: 'fixed', top: 60, right: 20, zIndex: 1000, background: 'var(--success)', color: '#fff',
         padding: '8px 16px', borderRadius: 8, fontSize: 13, fontWeight: 600 }}>{toast}</div>}
 
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-        <StatCard label="Recipes" value={total} color="var(--purple)" />
-        <StatCard label="By Lab No." value={manual.length} color="var(--accent)" />
-        <StatCard label="From Lab Requests" value={requests.length} color="var(--text-tertiary)" />
+      <LabHeader title="Lab Recipes" />
+      <div style={{ display: 'flex', gap: 10, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+        <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}><b style={{ color: 'var(--text-primary)' }}>{total}</b> recipes</span>
         <input value={search} onChange={e => setSearch(e.target.value)}
           placeholder="Search lab no, party, shade, chemical…"
           style={{ width: 260, padding: '6px 10px', fontSize: 12, marginLeft: 'auto',

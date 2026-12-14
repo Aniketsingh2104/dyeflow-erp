@@ -20,6 +20,7 @@ import { labApi, labPost, fmtDateTime, LabRefresh } from '../_shared'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 import LabHeader from '@/components/lab/LabHeader'
+import Icon from '@/components/lab/icons'
 import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 import SheetCell, { ymdToDmy } from '@/components/SheetCell'
 import { plannedDates, workDaysFrom, type WorkDays } from '@/lib/labPlan'
@@ -59,6 +60,7 @@ export default function LabFmsPage() {
   const [isAdmin, setIsAdmin] = useState(false)
   useEffect(() => { setIsAdmin(isAdminUser(getActiveUserRecord())) }, [])
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [rulesOpen, setRulesOpen] = useState(false)
   const [settingsDraft, setSettingsDraft] = useState<Record<string, string>>({})
   // Details modal for the secondary lab values (L/A/B/DE, Remark).
   const [detailsModal, setDetailsModal] = useState<any>(null)
@@ -262,19 +264,14 @@ export default function LabFmsPage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
-      <LabHeader title="Lab FMS" flow="fms"
-        sub="Confirmed requests in the lab: fabric received, delivery date, 1st submission and lab approval — each with its planned date."
-        kpis={[
-          { label: 'in Lab FMS', value: requests.length },
-          { label: 'fabric received', value: requests.filter(r => r.fms_data?.fabricReceivedAt).length },
-          { label: 'delivery date entered', value: requests.filter(r => r.fms_data?.deliveryDate).length },
-          { label: '1st submission done', value: requests.filter(r => r.fms_data?.firstSubmissionAt).length },
-          { label: 'lab approval done', value: requests.filter(r => r.fms_data?.labApprovalAt).length, tone: 'ok' },
-        ]} />
+      <LabHeader title="Lab FMS" flow="fms" actions={<>
+        <button className={`lab-btn sm${rulesOpen ? '' : ' ghost'}`} onClick={() => setRulesOpen(v => !v)} title="How the planned dates are worked out"><Icon name="help" size={14} />Date rules</button>
+        {isAdmin && <button className="lab-btn sm" onClick={() => { setSettingsDraft({ ...settings }); setSettingsOpen(true) }}>⚙ Settings</button>}
+      </>} />
 
-      {/* Planned-date rules — shown as text; only an admin changes them (⚙ Settings) */}
-      <div style={{ display: 'flex', gap: 14, marginBottom: 16, alignItems: 'center', fontSize: 11, flexWrap: 'wrap', color: 'var(--text-tertiary)' }}>
-        <span style={{ fontWeight: 700, textTransform: 'uppercase', fontSize: 10 }}>Planned-date rules (working days):</span>
+      {/* Planned-date rules (working days) — opened from "Date rules"; only an admin changes them (⚙ Settings) */}
+      {rulesOpen && <div className="lab-rules">
+        <b>Planned dates (working days):</b>
         <span>Fabric Received = FMS Date + {settings.fabric_received_days}d</span>
         <span>Delivery Date = Fabric Actual / FMS Date + {settings.delivery_date_days}d</span>
         <span>1st Submission = Delivery Date + {settings.first_submission_days}d</span>
@@ -282,8 +279,7 @@ export default function LabFmsPage() {
         <span>Received = Sent + {settings.dispatch_receive_days}d</span>
         <span>To party = Received + {settings.party_dispatch_days}d</span>
         <span>Lab Approval = To party (or Received) + {settings.lab_approval_days}d</span>
-        {isAdmin && <button className="small" style={{ marginLeft: 'auto' }} onClick={() => { setSettingsDraft({ ...settings }); setSettingsOpen(true) }}>⚙ Settings</button>}
-      </div>
+      </div>}
 
       {settingsOpen && (
         <div className="modal-overlay" onClick={() => setSettingsOpen(false)}>
@@ -336,7 +332,7 @@ export default function LabFmsPage() {
           <table style={{ borderCollapse: 'collapse', minWidth: 1700, width: '100%', fontSize: 11 }}>
             <thead>
               <tr>
-                <th rowSpan={2} style={hd()}>Request No</th>
+                <th rowSpan={2} className="stk0" style={{ ...hd(), boxShadow: '1px 0 0 var(--border-light)' }}>Request No</th>
                 <th rowSpan={2} style={hd()}>Indent No</th>
                 <th rowSpan={2} style={hd()}>Date</th>
                 <th rowSpan={2} style={hd()}>Unit</th>
@@ -354,17 +350,17 @@ export default function LabFmsPage() {
                 <th rowSpan={2} style={hd()}>Chart No</th>
                 <th rowSpan={2} style={hd()}>Delivery Date</th>
                 <th rowSpan={2} style={hd()}>Fabric Required</th>
-                <th colSpan={4} style={hd('#BBDEFB', '#0C447C')}>Greige RFS Fabric Received</th>
-                <th colSpan={4} style={hd('#C8E6C9', '#1B5E20')}>Delivery Date Entry</th>
-                <th colSpan={4} style={hd('#FFE0B2', '#E65100')}>1st Submission</th>
-                <th colSpan={4} style={hd('#E1BEE7', '#6A1B9A')}>Lab Approval</th>
+                <th colSpan={4} style={hd('#DCEBFA', '#0C447C')}>Greige RFS Fabric Received</th>
+                <th colSpan={4} style={hd('#DDF0DF', '#1B5E20')}>Delivery Date Entry</th>
+                <th colSpan={4} style={hd('#FFE8CC', '#E65100')}>1st Submission</th>
+                <th colSpan={4} style={hd('#EEDDF4', '#6A1B9A')}>Lab Approval</th>
                 <th rowSpan={2} style={hd()}>Details</th>
               </tr>
               <tr>
-                {['Planned','Actual','Status','Delay'].map(h => <th key={'f'+h} style={hd('#BBDEFB', '#0C447C')}>{h}</th>)}
-                {['Planned','Actual','Status','Delay'].map(h => <th key={'d'+h} style={hd('#C8E6C9', '#1B5E20')}>{h}</th>)}
-                {['Planned','Actual','Status','Delay'].map(h => <th key={'s'+h} style={hd('#FFE0B2', '#E65100')}>{h}</th>)}
-                {['Planned','Actual','Status','Delay'].map(h => <th key={'a'+h} style={hd('#E1BEE7', '#6A1B9A')}>{h}</th>)}
+                {['Planned','Actual','Status','Delay'].map(h => <th key={'f'+h} style={hd('#DCEBFA', '#0C447C')}>{h}</th>)}
+                {['Planned','Actual','Status','Delay'].map(h => <th key={'d'+h} style={hd('#DDF0DF', '#1B5E20')}>{h}</th>)}
+                {['Planned','Actual','Status','Delay'].map(h => <th key={'s'+h} style={hd('#FFE8CC', '#E65100')}>{h}</th>)}
+                {['Planned','Actual','Status','Delay'].map(h => <th key={'a'+h} style={hd('#EEDDF4', '#6A1B9A')}>{h}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -377,7 +373,7 @@ export default function LabFmsPage() {
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={td}><RequestLink id={r.id} /></td>
+                  <td className="stk0" style={{ ...td, fontWeight: 600, boxShadow: '1px 0 0 var(--border-light)' }}><RequestLink id={r.id} /></td>
                   <td style={td}><IndentLink id={r.indent_id} /></td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.confirmed_at || r.created_at)}</td>
                   <td style={td}>{r.unit || '-'}</td>
@@ -424,60 +420,60 @@ export default function LabFmsPage() {
                   </td>
 
                   {/* 1. Greige RFS Fabric Received */}
-                  <td style={{ ...td, background: '#BBDEFB' }}>{fPlanned ? fmtDateTime(fPlanned.toISOString()) : '-'}</td>
-                  <td style={{ ...td, background: '#BBDEFB', fontWeight: 700, color: '#1B5E20' }}>
+                  <td style={{ ...td, background: '#F2F8FE', borderLeft: '2px solid var(--border-medium)' }}>{fPlanned ? fmtDateTime(fPlanned.toISOString()) : '-'}</td>
+                  <td style={{ ...td, background: '#F2F8FE', fontWeight: 700, color: '#1B5E20' }}>
                     {fd.fabricReceivedAt ? fmtDateTime(fd.fabricReceivedAt) : (
                       fd.fabricRequired === 'Yes'
-                        ? <button className="xs primary" onClick={() => markFabricReceived(r)}>Received ✓</button>
+                        ? <button className="lab-btn sm primary" onClick={() => markFabricReceived(r)}>Received ✓</button>
                         : <span style={{ color: 'var(--text-tertiary)' }}>-</span>
                     )}
                   </td>
-                  <td style={{ ...td, background: '#BBDEFB', textAlign: 'center' }}>{fd.fabricReceivedAt ? '✓' : '-'}</td>
-                  <td style={{ ...td, background: '#BBDEFB',
+                  <td style={{ ...td, background: '#F2F8FE', textAlign: 'center' }}>{fd.fabricReceivedAt ? '✓' : '-'}</td>
+                  <td style={{ ...td, background: '#F2F8FE',
                     color: !fd.fabricReceivedAt && fPlanned && now > fPlanned.getTime() ? 'var(--danger)' : 'inherit' }}>
                     {delay(fPlanned, fd.fabricReceivedAt, now)}
                   </td>
 
                   {/* 2. Delivery Date Entry — Done only once BOTH Chart No + Delivery Date are set */}
-                  <td style={{ ...td, background: '#C8E6C9' }}>{dPlanned ? fmtDateTime(dPlanned.toISOString()) : '-'}</td>
-                  <td style={{ ...td, background: '#C8E6C9', fontWeight: 700, color: '#1B5E20' }}>{fd.deliveryDate ? ymdToDmy(fd.deliveryDate) : '-'}</td>
-                  <td style={{ ...td, background: '#C8E6C9', textAlign: 'center' }}>{deliveryDone ? '✓' : '-'}</td>
-                  <td style={{ ...td, background: '#C8E6C9',
+                  <td style={{ ...td, background: '#F2FAF3', borderLeft: '2px solid var(--border-medium)' }}>{dPlanned ? fmtDateTime(dPlanned.toISOString()) : '-'}</td>
+                  <td style={{ ...td, background: '#F2FAF3', fontWeight: 700, color: '#1B5E20' }}>{fd.deliveryDate ? ymdToDmy(fd.deliveryDate) : '-'}</td>
+                  <td style={{ ...td, background: '#F2FAF3', textAlign: 'center' }}>{deliveryDone ? '✓' : '-'}</td>
+                  <td style={{ ...td, background: '#F2FAF3',
                     color: !deliveryDone && dPlanned && now > dPlanned.getTime() ? 'var(--danger)' : 'inherit' }}>
                     {delay(dPlanned, deliveryDone ? fd.deliveryDateEnteredAt : null, now)}
                   </td>
 
                   {/* 3. 1st Submission — checkbox lives in Status; ticking opens the Lab Number modal */}
-                  <td style={{ ...td, background: '#FFE0B2' }}>{sPlanned ? fmtDateTime(sPlanned.toISOString()) : '-'}</td>
-                  <td style={{ ...td, background: '#FFE0B2', fontWeight: 700, color: '#E65100' }}>
+                  <td style={{ ...td, background: '#FFF8EF', borderLeft: '2px solid var(--border-medium)' }}>{sPlanned ? fmtDateTime(sPlanned.toISOString()) : '-'}</td>
+                  <td style={{ ...td, background: '#FFF8EF', fontWeight: 700, color: '#E65100' }}>
                     <span title={fd.firstSubmissionBy ? `by ${fd.firstSubmissionBy}` : undefined}>{fd.firstSubmissionAt ? fmtDateTime(fd.firstSubmissionAt) : '-'}</span>
                   </td>
-                  <td style={{ ...td, background: '#FFE0B2', textAlign: 'center' }}>
+                  <td style={{ ...td, background: '#FFF8EF', textAlign: 'center' }}>
                     <input type="checkbox" checked={!!fd.firstSubmissionAt}
                       onChange={e => toggleFirstSubmission(r, e.target.checked)} />
                   </td>
-                  <td style={{ ...td, background: '#FFE0B2',
+                  <td style={{ ...td, background: '#FFF8EF',
                     color: !fd.firstSubmissionAt && sPlanned && now > sPlanned.getTime() ? 'var(--danger)' : 'inherit' }}>
                     {delay(sPlanned, fd.firstSubmissionAt, now)}
                   </td>
 
                   {/* 4. Lab Approval — checkbox lives in Status */}
-                  <td style={{ ...td, background: '#E1BEE7' }}>{aPlanned ? fmtDateTime(aPlanned.toISOString()) : '-'}</td>
-                  <td style={{ ...td, background: '#E1BEE7', fontWeight: 700, color: '#6A1B9A' }}>
+                  <td style={{ ...td, background: '#FAF4FC', borderLeft: '2px solid var(--border-medium)' }}>{aPlanned ? fmtDateTime(aPlanned.toISOString()) : '-'}</td>
+                  <td style={{ ...td, background: '#FAF4FC', fontWeight: 700, color: '#6A1B9A' }}>
                     <span title={fd.labApprovalBy ? `by ${fd.labApprovalBy}` : undefined}>{fd.labApprovalAt ? fmtDateTime(fd.labApprovalAt) : '-'}</span>
                   </td>
-                  <td style={{ ...td, background: '#E1BEE7', textAlign: 'center' }}>
+                  <td style={{ ...td, background: '#FAF4FC', textAlign: 'center' }}>
                     <input type="checkbox" checked={!!fd.labApprovalAt}
                       onChange={e => toggleLabApproval(r, e.target.checked)} />
                   </td>
-                  <td style={{ ...td, background: '#E1BEE7',
+                  <td style={{ ...td, background: '#FAF4FC',
                     color: !fd.labApprovalAt && aPlanned && now > aPlanned.getTime() ? 'var(--danger)' : 'inherit' }}>
                     {delay(aPlanned, fd.labApprovalAt, now)}
                   </td>
 
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
-                    <button className="xs" onClick={() => { setDetailsModal(r); setDetailsForm(fd) }}>L/A/B/DE</button>
-                    <button className="xs danger" style={{ marginLeft: 4 }} title="Send back to Lab Requested"
+                    <button className="lab-btn sm" onClick={() => { setDetailsModal(r); setDetailsForm(fd) }}>L/A/B/DE</button>
+                    <button className="lab-btn sm danger" style={{ marginLeft: 4 }} title="Send back to Lab Requested"
                       onClick={() => returnToRequested(r)}>Delete</button>
                   </td>
                 </tr>
@@ -586,4 +582,4 @@ export default function LabFmsPage() {
   )
 }
 
-const td: React.CSSProperties = { padding: '6px 8px', fontSize: 11, color: 'var(--text-primary)', whiteSpace: 'nowrap' }
+const td: React.CSSProperties = { padding: '7px 9px', fontSize: 12, color: 'var(--text-primary)', whiteSpace: 'nowrap' }

@@ -2,10 +2,11 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react'
 import {
-  labApi, labPost, StatCard, IssuesModal,
+  labApi, labPost, IssuesModal,
   LAB_ORDER_STATUS, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE,
   genIndentId, genRequestId, genIssueId, fmtDateTime,
   ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import LabHeader from '@/components/lab/LabHeader'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 import RequestGrid from '../_requestGrid'
@@ -211,18 +212,7 @@ export default function LabIndentPage() {
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
 
-      {/* Stats + New button */}
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap', alignItems: 'stretch' }}>
-        <StatCard label="Total Indents"     value={stats.total}   color="var(--success)" />
-        <StatCard label="Created Today"     value={stats.today}   color="var(--accent)" />
-        <StatCard label="With Image"        value={stats.withImg} color="var(--warning)" />
-        <StatCard label="Pending Requests"  value={stats.pending} color="var(--purple)" />
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center' }}>
-          <button className="primary" onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT, unit: myScope?.units.length === 1 ? myScope.units[0] : '' }); setPersonText(''); setIndentModal(true) }}>
-            + New Indent
-          </button>
-        </div>
-      </div>
+      <LabHeader title="Lab Indent" flow="indent" actions={<button className="lab-btn primary" onClick={() => { setEditingId(''); setForm({ ...BLANK_INDENT, unit: myScope?.units.length === 1 ? myScope.units[0] : '' }); setPersonText(''); setIndentModal(true) }}>+ New Indent</button>} />
 
       {toast && (
         <div style={{ background: 'var(--success-light)', color: 'var(--success)',

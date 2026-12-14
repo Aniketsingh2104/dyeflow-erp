@@ -862,6 +862,21 @@ a.danger {
 .lab-flow-step.cur { background: var(--accent); color: #dce9f7; } .lab-flow-step.cur .n { color: #fff; }
 .lab-flow-step .dot { width: 7px; height: 7px; border-radius: 50%; background: #ff5a4f; position: absolute; top: 5px; right: 5px; box-shadow: 0 0 0 2px var(--bg-primary); }
 .lab-flow-arr { color: var(--text-tertiary); display: inline-flex; opacity: 0.6; }
+/* slim top bar: title | flow | buttons (replaces the old figure cards) */
+.lab-top { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin: 0 0 12px; padding: 7px 10px 7px 8px; background: linear-gradient(180deg, var(--bg-primary), var(--bg-secondary)); border: 1px solid var(--border-light); border-radius: 12px; box-shadow: 0 1px 2px rgba(16,24,40,0.05); }
+.lab-top-title { display: flex; align-items: center; gap: 9px; padding-right: 14px; border-right: 1px solid var(--border-light); }
+.lab-top-title h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; color: var(--text-primary); white-space: nowrap; }
+.lab-top .lab-ph-ico { width: 32px; height: 32px; border-radius: 9px; }
+.lab-top .lab-flow { margin: 0; padding: 0; border: 0; background: transparent; flex: 1 1 auto; min-width: 0; gap: 2px; }
+.lab-top .lab-flow-empty { height: 32px; }
+.lab-top .lab-flow-step { padding: 5px 10px; font-size: 12.5px; border-radius: 8px; }
+.lab-top .lab-flow-step .n { font-size: 15px; }
+.lab-top .lab-flow-step.cur { box-shadow: 0 2px 6px rgba(24,95,165,0.28); }
+.lab-top .lab-flow-step .dot { box-shadow: 0 0 0 2px var(--bg-primary); }
+.lab-top-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.lab-rules { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; margin: -4px 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--bg-secondary); border: 1px dashed var(--border-medium); font-size: 12px; color: var(--text-secondary); }
+.lab-rules b { color: var(--text-primary); font-weight: 600; }
+.lab-table-wrap.lab-new { box-shadow: 0 1px 3px rgba(16,24,40,0.06); }
 .lab-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border-medium); background: var(--bg-primary); color: var(--text-primary); border-radius: 7px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; line-height: 1.2; }
 .lab-btn:hover { background: var(--bg-secondary); } .lab-btn:disabled { opacity: 0.5; cursor: default; }
 .lab-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; } .lab-btn.primary:hover { background: var(--accent-dark); }

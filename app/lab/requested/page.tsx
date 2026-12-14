@@ -7,7 +7,7 @@ import { usePermission } from '@/lib/permissions'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 import Link from 'next/link'
-import LabHeader, { Chip, type Kpi } from '@/components/lab/LabHeader'
+import LabHeader, { Chip } from '@/components/lab/LabHeader'
 import RowMenu from '@/components/lab/RowMenu'
 import Icon from '@/components/lab/icons'
 
@@ -176,9 +176,6 @@ export default function LabRequestedPage() {
   const today = live.filter(r => new Date(r.created_at).toDateString() === new Date().toDateString()).length
   const openTotal = issues.filter(i => !i.solved && pending.some(r => r.id === i.request_id)).length
 
-  const kpis: Kpi[] = [{ label: 'pending', value: live.length }]
-  if (pending.length > live.length) kpis.push({ label: 'cancelled — to see', value: pending.length - live.length, tone: 'bad' })
-  kpis.push({ label: 'made today', value: today }, { label: 'open issues', value: openTotal, tone: openTotal ? 'warn' : undefined })
   const nil = <span className="nil">—</span>
 
   // Only blank the page on the true first load; actions here call load()
@@ -192,8 +189,6 @@ export default function LabRequestedPage() {
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
       <LabHeader title="Lab Requested" flow="requested"
-        sub="New lab requests waiting for check-in. Tick Sample Received and Parameters OK — with both, the request moves to Lab FMS."
-        kpis={kpis}
         actions={(indentPerm.isAdmin || indentPerm.canEdit) && <Link href="/lab/indent" className="lab-btn primary"><Icon name="plus" size={15} />New Indent</Link>} />
 
       {toast && (

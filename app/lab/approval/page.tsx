@@ -4,7 +4,8 @@
 // where the Recipe (colour/chemical + qty, name from the colour_chemicals
 // master list) gets entered. Saved recipes show on the Lab Receipe page.
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import { labApi, labPost, fmtDateTime, LabRefresh } from '../_shared'
+import LabHeader from '@/components/lab/LabHeader'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 import RecipeCost, { unitOf, COST_UNITS, type CostUnit } from '@/components/RecipeCost'
@@ -94,11 +95,7 @@ export default function LabApprovalPage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <StatCard label="Approved"       value={requests.length}                                                    color="var(--success)" />
-        <StatCard label="With Recipe"    value={requests.filter(r=>r.fms_data?.recipe?.length > 0).length}          color="var(--purple)" />
-        <StatCard label="Avg DE"         value={requests.length ? (requests.reduce((s,r)=>s+(parseFloat(r.fms_data?.deValue)||0),0)/requests.length).toFixed(2) : '—'} color="var(--accent)" />
-      </div>
+      <LabHeader title="Approved Lab" flow="approved" />
 
       {toast && (
         <div style={{ background: 'var(--success-light)', color: 'var(--success)',

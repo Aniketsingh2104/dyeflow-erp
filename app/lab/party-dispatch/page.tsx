@@ -8,6 +8,7 @@ import { RequestLink } from '../_panel'
 import { LabRefresh, ScopeTag } from '../_shared'
 import PartyDispatchModal from '../_partyDispatch'
 import LabHelp from '../_help'
+import LabHeader from '@/components/lab/LabHeader'
 import { imageUrl } from '@/lib/imageCompress'
 
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -50,11 +51,7 @@ export default function PartyDispatchPage() {
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
-        <div style={{ fontSize: 20, fontWeight: 800 }}>🚚 Dispatch to Party</div>
-        <span style={{ marginLeft: 'auto' }}><LabHelp page="party-dispatch" /></span>
-      </div>
-      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>Lab dips the unit sent on to the party, with all courier details — and the ones still waiting to go.</div>
+      <LabHeader title="Dispatch to Party" flow="party" actions={<LabHelp page="party-dispatch" />} />
       {toast && <div style={{ background: 'var(--success-light)', color: 'var(--success)', borderRadius: 8, padding: '8px 12px', marginBottom: 8, fontWeight: 600, fontSize: 13 }}>{toast}</div>}
       {err && <div style={{ color: '#991B1B', fontWeight: 600, marginBottom: 8 }}>⚠ {err}</div>}
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>

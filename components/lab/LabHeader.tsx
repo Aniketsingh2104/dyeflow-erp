@@ -1,14 +1,11 @@
 'use client'
-// New Lab look (pilot: Lab Requested, Lab FMS): the page header — title, one
-// line of purpose, a few figures, the main buttons — and the Lab flow strip
+// New Lab look: one slim bar on top of every Lab page — the title, the Lab flow strip
 // (Indent › Lab Requested › Lab FMS › Submitted › Lab dip sent › To party ›
 // Approved) with live counts; a red dot = something late at that step.
 // Counts: GET /api/lab?type=flow (a unit login gets its own), read once a minute.
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import Icon from './icons'
-
-export type Kpi = { label: string; value: number | string; tone?: 'bad' | 'warn' | 'ok' }
 
 let cache: { at: number; data: any } | null = null
 const subs = new Set<(d: any) => void>()
@@ -39,21 +36,14 @@ export function LabFlow({ current }: { current: string }) {
   )
 }
 
-export default function LabHeader({ title, sub, kpis = [], actions, flow }: {
-  title: string; sub?: string; kpis?: Kpi[]; actions?: React.ReactNode; flow?: string
-}) {
-  return <>
-    <div className="lab-ph">
-      <div className="lab-ph-ico"><Icon name="flask" size={21} /></div>
-      <div style={{ minWidth: 0 }}>
-        <h1>{title}</h1>
-        {sub && <div className="lab-ph-sub">{sub}</div>}
-        {kpis.length > 0 && <div className="lab-ph-kpis">{kpis.map(k => <span key={k.label} className={k.tone ? `t-${k.tone}` : ''}><b>{k.value}</b> {k.label}</span>)}</div>}
-      </div>
-      {actions && <div className="lab-ph-actions">{actions}</div>}
+export default function LabHeader({ title, actions, flow }: { title: string; actions?: React.ReactNode; flow?: string }) {
+  return (
+    <div className="lab-top">
+      <div className="lab-top-title"><span className="lab-ph-ico"><Icon name="flask" size={17} /></span><h1>{title}</h1></div>
+      <LabFlow current={flow || ''} />
+      {actions && <div className="lab-top-actions">{actions}</div>}
     </div>
-    {flow && <LabFlow current={flow} />}
-  </>
+  )
 }
 
 /** a small coloured label — the same 5 meanings on every Lab page */

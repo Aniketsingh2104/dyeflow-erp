@@ -1,7 +1,8 @@
 'use client'
 // With Issue = requests that have open issues
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import { labApi, labPost, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import LabHeader from '@/components/lab/LabHeader'
 import { RequestLink, IndentLink } from '../_panel'
 import { useIsPhone } from '@/components/useIsPhone'
 import LabBar, { useLabBar } from '@/components/LabBar'
@@ -67,11 +68,7 @@ export default function LabWithIssuePage() {
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <StatCard label="With Open Issues" value={requests.length}                                                  color="var(--danger)" />
-        <StatCard label="Total Open Issues" value={issues.filter(i=>!i.solved).length}                             color="var(--warning)" />
-        <StatCard label="Replied — Lab to check" value={issues.filter(i=>!i.solved && i.status === 'replied').length} color="#B45309" />
-      </div>
+      <LabHeader title="Lab With Issue" />
 
       {toast && (
         <div style={{ background: 'var(--success-light)', color: 'var(--success)',

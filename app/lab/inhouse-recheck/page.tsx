@@ -1,7 +1,8 @@
 'use client'
 // InHouse Recheck - requests sent back for internal recheck
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import { labApi, labPost, fmtDateTime, LabRefresh } from '../_shared'
+import LabHeader from '@/components/lab/LabHeader'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 
@@ -36,9 +37,7 @@ export default function InhouseRecheckPage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
-        <StatCard label="InHouse Rechecks" value={requests.length} color="var(--purple)" />
-      </div>
+      <LabHeader title="InHouse Recheck" />
       <LabBar bar={bar} view={view} name="InHouse Recheck" />
       <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',

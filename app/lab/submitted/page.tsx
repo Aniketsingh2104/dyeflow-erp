@@ -10,7 +10,8 @@
 //   new linked recheck request via the existing is_recheck mechanism —
 //   shows up automatically on the Rechecked page).
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime, genRequestId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import { labApi, labPost, fmtDateTime, genRequestId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import LabHeader from '@/components/lab/LabHeader'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 import PartyDispatchModal from '../_partyDispatch'
@@ -211,12 +212,7 @@ export default function LabSubmittedPage() {
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <StatCard label="Submitted"      value={requests.length}                                                     color="var(--accent)" />
-        <StatCard label="Approved"       value={requests.filter(r=>r.fms_data?.labDecision==='approved').length}     color="var(--success)" />
-        <StatCard label="Rejected"       value={requests.filter(r=>r.fms_data?.labDecision==='rejected').length}     color="var(--danger)" />
-        <StatCard label="Pending Decision" value={requests.filter(r=>!r.fms_data?.labDecision).length}               color="var(--warning)" />
-      </div>
+      <LabHeader title="Lab Submitted" flow="submitted" />
 
       {toast && (
         <div style={{ background: 'var(--success-light)', color: 'var(--success)',
