@@ -5,7 +5,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 
 interface SearchResult {
-  type: 'order' | 'batch' | 'machine' | 'supervisor'
+  type: 'order' | 'batch' | 'machine' | 'supervisor' | 'lab' | 'indent'
   id: string
   title: string
   subtitle: string
@@ -93,14 +93,29 @@ export default function GlobalSearch({ compact = false }: { compact?: boolean } 
         type: 'supervisor', id: sp.id, title: sp.name, subtitle: 'Supervisor inbox',
         path: `/supervisor/${encodeURIComponent(sp.id)}`, badge: 'supervisor', badgeColor: '#3C3489',
       })
-      setResults(found.slice(0, 16))
+      // Lab requests / indents open their side panel (app/lab/_panel.tsx) on any page
+      for (const r of d.labRequests || []) found.push({
+        type: 'lab', id: r.id, title: `${r.id} — ${r.party || '?'}`,
+        subtitle: [r.quality, r.shade, r.labNo && `Lab No ${r.labNo}`, r.chart && `Chart ${r.chart}`].filter(Boolean).join(' · '),
+        path: `lab:request:${r.id}`, badge: r.stage, badgeColor: r.stage === 'approved' ? '#1D9E75' : r.stage === 'rejected' || r.stage === 'cancelled' ? '#A32D2D' : '#7C3AED',
+      })
+      for (const i of d.labIndents || []) found.push({
+        type: 'indent', id: i.id, title: `${i.id} — ${i.party_name || '?'}`, subtitle: `${i.unit || ''} · ${i.quality || ''} · ${i.num_lab_dip} LabDIP`,
+        path: `lab:indent:${i.id}`, badge: i.closed ? 'closed' : 'indent', badgeColor: '#888',
+      })
+      // a typed request / indent / Lab number first
+      const exact = (t: SearchResult) => t.id.toLowerCase() === q.trim().toLowerCase() ? 0 : 1
+      found.sort((a, b) => exact(a) - exact(b))
+      setResults(found.slice(0, 18))
       setSelected(0)
     }, 250)
   }
 
   const navigate = (path: string) => {
     seq.current++
-    router.push(path)
+    const lab = /^lab:(request|indent):(.+)$/.exec(path)
+    if (lab) window.dispatchEvent(new CustomEvent('dyeflow-lab-panel', { detail: { kind: lab[1], id: lab[2] } }))
+    else router.push(path)
     setOpen(false); setExpanded(false)
     setQuery('')
     setResults([])
@@ -113,7 +128,7 @@ export default function GlobalSearch({ compact = false }: { compact?: boolean } 
     if (e.key === 'Escape') { setOpen(false); setQuery('') }
   }
 
-  const typeIcon: Record<string, string> = { order: '📋', batch: '📦', machine: '⚙', supervisor: '👷' }
+  const typeIcon: Record<string, string> = { order: '📋', batch: '📦', machine: '⚙', supervisor: '👷', lab: '🧪', indent: '📝' }
 
   if (compact && !expanded) {
     return (
@@ -133,7 +148,7 @@ export default function GlobalSearch({ compact = false }: { compact?: boolean } 
           ref={inputRef}
           type="text"
           value={query}
-          placeholder="Search orders, batches… (Ctrl+K)"
+          placeholder="Search orders, batches, lab requests… (Ctrl+K)"
           onFocus={() => setOpen(true)}
           onChange={e => search(e.target.value)}
           onKeyDown={handleKeyDown}

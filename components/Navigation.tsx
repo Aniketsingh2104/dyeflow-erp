@@ -18,6 +18,7 @@ function canViewPath(item: NavItem, userPerms: Record<string, any> | null, admin
   return pageAccess(userPerms, item.aliases?.length ? item.aliases : [item.path], false).view
 }
 
+const LAB_ANY = ['/lab/indent', '/lab/requested', '/lab/rechecked', '/lab/inhouse-recheck', '/lab/fms', '/lab/submitted', '/lab/approval', '/lab/receipe', '/lab/with-issue', '/lab/pc-lab', '/lab/report']
 interface NavItem  { name: string; path: string; adminOnly?: boolean; aliases?: string[]; header?: boolean; open?: boolean }
 interface NavSection { label: string; items: NavItem[] }
 
@@ -242,6 +243,8 @@ export default function Navigation() {
     {
       label: 'Lab',
       items: [
+        // My work today + Lab guide: for everyone who has any Lab page (not separate permissions)
+        { name: '🗂 My work today', path: '/lab/my-work', aliases: LAB_ANY },
         { name: 'Indent', path: '/lab/indent' },
         { name: 'Lab Requested', path: '/lab/requested' },
         { name: 'Rechecked Lab', path: '/lab/rechecked' },
@@ -253,6 +256,7 @@ export default function Navigation() {
         { name: 'Lab With Issue', path: '/lab/with-issue' },
         { name: '⏰ PC — Overdue Lab Tasks', path: '/lab/pc-lab' },
         { name: '📊 Lab Report', path: '/lab/report' },
+        { name: '📖 Lab guide', path: '/lab/guide', aliases: LAB_ANY },
       ]
     },
     {

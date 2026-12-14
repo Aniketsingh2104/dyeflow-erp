@@ -9,6 +9,7 @@
 // requested on this indent) is marked amber and needs a second click on Save.
 import { useMemo, useRef, useState } from 'react'
 import { labPost, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE } from './_shared'
+import { useIsPhone } from '@/components/useIsPhone'
 
 type Common = { yarnDesign: string; fastnessType: string; fastnessRemark: string; lightSource: string; lightSourceOther: string; otherRemark: string }
 type Line = { shadePantone: string; yarnDesign: string; fastnessType: string; fastnessRemark: string; lightSource: string; otherRemark: string }
@@ -31,6 +32,8 @@ export default function RequestGrid({ indent, used, existingShades, onClose, onS
   const [msg, setMsg] = useState('')
   const [dupOk, setDupOk] = useState('')          // the repeat list the user already agreed to
   const boxRef = useRef<HTMLDivElement>(null)
+  const phone = useIsPhone()          // E3: one card per shade on a phone
+  const [openLine, setOpenLine] = useState<number | null>(null)   // phone: the line whose own values are shown
 
   const filled = lines.filter(l => l.shadePantone.trim())
   const focusShade = (i: number) => setTimeout(() => boxRef.current?.querySelector<HTMLInputElement>(`input[data-shade="${i}"]`)?.focus(), 0)
@@ -151,6 +154,31 @@ export default function RequestGrid({ indent, used, existingShades, onClose, onS
           <span style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>One line per shade</span>
           <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>Enter = next line · paste a column from Excel into a Shade cell · grey = taken from the top, type to change it for that shade only</span>
         </div>
+        {phone ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
+          {lines.map((l, i) => { const d = dups.get(i); return (
+            <div key={i} style={{ border: `1px solid ${d ? '#D97706' : 'var(--border-light)'}`, background: d ? '#FEF3C7' : i >= left ? '#FEE2E2' : 'var(--bg-primary)', borderRadius: 8, padding: 8 }}>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-tertiary)', width: 18 }}>{i + 1}</span>
+                <input data-shade={i} value={l.shadePantone} autoFocus={i === 0} placeholder="Shade / Pantone *" style={{ ...inp, fontSize: 16, padding: '9px 10px', fontWeight: 700 }}
+                  onChange={e => setLine(i, { shadePantone: e.target.value })} onKeyDown={e => onShadeKey(e, i)} onPaste={e => onShadePaste(e, i)} />
+                <button className="small" onClick={() => setOpenLine(o => o === i ? null : i)} title="This shade's own values">{openLine === i ? '▲' : '⋯'}</button>
+                <button className="small" onClick={() => removeLine(i)}>✕</button>
+              </div>
+              {d && <div style={{ fontSize: 11, color: '#92400E', marginTop: 3 }}>⚠ {d}</div>}
+              {openLine === i && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 6 }}>
+                <input value={l.yarnDesign} placeholder={same(common.yarnDesign) || 'Yarn Design'} style={inp} onChange={e => setLine(i, { yarnDesign: e.target.value })} />
+                <select value={l.fastnessType} style={inp} onChange={e => setLine(i, { fastnessType: e.target.value })}>
+                  <option value="">{same(common.fastnessType) || 'Fastness'}</option>{LAB_FASTNESS_TYPES.map(o => <option key={o} value={o}>{o}</option>)}</select>
+                <input value={l.fastnessRemark} placeholder={same(common.fastnessRemark) || 'Fastness remark'} style={inp} onChange={e => setLine(i, { fastnessRemark: e.target.value })} />
+                <select value={l.lightSource} style={inp} onChange={e => setLine(i, { lightSource: e.target.value })}>
+                  <option value="">{same(common.lightSource === 'Other' ? (common.lightSourceOther || 'Other') : common.lightSource) || 'Light source'}</option>
+                  {LAB_LIGHT_SOURCE.filter(o => o !== 'Other' || common.lightSource === 'Other').map(o => <option key={o} value={o}>{o === 'Other' ? (common.lightSourceOther || 'Other') : o}</option>)}</select>
+                <input value={l.otherRemark} placeholder={same(common.otherRemark) || 'Other remark'} style={{ ...inp, gridColumn: '1 / -1' }} onChange={e => setLine(i, { otherRemark: e.target.value })} />
+              </div>}
+            </div>) })}
+        </div>
+        ) : (
         <div style={{ maxHeight: '42vh', overflow: 'auto', border: '1px solid var(--border-light)', borderRadius: 8, marginBottom: 10 }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 900 }}>
             <thead><tr>
@@ -187,6 +215,7 @@ export default function RequestGrid({ indent, used, existingShades, onClose, onS
             </tbody>
           </table>
         </div>
+        )}
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <button className="small" disabled={lines.length >= left} onClick={() => { setLines(p => [...p, blankLine()]); focusShade(lines.length) }}>+ Add line</button>
           {msg && <span style={{ fontSize: 12, fontWeight: 600, color: msg.startsWith('✓') ? 'var(--success)' : '#B45309' }}>{msg}</span>}

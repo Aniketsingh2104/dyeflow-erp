@@ -158,6 +158,90 @@ export async function GET(req: NextRequest) {
   // Global day-offset settings for FMS planned-date calculations
   // (delivery_date_days, fabric_received_days) — returned as a flat
   // { key: value } map for easy use on the client.
+  // ?type=cards&ids=LR-1,LR-2 → what the Lab dip cards print (E7): the request, its indent
+  // person, and the link its QR code opens — the parcel's "Received" link while
+  // that is still waiting (and valid), otherwise the request's own panel.
+  if (type === 'cards') {
+    const ids = String(searchParams.get('ids') || '').split(',').map(x => x.trim()).filter(x => /^LR-[\w-]+$/.test(x)).slice(0, 60)
+    if (!ids.length) return NextResponse.json({ ok: false, error: 'No requests chosen.' }, { status: 400 })
+    const { data: rs, error } = await dbSelect<any>('lab_requests', { id: `in.(${ids.map(x => `"${x}"`).join(',')})` })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    const rows = (await withDispatch(rs || [])).filter((r: any) => !vis || vis.reqOk(r))
+    const indIds = [...new Set(rows.map((r: any) => r.indent_id).filter(Boolean))] as string[]
+    const { data: inds } = indIds.length ? await dbSelect<any>('lab_indents', { id: `in.(${indIds.map(x => `"${x}"`).join(',')})` }, 'id,request_given_by,branch,order_status') : { data: [] as any[] }
+    const im = new Map((inds || []).map((i: any) => [i.id, i]))
+    let tokens = new Map<string, string>()
+    const dIds = [...new Set(rows.map((r: any) => r.dispatch_id).filter(Boolean))] as string[]
+    if (dIds.length) {
+      const { data: ds } = await dbSelect<any>('lab_dispatches', { id: `in.(${dIds.map(x => `"${x}"`).join(',')})` }, 'id,token_hash,token_expires_at,received_at')
+      for (const d of ds || []) { const t = !d.received_at && currentToken('dispatch', d.id, d.token_expires_at, d.token_hash); if (t) tokens.set(d.id, t) }
+    }
+    const base = appUrl(req)
+    const order = new Map(ids.map((x, i) => [x, i]))
+    const cards = rows.sort((a: any, b: any) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)).map((r: any) => {
+      const i: any = im.get(r.indent_id) || {}
+      const fd = r.fms_data || {}
+      const t = r.dispatch_id ? tokens.get(r.dispatch_id) : null
+      return { id: r.id, indent_id: r.indent_id, unit: r.unit, party: r.party, quality: r.quality, shade: r.shade_pantone, yarn: r.yarn_design,
+        light: r.light_source === 'Other' ? (r.light_source_other || 'Other') : r.light_source, fastness: r.fastness_type,
+        labNo: fd.approvedLabNumber || (fd.labNumbers || []).join(', ') || null, approved: fd.labDecision === 'approved', chart: fd.chartNumber || null,
+        person: i.request_given_by || null, branch: i.branch || null, date: fd.firstSubmissionAt || r.created_at,
+        qr: t ? `${base}/lab-receive/${t}` : `${base}/lab/requested?open=${encodeURIComponent(r.id)}`, qrIs: t ? 'received' : 'request' }
+    })
+    return NextResponse.json({ ok: true, cards })
+  }
+
+  // ?type=mywork → "My work today" (E5): what is waiting on THIS person now.
+  //   Lab login: every open request whose current step waits on Lab, grouped by step.
+  //   Unit / party / branch login (Data access): issues to answer, parcels to confirm, recent decisions.
+  if (type === 'mywork') {
+    const [rq, iss, st, wd, canc] = await Promise.all([
+      dbSelectAll<any>('lab_requests', { cancelled: 'not.is.true', 'fms_data->>labDecision': 'is.null', order: 'created_at.asc' }),
+      dbSelectAll<any>('lab_issues', { solved: 'not.is.true' }, 'id,request_id,status,created_at,last_message_at'),
+      dbSelect<any>('lab_settings', {}), workdays(),
+      sc ? Promise.resolve({ data: [] as any[], error: null }) : dbSelect<any>('lab_requests', { cancelled: 'is.true', cancel_seen_at: 'is.null', limit: '200' }, 'id'),
+    ])
+    if (rq.error) return NextResponse.json({ ok: false, error: rq.error }, { status: 500 })
+    const settings: Record<string, string> = {}
+    for (const r of st.data || []) settings[r.key] = r.value
+    const { currentTask, workDaysFrom } = await import('@/lib/labPlan')
+    const wdays = workDaysFrom(wd)
+    let open = await withDispatch(rq.data || [])
+    if (vis) open = open.filter(vis.reqOk)
+    const issues = (iss.data || []).filter((i: any) => open.some((r: any) => r.id === i.request_id))
+    const now = Date.now()
+    const item = (r: any, planned: Date | null, note?: string) => ({ id: r.id, party: r.party, shade: r.shade_pantone, unit: r.unit, planned: planned?.toISOString() || null, late: !!planned && now > planned.getTime(), note: note || null })
+    const groups: { key: string; title: string; page: string; items: any[] }[] = []
+    const push = (key: string, title: string, page: string, items: any[]) => { if (items.length) groups.push({ key, title, page, items: items.sort((a, b) => String(a.planned || '9').localeCompare(String(b.planned || '9'))) }) }
+    if (!sc) {
+      const by = new Map<string, any[]>()
+      for (const r of open) {
+        const t = currentTask(r, issues, settings, wdays)
+        if (!t || t.waitingOn !== 'Lab') continue
+        const k = t.stage.startsWith('Check-in') ? 'checkin' : t.stage.startsWith('Issue') ? 'issue' : t.stage.startsWith('Chart') ? 'chart' : t.stage.startsWith('1st') ? 'submission' : t.stage.startsWith('Lab dip not sent') ? 'send' : 'other'
+        by.set(k, [...(by.get(k) || []), item(r, t.planned, t.stage)])
+      }
+      push('checkin', 'Check in: Sample Received / Parameters OK', '/lab/requested', by.get('checkin') || [])
+      push('issue', 'Issues the unit has answered — read and solve', '/lab/with-issue', by.get('issue') || [])
+      push('chart', 'Chart No + Delivery Date to enter', '/lab/fms', by.get('chart') || [])
+      push('submission', '1st Submission (Lab Numbers) due', '/lab/fms', by.get('submission') || [])
+      push('send', 'Lab dips to send', '/lab/submitted', by.get('send') || [])
+      push('other', 'Other Lab steps', '/lab/pc-lab', by.get('other') || [])
+      if ((canc.data || []).length) groups.unshift({ key: 'cancelled', title: 'Cancelled requests to see', page: '/lab/requested', items: (canc.data || []).map((c: any) => ({ id: c.id, party: null, shade: null, unit: null, planned: null, late: false, note: 'cancelled' })) })
+    } else {
+      const waiting = issues.filter((i: any) => i.status === 'open')
+      push('answer', 'Lab issues waiting for your reply', '/lab/with-issue', waiting.map((i: any) => { const r = open.find((x: any) => x.id === i.request_id); return item(r, null, i.id) }))
+      push('receive', 'Lab dips sent to you — tap Received when they arrive', '/lab/submitted',
+        open.filter((r: any) => r._dispatch && !r._dispatch.received_at).map((r: any) => item(r, null, `${r._dispatch.id} · sent ${String(r._dispatch.sent_at).slice(0, 10).split('-').reverse().join('/')}`)))
+      const since = new Date(now - 3 * 86400000).toISOString()
+      const { data: dec } = await dbSelect<any>('lab_requests', { 'fms_data->>labDecisionAt': `gte.${since}`, order: 'created_at.desc', limit: '100' }, 'id,indent_id,unit,party,shade_pantone,fms_data')
+      push('decided', 'Approved / rejected in the last 3 days', '/lab/approval',
+        (dec || []).filter((r: any) => !vis || vis.reqOk(r)).map((r: any) => item(r, null, r.fms_data?.labDecision === 'approved' ? `approved · ${r.fms_data?.approvedLabNumber || ''}` : 'rejected')))
+    }
+    const stages = { requested: open.filter((r: any) => !r.confirmed).length, fms: open.filter((r: any) => r.confirmed && !r.fms_data?.firstSubmissionAt).length, submitted: open.filter((r: any) => r.fms_data?.firstSubmissionAt).length }
+    return NextResponse.json({ ok: true, kind: sc ? 'unit' : 'lab', groups, stages })
+  }
+
   // ?type=report&from=YYYY-MM-DD&to=…&unit&branch&party → the Lab Report (lib/labReport.ts)
   if (type === 'report') {
     if (!g.user?.isAdmin && !hasPage(g.user!, ['/lab/report'], 'view')) return NextResponse.json({ ok: false, error: "You don't have the Lab Report page." }, { status: 403 })

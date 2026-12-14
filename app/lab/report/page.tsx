@@ -4,6 +4,7 @@
 // the date range. Every table: ⬇ Excel. A count opens those requests.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { RequestLink } from '../_panel'
+import LabHelp from '../_help'
 
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const hrs = (h: number | null) => h === null || h === undefined ? '-' : h >= 24 ? `${(h / 24).toFixed(1)} d` : `${h.toFixed(1)} h`
@@ -66,7 +67,7 @@ export default function LabReportPage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
-      <div style={{ fontSize: 20, fontWeight: 800, marginBottom: 2 }}>📊 Lab Report</div>
+      <div style={{ display: 'flex', alignItems: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, marginBottom: 2 }}>📊 Lab Report</div><span style={{ marginLeft: 'auto' }}><LabHelp page="report" /></span></div>
       <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>Requests made in the date range. Times are from one step to the next; "on time" uses the same planned dates (working days) as Lab FMS and the PC page. Cancelled requests count only as cancelled.</div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
         <span style={{ fontSize: 12 }}>From</span><input type="date" value={from} max={to} onChange={e => setFrom(e.target.value)} style={inp} />

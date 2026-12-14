@@ -219,6 +219,7 @@ export default function LabSubmittedPage() {
         {!myScope && picked.size > 0 && <>
           <span style={{ fontSize: 12, fontWeight: 600 }}>{picked.size} ticked</span>
           <button className="small primary" onClick={openSend}>📦 Send lab dips ({picked.size})</button>
+          <button className="small" title="Print a card with a QR code for each ticked request" onClick={() => window.open(`/lab/cards?ids=${encodeURIComponent([...picked].join(','))}`, '_blank')}>🖨 Cards</button>
           <button className="xs" onClick={() => setPicked(new Set())}>Clear</button>
         </>}
       </LabBar>

@@ -4,7 +4,7 @@
 // with date, user and delay against plan, issues with their messages, the
 // recheck chain and the PC remark. Read-only — the work stays on the pages.
 //   <RequestLink id="LR-0142" />   <IndentLink id="LAB-IND-012" />
-// The panel itself (<LabPanelHost />) is mounted once in app/lab/layout.tsx.
+// The panel itself (<LabPanelHost />) is mounted once for every page in components/DbProvider.tsx.
 import { useEffect, useState } from 'react'
 import { plannedDates, workDaysFrom, currentTask } from '@/lib/labPlan'
 
@@ -127,6 +127,7 @@ function RequestBody({ d, go }: { d: any; go: (k: 'request' | 'indent', id: stri
       {' · '}<a href={task.page} style={{ color: 'inherit' }}>open page</a>
     </div>}
     {r.cancelled && <div style={{ background: '#FEE2E2', color: '#991B1B', borderRadius: 8, padding: '8px 12px', fontSize: 12, fontWeight: 700, marginTop: 6 }}>✕ Cancelled</div>}
+    <div style={{ marginTop: 8 }}><a href={`/lab/cards?ids=${encodeURIComponent(r.id)}`} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>🖨 Print lab dip card</a></div>
 
     <H>Details</H>
     <Facts rows={[

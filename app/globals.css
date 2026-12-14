@@ -835,3 +835,10 @@ a.danger {
 @media (max-width: 768px) { .lab-table-wrap { max-height: calc(100vh - 120px); } }
 .lab-table-wrap thead { position: sticky; top: 0; z-index: 5; }
 .lab-table-wrap thead th { background: var(--bg-secondary); }
+
+/* E3 phone: Lab cards — bigger buttons, full-width search, no column menu */
+@media (max-width: 700px) {
+  .phone-actions button { padding: 8px 12px !important; font-size: 13px !important; margin-left: 0 !important; }
+  .lab-bar > input:first-child { width: 100% !important; font-size: 16px !important; }
+  .lab-bar input[type=date] { font-size: 14px !important; }
+}

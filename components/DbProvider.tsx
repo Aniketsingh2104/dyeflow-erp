@@ -18,6 +18,7 @@ import { useEffect, useRef } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import PageGuard from '@/components/PageGuard'
 import Navigation from '@/components/Navigation'
+import { LabPanelHost } from '@/app/lab/_panel'
 import { saveUiSession, clearUiSession } from '@/lib/clientSession'
 
 const POLL_MS = 30_000
@@ -124,6 +125,8 @@ export default function DbProvider({ children }: { children: React.ReactNode }) 
       <div style={{ flex: 1, overflow: 'auto', minHeight: 0 }}>
         <PageGuard>{children}</PageGuard>
       </div>
+      {/* Lab request / indent side panel — opens from any page (search, Lab pages, Data Health) */}
+      <LabPanelHost />
     </>
   )
 }

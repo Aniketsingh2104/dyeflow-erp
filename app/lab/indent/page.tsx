@@ -10,6 +10,7 @@ import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 import RequestGrid from '../_requestGrid'
 import { usePermission } from '@/lib/permissions'
+import { useIsPhone } from '@/components/useIsPhone'
 import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
 import SuggestInput from '@/components/SuggestInput'
 import { labNoKey } from '@/lib/labNo'
@@ -72,6 +73,7 @@ export default function LabIndentPage() {
 
   // a cancelled request frees its LabDIP (A4)
   const reqCount   = (indentId: string) => requests.filter(r => r.indent_id === indentId && !r.cancelled).length
+  const phone = useIsPhone()   // E3: cards instead of the wide table on a phone
   const editPerm = usePermission('/lab/edit-requests')     // User Management → "Lab — edit / cancel requests"
   const canEditInd = editPerm.isAdmin || editPerm.canEdit
   const reopenIndent = async (id: string) => {
@@ -153,6 +155,37 @@ export default function LabIndentPage() {
     showToast(`✓ Issue ${r.id || ''} raised`)
   }
 
+  // the buttons of one indent (table row on a PC, card on a phone)
+  const indentActions = (indent: any, pending: number) => (<>
+      <button className="xs primary" disabled={indent.closed || pending === 0}
+        style={{ opacity: (indent.closed || pending === 0) ? 0.4 : 1 }}
+        onClick={() => setRequestModal(indent)}>
+        New Request
+      </button>
+      {canEditInd && <button className="xs" style={{ marginLeft: 4 }}
+        title="Unit / Party / Quality can't change once a request is in Lab FMS"
+        onClick={() => {
+          setEditingId(indent.id)
+          setForm({
+            unit: indent.unit, partyName: indent.party_name, quality: indent.quality,
+            numberOfLabDip: String(indent.num_lab_dip), requestGivenBy: indent.request_given_by || '',
+            requestGivenById: indent.request_given_by_id
+              || members.find(m => m.name.toLowerCase() === String(indent.request_given_by || '').trim().toLowerCase())?.id || '',
+            orderStatus: indent.order_status, branch: indent.branch || '', remarks: indent.remarks || '',
+            requestImage: indent.request_image || '',
+          })
+          setPersonText(indent.request_given_by || '')
+          setIndentModal(true)
+        }}>
+        Edit
+      </button>}
+      {indent.closed
+        ? (canEditInd && <button className="xs" style={{ marginLeft: 4 }} onClick={() => reopenIndent(indent.id)}>Reopen</button>)
+        : <button className="xs danger" style={{ marginLeft: 4 }} onClick={() => closeIndent(indent.id)}>Close</button>}
+      {editPerm.isAdmin && !requests.some(r => r.indent_id === indent.id) &&
+        <button className="xs danger" style={{ marginLeft: 4 }} title="Admin: an indent with no request at all" onClick={() => deleteIndent(indent.id)}>Delete</button>}
+  </>)
+
   // Only blank the page on the true first load; saveIndent/saveRequest/
   // closeIndent/toggleIssue/addIssue all call load() again afterward.
   if (loading && indents.length === 0) return (
@@ -214,6 +247,26 @@ export default function LabIndentPage() {
               + Create First Indent
             </button>
           </div>
+        ) : phone ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 8 }}>
+            {view.rows.map(indent => { const requested = reqCount(indent.id), pending = pendingCnt(indent); return (
+              <div key={indent.id} style={{ border: '1px solid var(--border-light)', borderRadius: 10, padding: 10, background: 'var(--bg-primary)', opacity: indent.closed ? 0.7 : 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <b style={{ color: 'var(--accent)', fontSize: 14 }}><IndentLink id={indent.id} /></b>
+                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(indent.created_at)}</span>
+                  <span style={{ marginLeft: 'auto', fontSize: 11, fontWeight: 700, color: indent.closed ? 'var(--text-tertiary)' : 'var(--success)' }}>{indent.closed ? 'Closed' : 'Open'}</span>
+                </div>
+                <div style={{ fontSize: 14, fontWeight: 700, margin: '4px 0 2px' }}>{indent.party_name}</div>
+                <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{indent.unit} · {indent.quality} · {indent.request_given_by || '-'}{indent.branch ? ` (${indent.branch})` : ''}</div>
+                <div style={{ display: 'flex', gap: 12, fontSize: 13, margin: '6px 0' }}>
+                  <span>LabDIP <b>{indent.num_lab_dip}</b></span><span>Requested <b>{requested}</b></span>
+                  <span style={{ color: pending > 0 ? 'var(--warning)' : 'var(--success)' }}>Left <b>{pending}</b></span>
+                  {indent.request_image && <a href={imageUrl(indent.request_image)} target="_blank" rel="noreferrer" style={{ marginLeft: 'auto' }}>📷 Image</a>}
+                </div>
+                {indent.remarks && <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 6 }}>{indent.remarks}</div>}
+                <div className="phone-actions" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{indentActions(indent, pending)}</div>
+              </div>) })}
+          </div>
         ) : (
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1100 }}>
             <thead style={{ background: 'var(--bg-secondary)' }}>
@@ -258,35 +311,7 @@ export default function LabIndentPage() {
                             style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--border-light)', display: 'block' }} /></a>
                       : '-'}</td>
                     <td style={{ ...td, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}>{indent.remarks || '-'}</td>
-                    <td style={{ ...td, whiteSpace: 'nowrap' }}>
-                      <button className="xs primary" disabled={indent.closed || pending === 0}
-                        style={{ opacity: (indent.closed || pending === 0) ? 0.4 : 1 }}
-                        onClick={() => setRequestModal(indent)}>
-                        New Request
-                      </button>
-                      {canEditInd && <button className="xs" style={{ marginLeft: 4 }}
-                        title="Unit / Party / Quality can't change once a request is in Lab FMS"
-                        onClick={() => {
-                          setEditingId(indent.id)
-                          setForm({
-                            unit: indent.unit, partyName: indent.party_name, quality: indent.quality,
-                            numberOfLabDip: String(indent.num_lab_dip), requestGivenBy: indent.request_given_by || '',
-                            requestGivenById: indent.request_given_by_id
-                              || members.find(m => m.name.toLowerCase() === String(indent.request_given_by || '').trim().toLowerCase())?.id || '',
-                            orderStatus: indent.order_status, branch: indent.branch || '', remarks: indent.remarks || '',
-                            requestImage: indent.request_image || '',
-                          })
-                          setPersonText(indent.request_given_by || '')
-                          setIndentModal(true)
-                        }}>
-                        Edit
-                      </button>}
-                      {indent.closed
-                        ? (canEditInd && <button className="xs" style={{ marginLeft: 4 }} onClick={() => reopenIndent(indent.id)}>Reopen</button>)
-                        : <button className="xs danger" style={{ marginLeft: 4 }} onClick={() => closeIndent(indent.id)}>Close</button>}
-                      {editPerm.isAdmin && !requests.some(r => r.indent_id === indent.id) &&
-                        <button className="xs danger" style={{ marginLeft: 4 }} title="Admin: an indent with no request at all" onClick={() => deleteIndent(indent.id)}>Delete</button>}
-                    </td>
+                    <td style={{ ...td, whiteSpace: 'nowrap' }}>{indentActions(indent, pending)}</td>
                   </tr>
                 )
               })}

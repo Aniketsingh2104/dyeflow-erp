@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
 import { RequestLink, IndentLink } from '../_panel'
+import { useIsPhone } from '@/components/useIsPhone'
 import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function LabWithIssuePage() {
@@ -15,6 +16,7 @@ export default function LabWithIssuePage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
+  const phone = useIsPhone()   // E3: cards on a phone
   const bar = useLabBar('with-issue')
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
@@ -84,6 +86,24 @@ export default function LabWithIssuePage() {
         {requests.length === 0 ? (
           <div style={{ textAlign: 'center', padding: 48, color: 'var(--success)', fontSize: 15, fontWeight: 600 }}>
             ✓ No open issues right now.
+          </div>
+        ) : phone ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 8 }}>
+            {view.rows.map(r => (
+              <div key={r.id} onClick={() => setIssuesModal(r.id)} style={{ border: '1px solid var(--border-light)', borderRadius: 10, padding: 10, background: 'var(--bg-primary)', cursor: 'pointer' }}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <b style={{ fontSize: 14 }}><RequestLink id={r.id} color="var(--danger)" /></b>
+                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.created_at)}</span>
+                  <span style={{ marginLeft: 'auto', fontSize: 11, fontWeight: 700, color: r.confirmed ? 'var(--success)' : 'var(--warning)' }}>{r.confirmed ? 'In FMS' : 'Pending'}</span>
+                </div>
+                <div style={{ fontSize: 14, fontWeight: 700, margin: '4px 0 2px' }}>{r.party || '-'}</div>
+                <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{r.unit || '-'} · {r.shade_pantone || '-'}</div>
+                <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
+                  <span style={{ padding: '3px 9px', borderRadius: 4, fontSize: 12, fontWeight: 700, background: 'var(--danger-light)', color: 'var(--danger)' }}>{openCount(r.id)} Open</span>
+                  {repliedCount(r.id) > 0 && <span style={{ padding: '3px 9px', borderRadius: 4, fontSize: 12, fontWeight: 700, background: '#FEF3C7', color: '#92400E' }}>🟡 {repliedCount(r.id)} replied</span>}
+                  <button className="small danger" style={{ marginLeft: 'auto' }} onClick={e => { e.stopPropagation(); setIssuesModal(r.id) }}>Open issues ›</button>
+                </div>
+              </div>))}
           </div>
         ) : (
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 700 }}>

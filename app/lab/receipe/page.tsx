@@ -10,6 +10,7 @@ import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
 import { RequestLink, IndentLink } from '../_panel'
 import { usePermission } from '@/lib/permissions'
 import RecipeCost, { unitOf, COST_UNITS, type CostUnit } from '@/components/RecipeCost'
+import LabHelp from '../_help'
 
 interface Ing { name: string; qty: string; unit?: CostUnit }
 interface Form { id?: string; labNo: string; party: string; shade: string; article: string; remarks: string; rows: Ing[]; liquorRatio?: string }
@@ -130,6 +131,7 @@ export default function LabRecipePage() {
         {search && <button className="xs" onClick={() => setSearch('')}>✕</button>}
         <button className="small" onClick={load}>⟳</button>
         {perm.canEdit && <button className="small primary" onClick={openNew}>➕ Add Recipe</button>}
+        <LabHelp page="receipe" />
       </div>
 
       {/* ── Manual recipes by Lab No. ── */}

@@ -10,6 +10,7 @@ import { RequestLink, IndentLink } from '../_panel'
 import SheetCell from '@/components/SheetCell'
 import { usePageEdit } from '@/components/PageGuard'
 import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
+import LabHelp from '../_help'
 
 const lateText = (ms: number) => {
   const h = Math.floor(ms / 3600000)
@@ -64,6 +65,7 @@ export default function PcLabPage() {
     <div className="content" style={{ padding: '16px 20px' }}>
       <div style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
         <StatCard label="Overdue Lab tasks" value={overdue.length} color="var(--danger)" />
+        <span style={{ marginLeft: 'auto', alignSelf: 'flex-start' }}><LabHelp page="pc-lab" /></span>
         <StatCard label="Late more than 3 days" value={overdue.filter(x => x.late > 3 * 86400000).length} color="#B45309" />
         <StatCard label="Waiting on Lab" value={overdue.filter(x => x.t.waitingOn === 'Lab').length} color="var(--accent)" />
         <StatCard label="Waiting on others" value={overdue.filter(x => x.t.waitingOn !== 'Lab').length} color="var(--purple)" />

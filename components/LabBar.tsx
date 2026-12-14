@@ -8,6 +8,7 @@
 // (pages that have it) asks the server for finished requests of that range —
 // bar.serverKey changes then, bar.serverParams() are the extra query values.
 import { useEffect, useMemo, useRef, useState } from 'react'
+import LabHelp from '@/app/lab/_help'
 
 type Row = any
 export type LabAccess = {
@@ -179,7 +180,7 @@ export default function LabBar({ bar, view, name, doneLabel, doneHint, exportRow
   }
   const end = view.start + view.rows.length
   return (
-    <div style={{ display: 'flex', gap: 8, marginBottom: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+    <div className="lab-bar" style={{ display: 'flex', gap: 8, marginBottom: 10, alignItems: 'center', flexWrap: 'wrap' }}>
       <input value={bar.q} onChange={e => bar.setQ(e.target.value)} placeholder={placeholder || 'Search request, indent, party, shade, chart / Lab no, person…'}
         style={{ ...inp, width: 300 }} />
       <select value={view.unit} onChange={e => { bar.setUnit(e.target.value); e.target.blur() }} style={inp} title="Unit">
@@ -214,6 +215,7 @@ export default function LabBar({ bar, view, name, doneLabel, doneHint, exportRow
           {SIZES.map(n => <option key={n} value={n}>{n === 0 ? 'All rows' : `${n} rows`}</option>)}
         </select>
         <ColumnsMenu pageKey={bar.pageKey} />
+        <LabHelp page={bar.pageKey} />
         <button className="small" disabled={busy || !view.all.length} onClick={doExport} title="Download what is shown (after filters) as an Excel file">⬇ Excel</button>
       </span>
     </div>
