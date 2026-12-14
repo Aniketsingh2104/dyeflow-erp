@@ -31,17 +31,6 @@ export default function RecheckedLabPage() {
 
   // Named confirmRequest, not confirm — a local const named `confirm` shadows
   // window.confirm, causing infinite self-recursion the moment it's called.
-  const confirmRequest = async (id: string) => {
-    if (!confirm('Confirm this recheck to move to FMS?')) return
-    setSaving(true)
-    try {
-      const res = await labPost({ action: 'confirm_request', id })
-      if (!res?.ok) { alert('Not confirmed: ' + (res?.error || 'unknown error')); return }
-      showToast('✓ Confirmed — moved to Lab FMS')
-      load()
-    } finally { setSaving(false) }
-  }
-
   const toggleIssue = async (id: string) => {
     await labPost({ action: 'toggle_issue', id, solved: !issues.find((i: any) => i.id === id)?.solved })
     const res = await labApi({ type: 'issues' })
@@ -126,8 +115,7 @@ export default function RecheckedLabPage() {
                     </span>
                   </td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
-                    {!myScope && !r.confirmed && <button className="xs primary" disabled={saving} onClick={() => confirmRequest(r.id)}>Confirm</button>}
-                    <button className="xs" style={{ marginLeft: r.confirmed ? 0 : 4 }} onClick={() => setIssuesModal(r.id)}>Issues</button>
+                                        <button className="xs" onClick={() => setIssuesModal(r.id)}>Issues</button>
                   </td>
                 </tr>
               ))}

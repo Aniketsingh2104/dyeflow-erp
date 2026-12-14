@@ -251,7 +251,7 @@ export default function Navigation() {
         { name: 'Approved Lab', path: '/lab/approval' },
         { name: 'Lab Receipe', path: '/lab/receipe' },
         { name: 'Lab With Issue', path: '/lab/with-issue' },
-        { name: 'PC Lab', path: '/lab/pc-lab' },
+        { name: '⏰ PC — Overdue Lab Tasks', path: '/lab/pc-lab' },
       ]
     },
     {

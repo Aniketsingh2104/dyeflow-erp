@@ -51,8 +51,8 @@ export default function LabSubmittedPage() {
   const indentById = (id: string) => indents.find(ind => ind.id === id)
 
   const patchFmsData = async (r: any, extra: Record<string, any>) => {
-    const payload = { ...(r.fms_data || {}), ...extra }
-    return labPost({ action: 'update_request', id: r.id, fmsData: payload })
+    // only the changed fields are sent — another user's entry on the same request is never overwritten
+    return labPost({ action: 'merge_fms', id: r.id, fmsPatch: extra })
   }
 
   // ── Approve ──────────────────────────────────────────────────────────────

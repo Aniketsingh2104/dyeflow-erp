@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { guard } from '@/lib/access'
+import { guard, hasPage } from '@/lib/access'
 import { dbSelect, dbSelectAll, dbInsert, dbUpdate, dbDelete, sb, auditLog, currentUsername } from '@/lib/supabase'
 import { requireAdmin } from '@/lib/auth'
 import { labNoKey } from '@/lib/labNo'
@@ -59,6 +59,27 @@ export async function GET(req: NextRequest) {
   const indentId  = searchParams.get('indent_id')
   const requestId = searchParams.get('request_id')
   const recheck   = searchParams.get('recheck')
+
+  // PC page: everything open in Lab, for ALL units / parties (Data access is
+  // ignored on purpose) — only for logins that were given the PC page.
+  if (type === 'pc') {
+    if (!g.user?.isAdmin && !hasPage({ ...g.user!, pages: g.user!.ownPages }, ['/lab/pc-lab'], 'view')) {
+      return NextResponse.json({ ok: false, error: "You don't have the PC page." }, { status: 403 })
+    }
+    const [rq, ind, iss, st] = await Promise.all([
+      dbSelectAll<any>('lab_requests', { order: 'created_at.asc' }),
+      dbSelectAll<any>('lab_indents', {}, 'id,request_given_by,branch,order_status'),
+      dbSelectAll<any>('lab_issues', { solved: 'not.is.true' }, 'id,request_id,description,status,created_at,last_message_at,raised_by'),
+      dbSelect<any>('lab_settings', {}),
+    ])
+    const err = rq.error || ind.error || iss.error || st.error
+    if (err) return NextResponse.json({ ok: false, error: err }, { status: 500 })
+    const settings: Record<string, string> = {}
+    for (const r of st.data || []) settings[r.key] = r.value
+    // finished requests (approved / rejected) and cancelled ones are left out
+    const open = (rq.data || []).filter((r: any) => !r.cancelled && !r.fms_data?.labDecision)
+    return NextResponse.json({ ok: true, requests: open, indents: ind.data, issues: iss.data, settings })
+  }
 
   if (type === 'indents') {
     const { data, error } = await dbSelect('lab_indents', { order: 'created_at.desc' })
@@ -150,7 +171,7 @@ async function withOpenIssues(ids: string[]): Promise<Set<string>> {
 }
 
 // Confirm (move to Lab FMS) the rows that have both ticks and no open issue.
-async function confirmReady(ids: string[], now: string): Promise<{ moved: string[]; blocked: string[] }> {
+async function confirmReady(ids: string[], now: string, who: string | null = null): Promise<{ moved: string[]; blocked: string[] }> {
   const blockedSet = await withOpenIssues(ids)
   const ok = ids.filter(x => !blockedSet.has(x))
   let moved: string[] = []
@@ -158,7 +179,7 @@ async function confirmReady(ids: string[], now: string): Promise<{ moved: string
     const { data } = await sb<any[]>('/lab_requests', {
       method: 'PATCH',
       params: { id: `in.(${ok.map(x => `"${x.replace(/"/g, '')}"`).join(',')})`, sample_received: 'is.true', parameters_ok: 'is.true', confirmed: 'not.is.true', select: 'id' },
-      body: JSON.stringify({ confirmed: true, confirmed_at: now }),
+      body: JSON.stringify({ confirmed: true, confirmed_at: now, confirmed_by: who }),
     })
     moved = Array.isArray(data) ? data.map((m: any) => m.id) : []
   }
@@ -196,6 +217,7 @@ export async function POST(req: NextRequest) {
 
   // Data access: a restricted login works only on its own unit / party / branch,
   // and only on the unit-side actions
+  const me = g0.user?.username || null
   const sc = g0.user?.scope || null
   if (sc) {
     if (!UNIT_ACTIONS.includes(action)) return NextResponse.json({ ok: false, error: 'Only Lab can do this.' }, { status: 403 })
@@ -228,8 +250,10 @@ export async function POST(req: NextRequest) {
       remarks:           payload.remarks || null,
       request_image:     payload.requestImage || null,
       closed:            false,
+      created_by:        me,
       ...pp.patch,      // party_name, request_given_by(_id), branch
     })
+    if (!error) await auditLog({ action: 'create', entity_type: 'lab_indent', entity_id: newId, new_value: `${pp.patch.party_name || ''} · ${payload.quality || ''} · ${payload.numberOfLabDip || 1} dips`.slice(0, 200) })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     return NextResponse.json({ ok: true, data, id: newId })
   }
@@ -274,15 +298,22 @@ export async function POST(req: NextRequest) {
       is_recheck:               payload.isRecheck || false,
       recheck_from_request_id:  payload.recheckFromRequestId || null,
       recheck_remark:           payload.recheckRemark || null,
-    }
+      created_by:               me,
+    } as Record<string, any>
     // A recheck keeps the old number: LR-0026 → LR-0026-R → LR-0026-RR …
     // (if that number is somehow taken, one more R is added)
     if (payload.isRecheck && payload.recheckFromRequestId) {
+      // a recheck needs no Sample Received / Parameters OK — it goes straight to Lab FMS
+      const nowR = new Date().toISOString()
+      Object.assign(row, { confirmed: true, confirmed_at: nowR, confirmed_by: me })
       const from = String(payload.recheckFromRequestId)
       let rid = /-R+$/.test(from) ? from + 'R' : from + '-R'
       for (let i = 0; i < 10; i++) {
         const { data, error } = await dbInsert('lab_requests', { ...row, id: rid })
-        if (!error) return NextResponse.json({ ok: true, data, id: rid })
+        if (!error) {
+          await auditLog({ action: 'create_recheck', entity_type: 'lab_request', entity_id: rid, old_value: from, new_value: 'straight to Lab FMS', note: payload.recheckRemark || undefined })
+          return NextResponse.json({ ok: true, data, id: rid })
+        }
         if (!/duplicate|already exists/i.test(error)) return NextResponse.json({ ok: false, error }, { status: 500 })
         rid += 'R'
       }
@@ -290,6 +321,7 @@ export async function POST(req: NextRequest) {
     }
     const { data, error, id: newId } = await insertWithNextId('lab_requests', 'LR-', 4, row)
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    await auditLog({ action: 'create', entity_type: 'lab_request', entity_id: newId, new_value: `${row.party || ''} · ${row.shade_pantone || ''}`.slice(0, 200), note: row.indent_id || undefined })
     return NextResponse.json({ ok: true, data, id: newId })
   }
 
@@ -307,28 +339,32 @@ export async function POST(req: NextRequest) {
     // only rows not ticked yet get the time (a second click keeps the first time)
     const { data: upd, error } = await sb<any[]>('/lab_requests', {
       method: 'PATCH', params: { id: inList, [field]: 'not.is.true', select: 'id' },
-      body: JSON.stringify({ [field]: true, [`${field}_at`]: now }),
+      body: JSON.stringify({ [field]: true, [`${field}_at`]: now, [`${field}_by`]: me }),
     })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     // Then confirm (move to FMS) only where BOTH are ticked by now and no issue
     // is open — whichever of two clicks at the same moment lands last does it.
-    const { moved, blocked } = await confirmReady(ids, now)
-    return NextResponse.json({ ok: true, at: now, updated: Array.isArray(upd) ? upd.map((u: any) => u.id) : [],
+    const { moved, blocked } = await confirmReady(ids, now, me)
+    const done = Array.isArray(upd) ? upd.map((u: any) => u.id) : []
+    if (done.length) await auditLog({ action, entity_type: 'lab_request', entity_id: done.length === 1 ? done[0] : `${done.length} requests`,
+      new_value: done.slice(0, 30).join(', '), note: moved.length ? `moved to Lab FMS: ${moved.join(', ')}` : undefined })
+    return NextResponse.json({ ok: true, at: now, by: me, updated: Array.isArray(upd) ? upd.map((u: any) => u.id) : [],
       movedIds: moved, blockedIds: blocked, movedToFms: moved.length > 0 })
   }
 
-  // Direct confirm (Rechecked / PC Lab pages) — moves the
-  // request to Lab FMS. These pages called this action before it existed and
-  // showed "Confirmed" even though nothing was saved.
+  // (The old one-click "Confirm" of the Rechecked / PC Lab pages is gone: a
+  // request reaches Lab FMS only through both ticks; a recheck goes there by itself.)
   if (action === 'confirm_request') {
+    return NextResponse.json({ ok: false, error: 'Confirm is no longer used — tick Sample Received and Parameters OK on Lab Requested.' }, { status: 400 })
+  }
+
+  // PC page: a follow-up remark on an overdue request
+  if (action === 'pc_remark') {
     if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
-    if ((await withOpenIssues([id])).size) {
-      return NextResponse.json({ ok: false, error: `${id} has an open issue — solve it first, then it can move to Lab FMS.` }, { status: 409 })
-    }
-    const now = new Date().toISOString()
-    const { error } = await dbUpdate('lab_requests', { id }, { confirmed: true, confirmed_at: now })
+    const remark = String(payload.remark || '').trim().slice(0, 500)
+    const { error } = await dbUpdate('lab_requests', { id }, { pc_remark: remark || null, pc_remark_by: remark ? me : null, pc_remark_at: remark ? new Date().toISOString() : null })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-    return NextResponse.json({ ok: true, movedToFms: true })
+    return NextResponse.json({ ok: true, by: me })
   }
 
   // Lab FMS "Delete": the request goes back to the Requested page — both
@@ -352,15 +388,26 @@ export async function POST(req: NextRequest) {
     const { data: rows, error: e1 } = await dbSelect<any>('lab_requests', { id: `eq.${id}`, limit: '1' }, 'id,fms_data')
     if (e1) return NextResponse.json({ ok: false, error: e1 }, { status: 500 })
     if (!rows?.[0]) return NextResponse.json({ ok: false, error: 'Request not found' }, { status: 404 })
-    const merged = { ...(rows[0].fms_data || {}), ...payload.fmsPatch }
+    // who did it: <step>By next to each step that was set (cleared with the step)
+    const STAMP: Record<string, string> = { chartNumber: 'chartNumberBy', deliveryDate: 'deliveryDateBy', fabricRequired: 'fabricRequiredBy',
+      fabricReceivedAt: 'fabricReceivedBy', firstSubmissionAt: 'firstSubmissionBy', labApprovalAt: 'labApprovalBy', labDecision: 'labDecisionBy', recipe: 'recipeBy' }
+    const patch: Record<string, any> = { ...payload.fmsPatch }
+    for (const [k, byKey] of Object.entries(STAMP)) if (k in patch) patch[byKey] = patch[k] ? me : null
+    if ('labDecision' in patch) patch.labDecisionAt = patch.labDecision ? new Date().toISOString() : null
+    if ('recipe' in patch) patch.recipeAt = new Date().toISOString()
+    const merged = { ...(rows[0].fms_data || {}), ...patch }
     const { error } = await dbUpdate('lab_requests', { id }, { fms_data: merged })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    const brief = Object.entries(payload.fmsPatch).map(([k, v]) => `${k}: ${v === null || v === '' ? '(cleared)' : typeof v === 'object' ? JSON.stringify(v).slice(0, 80) : String(v).slice(0, 60)}`).join(' · ')
+    await auditLog({ action: 'lab_fms', entity_type: 'lab_request', entity_id: id, new_value: brief.slice(0, 300) })
     return NextResponse.json({ ok: true, fms_data: merged })
   }
 
   if (action === 'update_request') {
     const patch: Record<string, any> = {}
-    if (payload.fmsData   !== undefined) patch.fms_data   = payload.fmsData
+    // (fms data is changed only through merge_fms — one field at a time — so
+    //  two users on the same request can't wipe each other's entries)
+    if (payload.fmsData   !== undefined) return NextResponse.json({ ok: false, error: 'This page is out of date — refresh it (Ctrl+F5) and try again.' }, { status: 409 })
     if (payload.confirmed !== undefined) patch.confirmed   = payload.confirmed
     const { error } = await dbUpdate('lab_requests', { id }, patch)
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
@@ -405,7 +452,7 @@ export async function POST(req: NextRequest) {
     })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     // last open issue solved and both ticks done → the request moves to FMS now
-    const { moved } = solved && issue.request_id ? await confirmReady([issue.request_id], now) : { moved: [] as string[] }
+    const { moved } = solved && issue.request_id ? await confirmReady([issue.request_id], now, me) : { moved: [] as string[] }
     return NextResponse.json({ ok: true, movedToFms: moved.length > 0, movedIds: moved })
   }
 

@@ -89,7 +89,7 @@ export default function LabRequestedPage() {
       const moved = new Set<string>(res.movedIds || [])
       const blocked: string[] = res.blockedIds || []
       setRequests(prev => prev.map(r => !ids.includes(r.id) ? r
-        : { ...r, [`${field}_at`]: res.at || at, ...(moved.has(r.id) ? { confirmed: true, confirmed_at: res.at || at } : {}) }))
+        : { ...r, [`${field}_at`]: res.at || at, [`${field}_by`]: res.by || null, ...(moved.has(r.id) ? { confirmed: true, confirmed_at: res.at || at } : {}) }))
       const label = field === 'sample_received' ? 'Sample Received' : 'Parameters OK'
       showToast(`✓ ${label}${ids.length > 1 ? ` · ${ids.length} requests` : ''}${moved.size ? ` — ${moved.size} moved to FMS (both done)` : ''}` +
         (blocked.length ? ` · ⚠ ${blocked.length} stay here — open issue (${blocked.slice(0, 3).join(', ')}${blocked.length > 3 ? '…' : ''})` : ''))
@@ -239,14 +239,14 @@ export default function LabRequestedPage() {
                   </td>
                   <td style={td}>
                     {r.sample_received ? (
-                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.sample_received_at)}</span>
+                      <span title={r.sample_received_by ? `by ${r.sample_received_by}` : undefined} style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.sample_received_at)}</span>
                     ) : (
                       myScope ? <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>Pending</span> : <button className="xs primary" onClick={() => markSampleReceived(r.id)}>Sample Received</button>
                     )}
                   </td>
                   <td style={td}>
                     {r.parameters_ok ? (
-                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.parameters_ok_at)}</span>
+                      <span title={r.parameters_ok_by ? `by ${r.parameters_ok_by}` : undefined} style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.parameters_ok_at)}</span>
                     ) : (
                       myScope ? <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>Pending</span> : <button className="xs primary" onClick={() => markParametersOk(r.id)}>Parameters OK</button>
                     )}

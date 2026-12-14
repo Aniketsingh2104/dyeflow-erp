@@ -42,6 +42,7 @@ export default function LabFmsPage() {
   const [supervisors, setSupervisors] = useState<any[]>([])
   const [settings, setSettings] = useState<Record<string, string>>({
     delivery_date_days: '1', fabric_received_days: '1', first_submission_days: '1', lab_approval_days: '1',
+    requested_overdue_days: '2', issue_reply_overdue_days: '1',
   })
   const [loading,  setLoading]  = useState(true)
   const [toast,    setToast]    = useState('')
@@ -97,8 +98,8 @@ export default function LabFmsPage() {
   const indentById = (id: string) => indents.find(ind => ind.id === id)
 
   const patchFmsData = async (r: any, extra: Record<string, any>) => {
-    const payload = { ...(r.fms_data || {}), ...extra }
-    return labPost({ action: 'update_request', id: r.id, fmsData: payload })
+    // only the changed fields are sent — another user's entry on the same request is never overwritten
+    return labPost({ action: 'merge_fms', id: r.id, fmsPatch: extra })
   }
 
   // Excel-like cells (Chart No, Delivery Date): only the changed field is sent;
@@ -228,7 +229,7 @@ export default function LabFmsPage() {
     if (!detailsModal) return
     setSaving(true)
     try {
-      const res = await patchFmsData(detailsModal, detailsForm)
+      const res = await patchFmsData(detailsModal, { lValue: detailsForm.lValue ?? '', aValue: detailsForm.aValue ?? '', bValue: detailsForm.bValue ?? '', deValue: detailsForm.deValue ?? '', remark: detailsForm.remark ?? '' })
       if (!res.ok) { alert('Error: ' + res.error); return }
       showToast('✓ Lab values saved')
       setDetailsModal(null)
@@ -237,7 +238,7 @@ export default function LabFmsPage() {
   }
 
   const saveSettings = async () => {
-    const keys = ['fabric_received_days', 'delivery_date_days', 'first_submission_days', 'lab_approval_days']
+    const keys = ['fabric_received_days', 'delivery_date_days', 'first_submission_days', 'lab_approval_days', 'requested_overdue_days', 'issue_reply_overdue_days']
     for (const k of keys) {
       const v = String(Math.max(0, parseInt(settingsDraft[k]) || 0))
       if (v === String(settings[k])) continue
@@ -354,6 +355,8 @@ export default function LabFmsPage() {
               ['delivery_date_days', '2. Delivery Date', '(Fabric Actual or FMS Date) +'],
               ['first_submission_days', '3. 1st Submission', 'Delivery Date +'],
               ['lab_approval_days', '4. Lab Approval', 'Submission Actual +'],
+              ['requested_overdue_days', 'PC: Check-in overdue', 'request made +'],
+              ['issue_reply_overdue_days', 'PC: Issue overdue', 'last message +'],
             ] as [string, string, string][]).map(([k, label, rule]) => (
               <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 13 }}>
                 <span style={{ fontWeight: 700, minWidth: 140 }}>{label}</span>
@@ -504,7 +507,7 @@ export default function LabFmsPage() {
                   {/* 3. 1st Submission — checkbox lives in Status; ticking opens the Lab Number modal */}
                   <td style={{ ...td, background: '#FFE0B2' }}>{sPlanned ? fmtDateTime(sPlanned.toISOString()) : '-'}</td>
                   <td style={{ ...td, background: '#FFE0B2', fontWeight: 700, color: '#E65100' }}>
-                    {fd.firstSubmissionAt ? fmtDateTime(fd.firstSubmissionAt) : '-'}
+                    <span title={fd.firstSubmissionBy ? `by ${fd.firstSubmissionBy}` : undefined}>{fd.firstSubmissionAt ? fmtDateTime(fd.firstSubmissionAt) : '-'}</span>
                   </td>
                   <td style={{ ...td, background: '#FFE0B2', textAlign: 'center' }}>
                     <input type="checkbox" checked={!!fd.firstSubmissionAt} disabled={saving}
@@ -518,7 +521,7 @@ export default function LabFmsPage() {
                   {/* 4. Lab Approval — checkbox lives in Status */}
                   <td style={{ ...td, background: '#E1BEE7' }}>{aPlanned ? fmtDateTime(aPlanned.toISOString()) : '-'}</td>
                   <td style={{ ...td, background: '#E1BEE7', fontWeight: 700, color: '#6A1B9A' }}>
-                    {fd.labApprovalAt ? fmtDateTime(fd.labApprovalAt) : '-'}
+                    <span title={fd.labApprovalBy ? `by ${fd.labApprovalBy}` : undefined}>{fd.labApprovalAt ? fmtDateTime(fd.labApprovalAt) : '-'}</span>
                   </td>
                   <td style={{ ...td, background: '#E1BEE7', textAlign: 'center' }}>
                     <input type="checkbox" checked={!!fd.labApprovalAt} disabled={saving}

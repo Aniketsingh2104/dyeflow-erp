@@ -86,7 +86,7 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/lab/approval',                label: 'Approved Lab',            group: 'Lab' },
   { path: '/lab/receipe',                 label: 'Lab Recipe',              group: 'Lab' },
   { path: '/lab/with-issue',              label: 'Lab With Issue',          group: 'Lab' },
-  { path: '/lab/pc-lab',                  label: 'PC Lab',                  group: 'Lab' },
+  { path: '/lab/pc-lab',                  label: 'PC — Overdue Lab Tasks',                  group: 'Lab' },
   { path: '/reports',                     label: 'Reports',                 group: 'Reports' },
   { path: '/reports/daily',               label: 'Daily Summary',           group: 'Reports' },
   { path: '/report-agent',                label: 'Report Agent',            group: 'Reports' },
