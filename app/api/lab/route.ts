@@ -236,6 +236,45 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, parcels, waiting })
   }
 
+  // ?type=flow → the Lab flow strip (new Lab look): how many requests are at each
+  // step now and how many of them are late there. A unit login counts its own.
+  if (type === 'flow') {
+    const [rq, iss, st, wd, ind, appr] = await Promise.all([
+      dbSelectAll<any>('lab_requests', { cancelled: 'not.is.true', 'fms_data->>labDecision': 'is.null' }),
+      dbSelectAll<any>('lab_issues', { solved: 'not.is.true' }, 'id,request_id,status,created_at,last_message_at'),
+      dbSelect<any>('lab_settings', {}), workdays(),
+      dbSelectAll<any>('lab_indents', { closed: 'not.is.true' }, 'id'),
+      dbSelectAll<any>('lab_requests', { 'fms_data->>labDecision': 'eq.approved' }, 'id,indent_id,unit,party'),
+    ])
+    if (rq.error) return NextResponse.json({ ok: false, error: rq.error }, { status: 500 })
+    const settings: Record<string, string> = {}
+    for (const r of st.data || []) settings[r.key] = r.value
+    const { currentTask, workDaysFrom } = await import('@/lib/labPlan')
+    const wdays = workDaysFrom(wd)
+    let open = await withDispatch(rq.data || [])
+    if (vis) open = open.filter(vis.reqOk)
+    const issues = iss.data || []
+    const now = Date.now()
+    const stepOf = (r: any) => !r.confirmed ? 'requested' : !r.fms_data?.firstSubmissionAt ? 'fms' : !r._dispatch ? 'submitted' : !r._party ? 'sent' : 'party'
+    const c: Record<string, { count: number; late: number }> = {}
+    for (const r of open) {
+      const k = stepOf(r); c[k] = c[k] || { count: 0, late: 0 }; c[k].count++
+      const t = currentTask(r, issues, settings, wdays)
+      if (t && now > t.planned.getTime()) c[k].late++
+    }
+    const g = (k: string) => c[k] || { count: 0, late: 0 }
+    const steps = [
+      { key: 'indent', title: 'Indent', page: '/lab/indent', count: vis ? (ind.data || []).filter((i: any) => vis.indents.has(i.id)).length : (ind.data || []).length, late: 0 },
+      { key: 'requested', title: 'Lab Requested', page: '/lab/requested', ...g('requested') },
+      { key: 'fms', title: 'Lab FMS', page: '/lab/fms', ...g('fms') },
+      { key: 'submitted', title: 'Submitted', page: '/lab/submitted', ...g('submitted') },
+      { key: 'sent', title: 'Lab dip sent', page: '/lab/submitted', ...g('sent') },
+      { key: 'party', title: 'To party', page: '/lab/party-dispatch', ...g('party') },
+      { key: 'approved', title: 'Approved', page: '/lab/approval', count: (appr.data || []).filter((r: any) => !vis || vis.reqOk(r)).length, late: 0 },
+    ]
+    return NextResponse.json({ ok: true, steps })
+  }
+
   // ?type=mywork → "My work today" (E5): what is waiting on THIS person now.
   //   Lab login: every open request whose current step waits on Lab, grouped by step.
   //   Unit / party / branch login (Data access): issues to answer, parcels to confirm, recent decisions.

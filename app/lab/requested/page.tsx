@@ -2,10 +2,14 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { usePageEdit } from '@/components/PageGuard'
-import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE } from '../_shared'
+import { labApi, labPost, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE } from '../_shared'
 import { usePermission } from '@/lib/permissions'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
+import Link from 'next/link'
+import LabHeader, { Chip, type Kpi } from '@/components/lab/LabHeader'
+import RowMenu from '@/components/lab/RowMenu'
+import Icon from '@/components/lab/icons'
 
 export default function LabRequestedPage() {
   const scopeMine = useMyScope()
@@ -26,6 +30,7 @@ export default function LabRequestedPage() {
 
   // ── A4: edit / cancel / undo before Lab FMS ("Lab — edit / cancel requests") ──
   const editPerm = usePermission('/lab/edit-requests')
+  const indentPerm = usePermission('/lab/indent')
   const canFix = editPerm.isAdmin || editPerm.canEdit
   const [editModal, setEditModal] = useState<any>(null)
   const [editForm, setEditForm] = useState<any>({})
@@ -171,6 +176,11 @@ export default function LabRequestedPage() {
   const today = live.filter(r => new Date(r.created_at).toDateString() === new Date().toDateString()).length
   const openTotal = issues.filter(i => !i.solved && pending.some(r => r.id === i.request_id)).length
 
+  const kpis: Kpi[] = [{ label: 'pending', value: live.length }]
+  if (pending.length > live.length) kpis.push({ label: 'cancelled — to see', value: pending.length - live.length, tone: 'bad' })
+  kpis.push({ label: 'made today', value: today }, { label: 'open issues', value: openTotal, tone: openTotal ? 'warn' : undefined })
+  const nil = <span className="nil">—</span>
+
   // Only blank the page on the true first load; actions here call load()
   // again afterward, which would otherwise wipe the whole page every time.
   if (loading && requests.length === 0) return (
@@ -181,12 +191,10 @@ export default function LabRequestedPage() {
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <StatCard label="Pending Requests" value={live.length}  color="var(--success)" />
-        {pending.length > live.length && <StatCard label="Cancelled — to see" value={pending.length - live.length} color="var(--danger)" />}
-        <StatCard label="Created Today"    value={today}           color="var(--accent)" />
-        <StatCard label="Open Issues"      value={openTotal}       color="var(--warning)" />
-      </div>
+      <LabHeader title="Lab Requested" flow="requested"
+        sub="New lab requests waiting for check-in. Tick Sample Received and Parameters OK — with both, the request moves to Lab FMS."
+        kpis={kpis}
+        actions={(indentPerm.isAdmin || indentPerm.canEdit) && <Link href="/lab/indent" className="lab-btn primary"><Icon name="plus" size={15} />New Indent</Link>} />
 
       {toast && (
         <div style={{ background: 'var(--success-light)', color: 'var(--success)',
@@ -207,7 +215,7 @@ export default function LabRequestedPage() {
       </LabBar>
 
       <LabRefresh load={() => load(true)} enabled={busyIds.size === 0} />
-      <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
+      <div className="lab-table-wrap lab-new" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {filtered.length === 0 ? (
           <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-tertiary)', fontSize: 14 }}>
@@ -215,15 +223,15 @@ export default function LabRequestedPage() {
           </div>
         ) : (
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1400 }}>
-            <thead style={{ background: 'var(--bg-secondary)' }}>
+            <thead>
               <tr>
-                <th style={{ padding: '9px 8px', borderBottom: '1px solid var(--border-light)', width: 30 }}>
+                <th className="stk0" style={{ padding: '9px 8px', borderBottom: '1px solid var(--border-light)', width: 38, minWidth: 38, boxSizing: 'border-box' }}>
                   <input type="checkbox" checked={allPicked} title="Select all shown" style={{ width: 'auto', margin: 0, cursor: 'pointer' }}
                     onChange={e => setPicked(e.target.checked ? new Set(view.rows.filter(r => !r.cancelled).map(r => r.id)) : new Set())} />
                 </th>
                 {['Lab Request No','Indent No','Date','Unit','Party','Quality','Request Given By','Order Status','Branch','Light Source','Yarn Design','Shade/Pantone','Fastness','Fastness Remark','Other Remark','Issues','Sample Received','Parameters OK','Actions'].map(h => (
-                  <th key={h} style={{ padding: '9px 12px', textAlign: 'left', fontSize: 10,
-                    fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
+                  <th key={h} className={h === 'Lab Request No' ? 'stk1' : undefined} style={{ padding: '9px 12px', textAlign: 'left', fontSize: 10,
+                    fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase',
                     letterSpacing: '0.05em', borderBottom: '1px solid var(--border-light)',
                     whiteSpace: 'nowrap' }}>{h}</th>
                 ))}
@@ -233,33 +241,29 @@ export default function LabRequestedPage() {
               {view.rows.map((r, i) => {
                 const ind = indentById(r.indent_id)
                 return (
-                <tr key={r.id} style={{
-                  background: r.cancelled ? '#FEE2E2' : i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
+                <tr key={r.id} className={picked.has(r.id) ? 'sel' : undefined} data-keep={r.cancelled ? '' : undefined} style={{
+                  background: r.cancelled ? '#FEE2E2' : undefined,
                   borderBottom: '1px solid var(--border-light)', ...(r.cancelled ? { boxShadow: 'inset 4px 0 0 #DC2626' } : {}) }}>
-                  <td style={{ padding: '10px 8px' }}>
+                  <td className="stk0" style={{ padding: '10px 8px' }}>
                     {!r.cancelled && <input type="checkbox" checked={picked.has(r.id)} onChange={() => togglePick(r.id)} style={{ width: 'auto', margin: 0, cursor: 'pointer' }} />}
                   </td>
-                  <td style={td}><RequestLink id={r.id} /></td>
+                  <td className="stk1" style={{ ...td, fontWeight: 600 }}><RequestLink id={r.id} /></td>
                   <td style={td}><IndentLink id={r.indent_id} /></td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.created_at)}</td>
-                  <td style={td}>{r.unit || '-'}</td>
-                  <td style={{ ...td, fontWeight: 500 }}>{r.party || '-'}</td>
-                  <td style={td}>{r.quality || '-'}</td>
-                  <td style={td}>{ind?.request_given_by || '-'}</td>
-                  <td style={td}>{ind?.order_status || '-'}</td>
-                  <td style={td}>{ind?.branch || '-'}</td>
-                  <td style={td}>{r.light_source === 'Other' ? (r.light_source_other || 'Other') : (r.light_source || '-')}</td>
-                  <td style={td}>{r.yarn_design || '-'}</td>
-                  <td style={td}>{r.shade_pantone || '-'}</td>
-                  <td style={td}>{r.fastness_type || '-'}</td>
-                  <td style={{ ...td, maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.fastness_remark || '-'}</td>
-                  <td style={{ ...td, maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.other_remark || '-'}</td>
+                  <td style={td}>{r.unit || nil}</td>
+                  <td style={{ ...td, fontWeight: 500 }}>{r.party || nil}</td>
+                  <td style={td}>{r.quality || nil}</td>
+                  <td style={td}>{ind?.request_given_by || nil}</td>
+                  <td style={td}>{ind?.order_status ? <Chip tone={ind.order_status === 'Order Pending' ? 'info' : 'neutral'}>{ind.order_status}</Chip> : nil}</td>
+                  <td style={td}>{ind?.branch || nil}</td>
+                  <td style={td}>{r.light_source === 'Other' ? (r.light_source_other || 'Other') : (r.light_source || nil)}</td>
+                  <td style={td}>{r.yarn_design || nil}</td>
+                  <td style={td}>{r.shade_pantone || nil}</td>
+                  <td style={td}>{r.fastness_type ? <Chip tone={/high/i.test(r.fastness_type) ? 'violet' : 'neutral'}>{r.fastness_type}</Chip> : nil}</td>
+                  <td style={{ ...td, maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.fastness_remark || nil}</td>
+                  <td style={{ ...td, maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.other_remark || nil}</td>
                   <td style={td}>
-                    <span style={{ padding: '3px 9px', borderRadius: 4, fontSize: 11, fontWeight: 600,
-                      background: openCount(r.id) > 0 ? 'var(--warning-light)' : 'var(--success-light)',
-                      color: openCount(r.id) > 0 ? 'var(--warning)' : 'var(--success)' }}>
-                      {openCount(r.id) > 0 ? `${openCount(r.id)} Open` : 'Clear'}
-                    </span>
+                    {openCount(r.id) > 0 ? <Chip tone="bad" icon="alert">{openCount(r.id)} open</Chip> : <Chip tone="ok" icon="check">Clear</Chip>}
                     {openCount(r.id) > 0 && (
                       <div style={{ fontSize: 10, color: 'var(--warning)', marginTop: 3, whiteSpace: 'nowrap' }}
                         title="A request with an open issue does not move to Lab FMS">
@@ -271,29 +275,34 @@ export default function LabRequestedPage() {
                   <td colSpan={3} style={{ ...td, color: '#991B1B' }}>
                     <b>✕ Cancelled</b> — {r.cancel_reason}{r.cancel_note ? `: ${r.cancel_note}` : ''}
                     <div style={{ fontSize: 11 }}>{[r.cancelled_by, fmtDateTime(r.cancelled_at)].filter(Boolean).join(' · ')}</div>
-                    {!myScope && <button className="xs" style={{ marginTop: 4 }} onClick={() => markSeen([r.id])} title="Lab has seen it — the row leaves this page">✓ Seen</button>}
+                    {!myScope && <button className="lab-btn sm" style={{ marginTop: 4 }} onClick={() => markSeen([r.id])} title="Lab has seen it — the row leaves this page">✓ Seen</button>}
                   </td>) : <>
                   <td style={td}>
-                    {r.sample_received ? (<>
-                      <span title={r.sample_received_by ? `by ${r.sample_received_by}` : undefined} style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.sample_received_at)}</span>
-                      {canFix && !myScope && !busyIds.has(r.id) && <button className="xs" style={{ marginLeft: 4, padding: '0 5px' }} title="Untick (mis-click)" onClick={() => undoTick(r, 'sample_received')}>↺</button>}
-                    </>) : (
-                      myScope ? <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>Pending</span> : <button className="xs primary" onClick={() => markSampleReceived(r.id)}>Sample Received</button>
+                    {r.sample_received ? (
+                      <span className="lab-done" title={r.sample_received_by ? `by ${r.sample_received_by}` : undefined} style={{ fontSize: 12, opacity: busyIds.has(r.id) ? 0.6 : 1 }}><Icon name="check" size={13} />{busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.sample_received_at)}</span>
+                    ) : (
+                      myScope ? <span className="nil" style={{ fontSize: 12 }}>Pending</span> : <button className="lab-btn sm primary" onClick={() => markSampleReceived(r.id)}>Sample Received</button>
                     )}
                   </td>
                   <td style={td}>
-                    {r.parameters_ok ? (<>
-                      <span title={r.parameters_ok_by ? `by ${r.parameters_ok_by}` : undefined} style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.parameters_ok_at)}</span>
-                      {canFix && !myScope && !busyIds.has(r.id) && <button className="xs" style={{ marginLeft: 4, padding: '0 5px' }} title="Untick (mis-click)" onClick={() => undoTick(r, 'parameters_ok')}>↺</button>}
-                    </>) : (
-                      myScope ? <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>Pending</span> : <button className="xs primary" onClick={() => markParametersOk(r.id)}>Parameters OK</button>
+                    {r.parameters_ok ? (
+                      <span className="lab-done" title={r.parameters_ok_by ? `by ${r.parameters_ok_by}` : undefined} style={{ fontSize: 12, opacity: busyIds.has(r.id) ? 0.6 : 1 }}><Icon name="check" size={13} />{busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.parameters_ok_at)}</span>
+                    ) : (
+                      myScope ? <span className="nil" style={{ fontSize: 12 }}>Pending</span> : <button className="lab-btn sm primary" onClick={() => markParametersOk(r.id)}>Parameters OK</button>
                     )}
                   </td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
-                    <button className="xs" onClick={() => setIssuesModal(r.id)}>Issues</button>
-                    {canFix && <button className="xs" style={{ marginLeft: 4 }} onClick={() => openEdit(r)}>✎ Edit</button>}
-                    {canFix && <button className="xs danger" style={{ marginLeft: 4 }} onClick={() => { setA4Msg(''); setCancelForm({ reason: '', note: '' }); setCancelModal(r) }}>Cancel</button>}
-                    {editPerm.isAdmin && <button className="xs danger" style={{ marginLeft: 4 }} title="Admin: a request made by mistake" onClick={() => deleteReq(r)}>Delete</button>}
+                    <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                      <button className="lab-btn sm" onClick={() => setIssuesModal(r.id)}><Icon name="msg" size={14} />Issues</button>
+                      <RowMenu items={[
+                        { label: 'Edit request', icon: 'pencil', hidden: !canFix, onClick: () => openEdit(r) },
+                        { label: 'Print card', icon: 'printer', onClick: () => window.open(`/lab/cards?ids=${encodeURIComponent(r.id)}`, '_blank') },
+                        { label: 'Undo Sample Received', icon: 'undo', hidden: !(canFix && !myScope && r.sample_received && !busyIds.has(r.id)), onClick: () => undoTick(r, 'sample_received') },
+                        { label: 'Undo Parameters OK', icon: 'undo', hidden: !(canFix && !myScope && r.parameters_ok && !busyIds.has(r.id)), onClick: () => undoTick(r, 'parameters_ok') },
+                        { label: 'Cancel request', icon: 'xcircle', danger: true, divider: true, hidden: !canFix, onClick: () => { setA4Msg(''); setCancelForm({ reason: '', note: '' }); setCancelModal(r) } },
+                        { label: 'Delete (made by mistake)', icon: 'trash', danger: true, hidden: !editPerm.isAdmin, onClick: () => deleteReq(r) },
+                      ]} />
+                    </div>
                   </td></>}
                 </tr>
                 )

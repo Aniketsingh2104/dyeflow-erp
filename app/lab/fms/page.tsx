@@ -16,9 +16,10 @@
 //   4. Lab Approval: Planned = 1st Submission's Actual + lab_approval_days.
 
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import { labApi, labPost, fmtDateTime, LabRefresh } from '../_shared'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
+import LabHeader from '@/components/lab/LabHeader'
 import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 import SheetCell, { ymdToDmy } from '@/components/SheetCell'
 import { plannedDates, workDaysFrom, type WorkDays } from '@/lib/labPlan'
@@ -261,13 +262,15 @@ export default function LabFmsPage() {
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <StatCard label="In Lab FMS"          value={requests.length}                                            color="var(--accent)" />
-        <StatCard label="Fabric Received"     value={requests.filter(r=>r.fms_data?.fabricReceivedAt).length}    color="var(--success)" />
-        <StatCard label="Delivery Date Entered" value={requests.filter(r=>r.fms_data?.deliveryDate).length}      color="var(--warning)" />
-        <StatCard label="1st Submission Done" value={requests.filter(r=>r.fms_data?.firstSubmissionAt).length}   color="var(--purple)" />
-        <StatCard label="Lab Approval Done"   value={requests.filter(r=>r.fms_data?.labApprovalAt).length}        color="#8E24AA" />
-      </div>
+      <LabHeader title="Lab FMS" flow="fms"
+        sub="Confirmed requests in the lab: fabric received, delivery date, 1st submission and lab approval — each with its planned date."
+        kpis={[
+          { label: 'in Lab FMS', value: requests.length },
+          { label: 'fabric received', value: requests.filter(r => r.fms_data?.fabricReceivedAt).length },
+          { label: 'delivery date entered', value: requests.filter(r => r.fms_data?.deliveryDate).length },
+          { label: '1st submission done', value: requests.filter(r => r.fms_data?.firstSubmissionAt).length },
+          { label: 'lab approval done', value: requests.filter(r => r.fms_data?.labApprovalAt).length, tone: 'ok' },
+        ]} />
 
       {/* Planned-date rules — shown as text; only an admin changes them (⚙ Settings) */}
       <div style={{ display: 'flex', gap: 14, marginBottom: 16, alignItems: 'center', fontSize: 11, flexWrap: 'wrap', color: 'var(--text-tertiary)' }}>
@@ -323,7 +326,7 @@ export default function LabFmsPage() {
 
       <LabBar bar={bar} view={view} name="Lab FMS" doneLabel="Show completed" doneHint="requests of the last 30 days — pick dates for older" />
       <LabRefresh load={() => load(true)} />
-      <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
+      <div className="lab-table-wrap lab-new" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {requests.length === 0 ? (
           <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-tertiary)', fontSize: 14 }}>
