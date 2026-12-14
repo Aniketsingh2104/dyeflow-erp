@@ -15,7 +15,7 @@ type Tab = 'branches' | 'units' | 'designations'
 const BLANK_P = { id: '', branch_id: '', name: '', designation: '', mobile: '', email: '', is_active: true }
 const BLANK_B = { id: '', name: '', address: '', remarks: '', is_active: true }
 // one popup for a Unit or a Designation
-type Simple = { kind: 'unit' | 'designation'; id: string; name: string; is_active: boolean }
+type Simple = { kind: 'unit' | 'designation'; id: string; name: string; is_active: boolean; head_name?: string; head_email?: string }
 
 export default function BranchUnitMasterPage() {
   const { canEdit } = usePageEdit()
@@ -81,7 +81,7 @@ export default function BranchUnitMasterPage() {
     <div style={{ ...card, maxWidth: 560 }}>
       <div style={head}>
         <strong style={{ flex: 1, fontSize: 13 }}>{kind === 'unit' ? 'Units' : 'Designations'}</strong>
-        {canEdit && <button className="small primary" onClick={() => setSimple({ kind, id: '', name: '', is_active: true })}>+ {kind === 'unit' ? 'Unit' : 'Designation'}</button>}
+        {canEdit && <button className="small primary" onClick={() => setSimple({ kind, id: '', name: '', is_active: true, head_name: '', head_email: '' })}>+ {kind === 'unit' ? 'Unit' : 'Designation'}</button>}
       </div>
       {rows.length === 0 && <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 13 }}>
         {kind === 'unit' ? 'No units yet.' : 'No designations yet — add e.g. Sales Manager, Merchandiser, Branch Head.'}</div>}
@@ -89,8 +89,10 @@ export default function BranchUnitMasterPage() {
         <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px', borderTop: '1px solid var(--border-light)', fontSize: 13, opacity: u.is_active === false ? 0.5 : 1 }}>
           <span style={{ flex: 1, fontWeight: 600 }}>{u.name}{u.is_active === false ? ' (off)' : ''}</span>
           {kind === 'designation' && <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{desigCount[u.name.toLowerCase()] || 0} people</span>}
+          {kind === 'unit' && <span style={{ fontSize: 11, color: u.head_email ? 'var(--text-secondary)' : 'var(--text-tertiary)' }} title="Unit head: gets the Lab approve / reject mails and the morning summary">
+            {u.head_email ? `Head: ${u.head_name || ''} ${u.head_email}`.trim() : 'no unit head email'}</span>}
           {canEdit && <>
-            <button className="xs" onClick={() => setSimple({ kind, id: u.id, name: u.name, is_active: u.is_active !== false })}>Edit</button>
+            <button className="xs" onClick={() => setSimple({ kind, id: u.id, name: u.name, is_active: u.is_active !== false, head_name: u.head_name || '', head_email: u.head_email || '' })}>Edit</button>
             <button className="xs danger" disabled={busy} onClick={() => confirm(`Delete ${kind} "${u.name}"?${kind === 'unit' ? ' Old indents keep the name.' : ''}`)
               && run({ action: kind === 'unit' ? 'delete_unit' : 'delete_designation', id: u.id }, '✓ Deleted')}>Delete</button>
           </>}
@@ -222,6 +224,12 @@ export default function BranchUnitMasterPage() {
               <input value={simple.name} autoFocus placeholder={simple.kind === 'unit' ? 'e.g. UDHNA' : 'e.g. Sales Manager'}
                 onChange={e => setSimple(s => s && ({ ...s, name: e.target.value }))}
                 onKeyDown={e => { if (e.key === 'Enter') (document.getElementById('simple-save') as HTMLButtonElement | null)?.click() }} /></div>
+            {simple.kind === 'unit' && <>
+              <div className="form-group"><label>Unit head — name</label>
+                <input value={simple.head_name || ''} placeholder="Optional" onChange={e => setSimple(s => s && ({ ...s, head_name: e.target.value }))} /></div>
+              <div className="form-group"><label>Unit head — email</label>
+                <input value={simple.head_email || ''} placeholder="Gets Lab approve / reject mails and the morning summary" onChange={e => setSimple(s => s && ({ ...s, head_email: e.target.value }))} /></div>
+            </>}
             {simple.id && (
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, marginBottom: 12 }}>
                 <input type="checkbox" checked={simple.is_active} onChange={e => setSimple(s => s && ({ ...s, is_active: e.target.checked }))} style={{ width: 'auto', margin: 0 }} />
@@ -233,7 +241,8 @@ export default function BranchUnitMasterPage() {
               <button onClick={() => setSimple(null)}>Cancel</button>
               <button id="simple-save" className="primary" disabled={busy || !simple.name.trim()}
                 onClick={async () => {
-                  if (await run({ action: simple.kind === 'unit' ? 'save_unit' : 'save_designation', id: simple.id || undefined, name: simple.name, is_active: simple.is_active },
+                  if (await run({ action: simple.kind === 'unit' ? 'save_unit' : 'save_designation', id: simple.id || undefined, name: simple.name, is_active: simple.is_active,
+                    ...(simple.kind === 'unit' ? { head_name: simple.head_name || '', head_email: simple.head_email || '' } : {}) },
                     `✓ ${simple.name.trim()} saved`)) setSimple(null)
                 }}>{busy ? 'Saving…' : '✓ Save'}</button>
             </div>

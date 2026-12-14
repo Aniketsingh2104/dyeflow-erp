@@ -43,7 +43,7 @@ export function notifyDbChanged(table?: string) {
 }
 
 function goToLogin() {
-  if (window.location.pathname === '/login' || window.location.pathname.startsWith('/lab-reply/')) return
+  if (window.location.pathname === '/login' || window.location.pathname.startsWith('/lab-reply/') || window.location.pathname.startsWith('/lab-receive/')) return
   clearUiSession()
   const next = window.location.pathname + window.location.search
   window.location.replace('/login' + (next && next !== '/' ? `?next=${encodeURIComponent(next)}` : ''))
@@ -66,7 +66,7 @@ export default function DbProvider({ children }: { children: React.ReactNode }) 
   const pathname = usePathname()
   const router   = useRouter()
   // /lab-reply/<token>: the branch person's reply page — no login, no menu
-  const isLogin  = pathname === '/login' || pathname.startsWith('/lab-reply/')
+  const isLogin  = pathname === '/login' || pathname.startsWith('/lab-reply/') || pathname.startsWith('/lab-receive/')
   const lastSig  = useRef<string | null>(null)
 
   useEffect(() => { patchFetchOnce(); dropOldBrowserUsers() }, [])

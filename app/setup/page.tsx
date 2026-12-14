@@ -20,6 +20,7 @@ const GROUPS: { label: string; items: Master[] }[] = [
       { path: '/setup/machine-master',   icon: '⚙', title: 'Machine Master',   desc: 'Machines, capacity, numbering start', api: '/api/machines' },
       { path: '/setup/process-master',   icon: '🔁', title: 'Process Master',   desc: 'Process codes, order, normal days, faulty / FOB allowed', api: '/api/processes' },
       { path: '/setup/holiday-master',   icon: '📅', title: 'Holiday Master',   desc: 'Factory and machine holidays (skipped by the Date Calculator)', api: '/api/holidays' },
+      { path: '/setup/mail-log',         icon: '📧', title: 'Mail Log',         desc: 'Mail switches (ON / OFF) and every mail sent', adminOnly: true },
     ],
   },
   {

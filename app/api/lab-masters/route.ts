@@ -4,7 +4,7 @@
  *
  * GET  → { units, branches, members }  (members carry branch_name)
  * POST { action }   admin, or Edit on '/setup/branch-unit-master'
- *   save_unit    { id?, name, is_active? }
+ *   save_unit    { id?, name, is_active?, head_name?, head_email? }
  *   save_branch  { id?, name, is_active? }
  *   save_branch  also { address?, remarks? }
  *   save_designation { id?, name, is_active? }   (rename also renames it on the people)
@@ -45,6 +45,15 @@ export async function POST(req: NextRequest) {
     if ((all || []).some((x: any) => same(x.name, name) && x.id !== body.id)) return bad(`${what} "${name}" already exists.`, 409)
     const row: Record<string, any> = { name, updated_at: now }
     if (body.is_active !== undefined) row.is_active = !!body.is_active
+    if (action === 'save_unit') {
+      // unit head: gets the Lab approve / reject mails and the morning summary (section 34)
+      if (body.head_name !== undefined) row.head_name = clean(body.head_name) || null
+      if (body.head_email !== undefined) {
+        const em = clean(body.head_email).toLowerCase()
+        if (em && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return bad('Unit head email is not valid.')
+        row.head_email = em || null
+      }
+    }
     if (action === 'save_branch') {
       if (body.address !== undefined) row.address = String(body.address || '').trim() || null
       if (body.remarks !== undefined) row.remarks = String(body.remarks || '').trim() || null

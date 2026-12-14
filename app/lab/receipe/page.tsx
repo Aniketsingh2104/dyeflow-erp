@@ -9,9 +9,10 @@ import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
 import { RequestLink, IndentLink } from '../_panel'
 import { usePermission } from '@/lib/permissions'
+import RecipeCost, { unitOf, COST_UNITS, type CostUnit } from '@/components/RecipeCost'
 
-interface Ing { name: string; qty: string }
-interface Form { id?: string; labNo: string; party: string; shade: string; article: string; remarks: string; rows: Ing[] }
+interface Ing { name: string; qty: string; unit?: CostUnit }
+interface Form { id?: string; labNo: string; party: string; shade: string; article: string; remarks: string; rows: Ing[]; liquorRatio?: string }
 const EMPTY: Form = { labNo: '', party: '', shade: '', article: '', remarks: '', rows: [{ name: '', qty: '' }] }
 
 export default function LabRecipePage() {
@@ -26,6 +27,8 @@ export default function LabRecipePage() {
   const [saving,   setSaving]   = useState(false)
   const [toast,    setToast]    = useState('')
   const perm = usePermission('/lab')
+  const [defaultLR, setDefaultLR] = useState(8)   // Lab Settings → liquor ratio (recipe costing)
+  useEffect(() => { labApi({ type: 'settings' }).then(j => { const v = parseFloat(j?.data?.liquor_ratio); if (v > 0) setDefaultLR(v) }).catch(() => {}) }, [])
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
   const load = useCallback(async (silent: boolean | unknown = false) => {
@@ -59,7 +62,8 @@ export default function LabRecipePage() {
   // ── Add / edit a manual recipe ───────────────────────────────────────────
   const openNew = () => setForm({ ...EMPTY, rows: [{ name: '', qty: '' }] })
   const openEdit = (m: any) => setForm({ id: m.id, labNo: m.lab_no, party: m.party || '', shade: m.shade || '', article: m.article || '',
-    remarks: m.remarks || '', rows: (m.recipe || []).length ? m.recipe.map((i: any) => ({ name: i.name, qty: i.qty || '' })) : [{ name: '', qty: '' }] })
+    remarks: m.remarks || '', liquorRatio: m.liquor_ratio ? String(m.liquor_ratio) : '',
+    rows: (m.recipe || []).length ? m.recipe.map((i: any) => ({ name: i.name, qty: i.qty || '', unit: i.unit })) : [{ name: '', qty: '' }] })
   const setRow = (i: number, k: keyof Ing, v: string) => setForm(f => f && ({ ...f, rows: f.rows.map((r, j) => j === i ? { ...r, [k]: v } : r) }))
   const addRow = () => setForm(f => f && ({ ...f, rows: [...f.rows, { name: '', qty: '' }] }))
   const removeRow = (i: number) => setForm(f => f && ({ ...f, rows: f.rows.filter((_, j) => j !== i) }))
@@ -68,11 +72,11 @@ export default function LabRecipePage() {
     if (!form) return
     const labNo = form.labNo.trim().toUpperCase()
     if (!labNo) { alert('Enter the Lab No.'); return }
-    const rows = form.rows.map(r => ({ name: r.name.trim(), qty: r.qty.trim() })).filter(r => r.name)
+    const rows = form.rows.map(r => ({ name: r.name.trim(), qty: r.qty.trim(), unit: unitOf(r, chemicals).unit })).filter(r => r.name)
     if (!rows.length) { alert('Add at least one colour / chemical.'); return }
     setSaving(true)
     try {
-      const body = { action: 'save_recipe', id: form.id, labNo, party: form.party, shade: form.shade, article: form.article, remarks: form.remarks, recipe: rows }
+      const body = { action: 'save_recipe', id: form.id, labNo, party: form.party, shade: form.shade, article: form.article, remarks: form.remarks, recipe: rows, liquorRatio: parseFloat(form.liquorRatio || '') > 0 ? parseFloat(form.liquorRatio!) : null }
       let res = await labPost(body)
       if (!res.ok && res.exists) {
         if (!confirm(`${labNo} already has a recipe — replace it?`)) return
@@ -102,7 +106,7 @@ export default function LabRecipePage() {
     <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
       {(list || []).map((ing: any, idx: number) => (
         <span key={idx} style={{ fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 6, background: '#6A1B9A', color: '#fff' }}>
-          {ing.name}{ing.qty ? ` (${ing.qty})` : ''}
+          {ing.name}{ing.qty ? ` (${ing.qty}${ing.unit ? ' ' + ing.unit : ''})` : ''}
         </span>
       ))}
     </div>
@@ -152,7 +156,7 @@ export default function LabRecipePage() {
                   <td style={td}>{m.article || '-'}</td>
                   <td style={{ ...td, whiteSpace: 'normal', minWidth: 200, cursor: perm.canEdit ? 'pointer' : undefined }}
                     title={perm.canEdit ? 'Click to edit' : undefined} onClick={() => perm.canEdit && openEdit(m)}>
-                    <Chips list={m.recipe} />
+                    <Chips list={m.recipe} /> <span style={{ fontSize: 10 }}><RecipeCost compact recipe={m.recipe} chemicals={chemicals} liquorRatio={m.liquor_ratio > 0 ? m.liquor_ratio : defaultLR} /></span>
                   </td>
                   <td style={{ ...td, whiteSpace: 'normal', maxWidth: 220, color: 'var(--text-secondary)' }}>{m.remarks || '-'}</td>
                   <td style={{ ...td, color: 'var(--text-tertiary)' }}>{fmtDateTime(m.updated_at || m.created_at)}</td>
@@ -206,7 +210,7 @@ export default function LabRecipePage() {
                   <td style={td}>
                     <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 10, background: 'var(--success)', color: '#fff' }}>{fd.approvedLabNumber || '-'}</span>
                   </td>
-                  <td style={{ ...td, whiteSpace: 'normal', minWidth: 160 }}><Chips list={fd.recipe} /></td>
+                  <td style={{ ...td, whiteSpace: 'normal', minWidth: 160 }}><Chips list={fd.recipe} /> <span style={{ fontSize: 10 }}><RecipeCost compact recipe={fd.recipe} chemicals={chemicals} liquorRatio={fd.liquorRatio > 0 ? fd.liquorRatio : defaultLR} /></span></td>
                   <td style={td}>{fd.lValue || '-'}</td>
                   <td style={td}>{fd.aValue || '-'}</td>
                   <td style={td}>{fd.bValue || '-'}</td>
@@ -243,6 +247,7 @@ export default function LabRecipePage() {
             <div style={{ display: 'flex', gap: 8, marginBottom: 6, fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
               <div style={{ flex: 1 }}>Colour / Chemical</div>
               <div style={{ width: 100 }}>Qty</div>
+              <div style={{ width: 70 }}>Unit</div>
               <div style={{ width: 28 }} />
             </div>
             {form.rows.map((row, idx) => (
@@ -253,6 +258,11 @@ export default function LabRecipePage() {
                 <input value={row.qty} placeholder="e.g. 5 g/l" onChange={e => setRow(idx, 'qty', e.target.value)}
                   onKeyDown={e => { if (e.key === 'Enter' && idx === form.rows.length - 1) { e.preventDefault(); addRow() } }}
                   style={{ width: 100, padding: '7px 10px', fontSize: 13, border: '1px solid var(--border-medium)', borderRadius: 6 }} />
+                <select value={unitOf(row, chemicals).unit} onChange={e => setRow(idx, 'unit', e.target.value)}
+                  title={row.unit ? 'Chosen for this line' : 'From the qty text or the master (Colour → %, Auxiliary → g/L) — change it if needed'}
+                  style={{ width: 70, padding: '6px 4px', fontSize: 12, border: '1px solid var(--border-medium)', borderRadius: 6, fontWeight: row.unit ? 700 : 400 }}>
+                  {COST_UNITS.map(u => <option key={u} value={u}>{u}</option>)}
+                </select>
                 <button className="xs" onClick={() => removeRow(idx)} disabled={form.rows.length === 1}
                   style={{ opacity: form.rows.length === 1 ? 0.3 : 1 }}>✕</button>
               </div>
@@ -260,7 +270,14 @@ export default function LabRecipePage() {
             <datalist id="chemical-master-list">
               {chemicals.map((c: any) => <option key={c.id} value={c.name} />)}
             </datalist>
-            <button className="small" onClick={addRow} style={{ marginBottom: 14 }}>+ Add Another</button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
+              <button className="small" onClick={addRow}>+ Add Another</button>
+              <span style={{ marginLeft: 'auto', fontSize: 12 }}>Liquor ratio 1 :</span>
+              <input type="number" min="1" step="0.5" value={form.liquorRatio || ''} placeholder={String(defaultLR)} title="For g/L lines. Blank = Lab Settings value"
+                onChange={e => setForm(f => f && ({ ...f, liquorRatio: e.target.value }))} style={{ width: 64, padding: '5px 6px', fontSize: 12 }} />
+            </div>
+            <RecipeCost recipe={form.rows} chemicals={chemicals} liquorRatio={parseFloat(form.liquorRatio || '') > 0 ? parseFloat(form.liquorRatio!) : defaultLR} />
+            <div style={{ height: 12 }} />
 
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
               <button onClick={() => setForm(null)}>Cancel</button>

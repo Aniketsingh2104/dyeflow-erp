@@ -252,6 +252,7 @@ export default function Navigation() {
         { name: 'Lab Receipe', path: '/lab/receipe' },
         { name: 'Lab With Issue', path: '/lab/with-issue' },
         { name: '⏰ PC — Overdue Lab Tasks', path: '/lab/pc-lab' },
+        { name: '📊 Lab Report', path: '/lab/report' },
       ]
     },
     {
@@ -299,6 +300,7 @@ export default function Navigation() {
         { name: 'Shade Master', path: '/setup/shade-master' },
         { name: 'Holiday Master', path: '/setup/holiday-master' },
         { name: 'Branch & Unit Master', path: '/setup/branch-unit-master' },
+        { name: '📧 Mail Log', path: '/setup/mail-log' },
       ]
     },
   ]

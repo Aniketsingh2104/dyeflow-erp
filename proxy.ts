@@ -12,7 +12,8 @@
  *    here — every API reads them from the database (lib/access.ts).
  *
  * Public: /login, /api/auth (sign in / out / who-am-I), /api/keep-alive, the Lab issue
- * reply page (/lab-reply/<token> + /api/lab-reply, token-checked) and the Ollama relay
+ * reply page (/lab-reply/<token> + /api/lab-reply, token-checked), the lab dip "received"
+ * page (/lab-receive/<token> + /api/lab-receive), the Lab mail cron and the Ollama relay
  * (it checks its own shared secret).
  */
 import { NextResponse } from 'next/server'
@@ -38,6 +39,9 @@ function isPublic(pathname: string): boolean {
       || pathname === '/api/keep-alive'          // Vercel cron; checks CRON_SECRET itself
       || pathname.startsWith('/lab-reply/')      // branch reply page — its API checks the issue token
       || pathname === '/api/lab-reply' || pathname === '/api/lab-reply/image'
+      || pathname.startsWith('/lab-receive/')    // "lab dip received" page — its API checks the parcel token
+      || pathname === '/api/lab-receive'
+      || pathname === '/api/lab-mail/cron'       // Vercel cron; checks CRON_SECRET itself
 }
 
 export function proxy(req: NextRequest) {

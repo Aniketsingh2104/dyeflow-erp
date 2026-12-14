@@ -7,6 +7,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
+import RecipeCost, { unitOf, COST_UNITS, type CostUnit } from '@/components/RecipeCost'
 
 export default function LabApprovalPage() {
   const [requests, setRequests] = useState<any[]>([])
@@ -17,7 +18,10 @@ export default function LabApprovalPage() {
   const [toast,    setToast]    = useState('')
 
   const [recipeModal, setRecipeModal] = useState<any>(null)
-  const [recipeRows,  setRecipeRows]  = useState<{ name: string; qty: string }[]>([{ name: '', qty: '' }])
+  const [recipeRows,  setRecipeRows]  = useState<{ name: string; qty: string; unit?: CostUnit }[]>([{ name: '', qty: '' }])
+  // recipe costing: Lab Settings liquor ratio, or this recipe's own (blank = the setting)
+  const [defaultLR, setDefaultLR] = useState(8)
+  const [recipeLR, setRecipeLR] = useState('')
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
@@ -30,6 +34,7 @@ export default function LabApprovalPage() {
         labApi({ type: 'indents' }),
         fetch('/api/colour-chemicals', { cache: 'no-store' }).then(r => r.json()),
       ])
+      labApi({ type: 'settings' }).then(j => { const v = parseFloat(j?.data?.liquor_ratio); if (v > 0) setDefaultLR(v) }).catch(() => {})
       if (reqRes.ok) {
         const approved = (reqRes.data || []).filter((r: any) => r.fms_data?.labDecision === 'approved')
         setRequests(approved)
@@ -52,23 +57,25 @@ export default function LabApprovalPage() {
 
   const openRecipeModal = (r: any) => {
     const existing = r.fms_data?.recipe || []
-    setRecipeRows(existing.length > 0 ? existing.map((x: any) => ({ name: x.name, qty: x.qty })) : [{ name: '', qty: '' }])
+    setRecipeRows(existing.length > 0 ? existing.map((x: any) => ({ name: x.name, qty: x.qty, unit: x.unit })) : [{ name: '', qty: '' }])
+    setRecipeLR(r.fms_data?.liquorRatio ? String(r.fms_data.liquorRatio) : '')
     setRecipeModal(r)
   }
   const addRecipeRow = () => setRecipeRows(prev => [...prev, { name: '', qty: '' }])
   const removeRecipeRow = (idx: number) => setRecipeRows(prev => prev.filter((_, i) => i !== idx))
-  const updateRecipeRow = (idx: number, field: 'name' | 'qty', value: string) =>
+  const updateRecipeRow = (idx: number, field: 'name' | 'qty' | 'unit', value: string) =>
     setRecipeRows(prev => prev.map((r, i) => i === idx ? { ...r, [field]: value } : r))
 
   const saveRecipe = async () => {
     if (!recipeModal) return
     const cleaned = recipeRows
-      .map(r => ({ name: r.name.trim(), qty: r.qty.trim() }))
+      .map(r => ({ name: r.name.trim(), qty: r.qty.trim(), unit: unitOf(r, chemicals).unit }))   // the unit is always saved
       .filter(r => r.name)
     if (cleaned.length === 0) { alert('Enter at least one colour/chemical.'); return }
     setSaving(true)
     try {
-      const res = await patchFmsData(recipeModal, { recipe: cleaned })
+      const lr = parseFloat(recipeLR)
+      const res = await patchFmsData(recipeModal, { recipe: cleaned, liquorRatio: lr > 0 ? lr : null })
       if (!res.ok) { alert('Error: ' + res.error); return }
       showToast('✓ Recipe saved')
       setRecipeModal(null)
@@ -155,9 +162,10 @@ export default function LabApprovalPage() {
                         {recipe.map((ing: any, idx: number) => (
                           <span key={idx} style={{ fontSize: 9, fontWeight: 700, padding: '1px 5px',
                             borderRadius: 6, background: '#6A1B9A', color: '#fff' }}>
-                            {ing.name}{ing.qty ? ` (${ing.qty})` : ''}
+                            {ing.name}{ing.qty ? ` (${ing.qty}${ing.unit ? ' ' + ing.unit : ''})` : ''}
                           </span>
                         ))}
+                        <span style={{ fontSize: 10, marginLeft: 4 }}><RecipeCost compact recipe={recipe} chemicals={chemicals} liquorRatio={fd.liquorRatio > 0 ? fd.liquorRatio : defaultLR} /></span>
                       </div>
                     ) : (
                       <button className="xs" onClick={() => openRecipeModal(r)}>+ Add Recipe</button>
@@ -174,7 +182,7 @@ export default function LabApprovalPage() {
       {/* Recipe — colour/chemical name from the master list + qty, multiple rows */}
       {recipeModal && (
         <div className="modal-overlay" onClick={() => setRecipeModal(null)}>
-          <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+          <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <span className="modal-title">Recipe — {recipeModal.id}</span>
               <button className="small" onClick={() => setRecipeModal(null)}>✕</button>
@@ -188,6 +196,7 @@ export default function LabApprovalPage() {
               color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
               <div style={{ flex: 1 }}>Colour / Chemical</div>
               <div style={{ width: 90 }}>Qty</div>
+              <div style={{ width: 70 }}>Unit</div>
               <div style={{ width: 28 }} />
             </div>
 
@@ -197,9 +206,14 @@ export default function LabApprovalPage() {
                   onChange={e => updateRecipeRow(idx, 'name', e.target.value)}
                   style={{ flex: 1, padding: '7px 10px', fontSize: 13,
                     border: '1px solid var(--border-medium)', borderRadius: 6 }} />
-                <input value={row.qty} placeholder="e.g. 5g" onChange={e => updateRecipeRow(idx, 'qty', e.target.value)}
+                <input value={row.qty} placeholder="e.g. 2.5" onChange={e => updateRecipeRow(idx, 'qty', e.target.value)}
                   style={{ width: 90, padding: '7px 10px', fontSize: 13,
                     border: '1px solid var(--border-medium)', borderRadius: 6 }} />
+                <select value={unitOf(row, chemicals).unit} onChange={e => updateRecipeRow(idx, 'unit', e.target.value)}
+                  title={row.unit ? 'Chosen for this line' : 'Picked from the master (Colour → %, Auxiliary → g/L) — change it if needed'}
+                  style={{ width: 70, padding: '6px 4px', fontSize: 12, border: '1px solid var(--border-medium)', borderRadius: 6, fontWeight: row.unit ? 700 : 400 }}>
+                  {COST_UNITS.map(u => <option key={u} value={u}>{u}</option>)}
+                </select>
                 <button className="xs" onClick={() => removeRecipeRow(idx)}
                   disabled={recipeRows.length === 1}
                   style={{ opacity: recipeRows.length === 1 ? 0.3 : 1 }}>✕</button>
@@ -209,9 +223,14 @@ export default function LabApprovalPage() {
               {chemicals.map((c: any) => <option key={c.id} value={c.name} />)}
             </datalist>
 
-            <button className="small" onClick={addRecipeRow} style={{ marginBottom: 14 }}>
-              + Add Another
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
+              <button className="small" onClick={addRecipeRow}>+ Add Another</button>
+              <span style={{ marginLeft: 'auto', fontSize: 12 }}>Liquor ratio 1 :</span>
+              <input type="number" min="1" step="0.5" value={recipeLR} placeholder={String(defaultLR)} onChange={e => setRecipeLR(e.target.value)}
+                title="For g/L lines. Blank = Lab Settings value" style={{ width: 64, padding: '5px 6px', fontSize: 12 }} />
+            </div>
+            <RecipeCost recipe={recipeRows} chemicals={chemicals} liquorRatio={parseFloat(recipeLR) > 0 ? parseFloat(recipeLR) : defaultLR} />
+            <div style={{ height: 12 }} />
 
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
               <button onClick={() => setRecipeModal(null)}>Cancel</button>

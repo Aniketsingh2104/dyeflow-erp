@@ -14,7 +14,7 @@ export const noLabMasterTable = (e: string) => /lab_(units|branches|branch_membe
 
 export async function loadLabMasters() {
   const [u, b, m, d] = await Promise.all([
-    dbSelect<any>('lab_units', { order: 'sort_order.asc,name.asc' }, 'id,name,is_active,sort_order'),
+    dbSelect<any>('lab_units', { order: 'sort_order.asc,name.asc' }, '*'),   // * = with head_name / head_email once section 34 has run
     dbSelect<any>('lab_branches', { order: 'sort_order.asc,name.asc' }, 'id,name,address,remarks,is_active,sort_order'),
     dbSelect<any>('lab_branch_members', { order: 'name.asc' }, 'id,branch_id,name,email,mobile,designation,is_active'),
     dbSelect<any>('lab_designations', { order: 'sort_order.asc,name.asc' }, 'id,name,is_active,sort_order'),

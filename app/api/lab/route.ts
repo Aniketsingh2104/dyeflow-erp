@@ -1,9 +1,11 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
 import { guard, hasPage } from '@/lib/access'
 import { dbSelect, dbSelectAll, dbInsert, dbUpdate, dbDelete, sb, auditLog, currentUsername } from '@/lib/supabase'
 import { requireAdmin } from '@/lib/auth'
 import { labNoKey } from '@/lib/labNo'
 import { loadHolidays, loadSundayOff } from '@/lib/holidays'
+import { linkToken, currentToken, appUrl } from '@/lib/labLinks'
+import { mailInFms, mailIssue, mailDispatch, mailDecision, peopleOfIndents } from '@/lib/labMail'
 import { partyKey, cleanName, noLabMasterTable } from '@/lib/labMasters'
 import { labVisible, scopeLabel, type DataScope } from '@/lib/scope'
 import { userKind, addMessage, newToken, hashToken, issueContext, noIssueTable, REPLY_LINK_DAYS } from '@/lib/labIssues'
@@ -47,6 +49,20 @@ async function requestVisible(sc: DataScope | null, requestId: string): Promise<
   const { data } = await dbSelect<any>('lab_requests', { id: `eq.${requestId}`, limit: '1' }, 'id,indent_id,unit,party')
   return !!v && v.reqOk(data?.[0])
 }
+// each request's parcel (lab_dispatches) → r._dispatch, for the planned dates
+// (lib/labPlan.ts) and the Lab Submitted page. Quietly nothing before section 34.
+async function withDispatch(rows: any[]): Promise<any[]> {
+  const ids = [...new Set(rows.map(r => r.dispatch_id).filter(Boolean))] as string[]
+  if (!ids.length) return rows
+  const { data } = await dbSelect<any>('lab_dispatches', { id: `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})` },
+    'id,sent_at,mode,courier,docket_no,cards,sent_to_name,sent_to_email,sent_to_mobile,branch,remark,sent_by,received_at,received_by,received_via')
+  const m = new Map((data || []).map((d: any) => [d.id, d]))
+  return rows.map(r => r.dispatch_id ? { ...r, _dispatch: m.get(r.dispatch_id) || null } : r)
+}
+const DISPATCH_LINK_DAYS = 30
+const noDispatchTable = (e: string) => /lab_dispatches|dispatch_id/i.test(e) && /(does not exist|not find|schema cache|column)/i.test(e)
+  ? 'Lab dip dispatch is not set up yet — run dyeflow-section34-mail-and-lab-dispatch.sql in Supabase first.' : e
+
 // working days for the planned dates (lib/labPlan.ts): factory holidays + "Sunday is a holiday"
 async function workdays() {
   const [h, sundayOff] = await Promise.all([loadHolidays(null), loadSundayOff()])
@@ -71,7 +87,7 @@ async function labNumberIndex() {
 }
 const notYours = () => NextResponse.json({ ok: false, error: 'This is outside your data access (unit / party / branch).' }, { status: 403 })
 // what a restricted (unit / party / branch) login may do in Lab; everything else is Lab's work
-const UNIT_ACTIONS = ['create_indent', 'update_indent', 'create_request', 'create_requests', 'post_message']
+const UNIT_ACTIONS = ['create_indent', 'update_indent', 'create_request', 'create_requests', 'post_message', 'mark_received']
 
 export async function GET(req: NextRequest) {
   const g = await guard(req, 'lab', 'GET'); if (g.deny) return g.deny
@@ -101,7 +117,7 @@ export async function GET(req: NextRequest) {
     const settings: Record<string, string> = {}
     for (const r of st.data || []) settings[r.key] = r.value
     // finished requests (approved / rejected) and cancelled ones are left out
-    const open = (rq.data || []).filter((r: any) => !r.cancelled && !r.fms_data?.labDecision)
+    const open = await withDispatch((rq.data || []).filter((r: any) => !r.cancelled && !r.fms_data?.labDecision))
     return NextResponse.json({ ok: true, requests: open, indents: ind.data, issues: iss.data, settings, workdays: wd })
   }
 
@@ -161,6 +177,7 @@ export async function GET(req: NextRequest) {
       rows = [...rows, ...(r2.data || []).filter((r: any) => !have.has(r.id))]
         .sort((x, y) => String(y.created_at || '').localeCompare(String(x.created_at || '')))
     }
+    if (view === 'fms' || view === 'submitted') rows = await withDispatch(rows)
     return NextResponse.json({ ok: true, data: vis ? rows.filter(vis.reqOk) : rows })
   }
 
@@ -208,6 +225,20 @@ export async function GET(req: NextRequest) {
   // Global day-offset settings for FMS planned-date calculations
   // (delivery_date_days, fabric_received_days) — returned as a flat
   // { key: value } map for easy use on the client.
+  // ?type=report&from=YYYY-MM-DD&to=…&unit&branch&party → the Lab Report (lib/labReport.ts)
+  if (type === 'report') {
+    if (!g.user?.isAdmin && !hasPage(g.user!, ['/lab/report'], 'view')) return NextResponse.json({ ok: false, error: "You don't have the Lab Report page." }, { status: 403 })
+    const ymd = (v: string | null) => /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v! : ''
+    const from = ymd(searchParams.get('from')), to = ymd(searchParams.get('to'))
+    if (!from || !to || from > to) return NextResponse.json({ ok: false, error: 'Pick a From and a To date.' }, { status: 400 })
+    if (Date.parse(to) - Date.parse(from) > 400 * 86400000) return NextResponse.json({ ok: false, error: 'At most about one year at a time.' }, { status: 400 })
+    try {
+      const { buildReport } = await import('@/lib/labReport')
+      const data = await buildReport({ from, to, unit: searchParams.get('unit') || '', branch: searchParams.get('branch') || '', party: searchParams.get('party') || '' }, vis ? vis.reqOk : undefined)
+      return NextResponse.json({ ok: true, data })
+    } catch (e: any) { return NextResponse.json({ ok: false, error: e?.message || String(e) }, { status: 500 }) }
+  }
+
   // ?type=lab_numbers → every Lab Number with its request (duplicate check, Order Sheet tag)
   if (type === 'lab_numbers') {
     const { rows, error } = await labNumberIndex()
@@ -261,7 +292,8 @@ export async function GET(req: NextRequest) {
     }
     const settings: Record<string, string> = {}
     for (const row of st.data || []) settings[row.key] = row.value
-    return NextResponse.json({ ok: true, request: r, indent: ind.data?.[0] || null,
+    const [rd] = await withDispatch([r])
+    return NextResponse.json({ ok: true, request: rd, indent: ind.data?.[0] || null,
       issues: issues.map((i: any) => ({ ...i, reply_token_hash: undefined, messages: msgs.filter(m => m.issue_id === i.id) })),
       rechecks: kids.data || [], original: from.data?.[0] || null, settings, workdays: wd })
   }
@@ -341,6 +373,10 @@ export async function POST(req: NextRequest) {
     const vis = await visibleLab(sc)
     if (action === 'update_indent' && !vis!.indents.has(String(id))) return notYours()
     if (action === 'create_requests' && !vis!.indents.has(String(payload.indentId))) return notYours()
+    if (action === 'mark_received') {
+      const { data: rs } = await dbSelect<any>('lab_requests', { dispatch_id: `eq.${String(payload.dispatchId || '')}` }, 'id,indent_id,unit,party')
+      if (!rs?.length || !rs.every((r: any) => vis!.reqOk(r))) return notYours()
+    }
     if (action === 'create_request') {
       if (payload.isRecheck) return NextResponse.json({ ok: false, error: 'Only Lab can do this.' }, { status: 403 })
       if (!vis!.indents.has(String(payload.indentId))) return notYours()
@@ -509,6 +545,7 @@ export async function POST(req: NextRequest) {
     // Then confirm (move to FMS) only where BOTH are ticked by now and no issue
     // is open — whichever of two clicks at the same moment lands last does it.
     const { moved, blocked } = await confirmReady(ids, now, me)
+    if (moved.length) after(() => mailInFms(moved, me))
     const done = Array.isArray(upd) ? upd.map((u: any) => u.id) : []
     if (done.length) await auditLog({ action, entity_type: 'lab_request', entity_id: done.length === 1 ? done[0] : `${done.length} requests`,
       new_value: done.slice(0, 30).join(', '), note: moved.length ? `moved to Lab FMS: ${moved.join(', ')}` : undefined })
@@ -580,7 +617,104 @@ export async function POST(req: NextRequest) {
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     const brief = Object.entries(payload.fmsPatch).map(([k, v]) => `${k}: ${v === null || v === '' ? '(cleared)' : typeof v === 'object' ? JSON.stringify(v).slice(0, 80) : String(v).slice(0, 60)}`).join(' · ')
     await auditLog({ action: 'lab_fms', entity_type: 'lab_request', entity_id: id, new_value: brief.slice(0, 300) })
+    if (patch.labDecision && patch.labDecision !== rows[0].fms_data?.labDecision) after(() => mailDecision(String(id), me))
     return NextResponse.json({ ok: true, fms_data: merged })
+  }
+
+  // ── Lab dip dispatch (C1) ───────────────────────────────────────────────
+  // send_dispatch { ids[], mode, courier, docketNo, cards, remark }: one parcel
+  // for requests of ONE person (Request Given By), 1st Submission done, no
+  // decision yet, not in a parcel already. The person gets a mail with a
+  // "received" link (when the Lab dip sent mail is ON); Lab can share it on WhatsApp.
+  if (action === 'send_dispatch') {
+    const ids: string[] = (Array.isArray(payload.ids) ? payload.ids : []).map(String).filter(Boolean)
+    const mode = String(payload.mode || '').trim()
+    if (!ids.length) return NextResponse.json({ ok: false, error: 'Tick the requests to send.' }, { status: 400 })
+    if (!['Hand', 'Courier', 'Transport', 'Own staff'].includes(mode)) return NextResponse.json({ ok: false, error: 'Choose how they are sent.' }, { status: 400 })
+    if (mode === 'Courier' && !String(payload.courier || '').trim()) return NextResponse.json({ ok: false, error: 'Type the courier name.' }, { status: 400 })
+    const { data: rs, error: e1 } = await dbSelect<any>('lab_requests', { id: `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})` }, 'id,indent_id,unit,party,cancelled,dispatch_id,fms_data')
+    if (e1) return NextResponse.json({ ok: false, error: noDispatchTable(e1) }, { status: 500 })
+    const found = rs || []
+    const bad = ids.find(x => !found.some((r: any) => r.id === x))
+    if (bad) return NextResponse.json({ ok: false, error: `${bad} not found.` }, { status: 404 })
+    for (const r of found) {
+      if (r.cancelled) return NextResponse.json({ ok: false, error: `${r.id} is cancelled.` }, { status: 400 })
+      if (!r.fms_data?.firstSubmissionAt) return NextResponse.json({ ok: false, error: `${r.id}: 1st Submission is not done yet.` }, { status: 400 })
+      if (r.fms_data?.labDecision) return NextResponse.json({ ok: false, error: `${r.id} is already ${r.fms_data.labDecision}.` }, { status: 400 })
+      if (r.dispatch_id) return NextResponse.json({ ok: false, error: `${r.id} was already sent (${r.dispatch_id}).` }, { status: 409 })
+    }
+    const people = await peopleOfIndents(found.map((r: any) => r.indent_id))
+    const keyOf = (r: any) => { const p = people.get(r.indent_id); return p?.memberId || `${(p?.name || '').toLowerCase()}|${(p?.branch || '').toLowerCase()}` }
+    if (new Set(found.map(keyOf)).size > 1) return NextResponse.json({ ok: false, error: 'One parcel goes to one person — tick requests of the same "Request Given By" only.' }, { status: 400 })
+    const p = people.get(found[0].indent_id)
+    const units = [...new Set(found.map((r: any) => r.unit).filter(Boolean))]
+    const now = new Date().toISOString()
+    const expires = new Date(Date.now() + DISPATCH_LINK_DAYS * 86400_000).toISOString()
+    const { error, id: did } = await insertWithNextId('lab_dispatches', 'LD-', 4, {
+      sent_at: now, mode, courier: String(payload.courier || '').trim() || null, docket_no: String(payload.docketNo || '').trim() || null,
+      cards: parseInt(payload.cards) > 0 ? parseInt(payload.cards) : null, remark: String(payload.remark || '').trim() || null,
+      sent_to_name: p?.name || null, sent_to_member_id: p?.memberId || null, sent_to_email: p?.email || null, sent_to_mobile: p?.mobile || null,
+      branch: p?.branch || null, unit: units.join(', ') || null, sent_by: me, token_expires_at: expires,
+    })
+    if (error) return NextResponse.json({ ok: false, error: noDispatchTable(error) }, { status: 500 })
+    const token = linkToken('dispatch', did, expires)
+    await dbUpdate('lab_dispatches', { id: did }, { token_hash: hashToken(token) })
+    // only requests not in a parcel yet (two people sending at the same moment)
+    const { data: upd, error: e2 } = await sb<any[]>('/lab_requests', { method: 'PATCH',
+      params: { id: `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})`, dispatch_id: 'is.null', select: 'id' }, body: JSON.stringify({ dispatch_id: did }) })
+    if (e2) return NextResponse.json({ ok: false, error: noDispatchTable(e2) }, { status: 500 })
+    const put = Array.isArray(upd) ? upd.map((u: any) => u.id) : []
+    if (!put.length) { await dbDelete('lab_dispatches', { id: did }); return NextResponse.json({ ok: false, error: 'These requests were just sent by someone else — refresh the page.' }, { status: 409 }) }
+    await auditLog({ action: 'lab_dispatch', entity_type: 'lab_dispatch', entity_id: did, new_value: `${put.join(', ')} → ${p?.name || '?'} · ${mode}${payload.docketNo ? ' ' + payload.docketNo : ''}`.slice(0, 300) })
+    const link = `${appUrl(req)}/lab-receive/${token}`
+    const { data: dd } = await dbSelect<any>('lab_dispatches', { id: `eq.${did}`, limit: '1' })
+    if (dd?.[0]) after(() => mailDispatch(dd[0], link, me))
+    return NextResponse.json({ ok: true, id: did, ids: put, link, person: p || null, at: now, by: me })
+  }
+
+  // mark_received { dispatchId }: Lab (e.g. told on the phone) or the unit's own login
+  if (action === 'mark_received') {
+    const did = String(payload.dispatchId || '')
+    const { data: dd, error: e1 } = await dbSelect<any>('lab_dispatches', { id: `eq.${did}`, limit: '1' })
+    if (e1) return NextResponse.json({ ok: false, error: noDispatchTable(e1) }, { status: 500 })
+    const d = dd?.[0]
+    if (!d) return NextResponse.json({ ok: false, error: 'Parcel not found.' }, { status: 404 })
+    if (d.received_at) return NextResponse.json({ ok: true, already: true, at: d.received_at, by: d.received_by })
+    const now = new Date().toISOString()
+    const { error } = await dbUpdate('lab_dispatches', { id: did }, { received_at: now, received_by: me, received_via: 'erp' })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    await auditLog({ action: 'lab_dispatch_received', entity_type: 'lab_dispatch', entity_id: did, new_value: `by ${me || '?'} (ERP)` })
+    return NextResponse.json({ ok: true, at: now, by: me })
+  }
+
+  // cancel_dispatch { dispatchId }: a parcel entered by mistake — its requests
+  // go back to "not sent". Not once any of them is approved / rejected.
+  if (action === 'cancel_dispatch') {
+    const did = String(payload.dispatchId || '')
+    const { data: rs, error: e1 } = await dbSelect<any>('lab_requests', { dispatch_id: `eq.${did}` }, 'id,fms_data')
+    if (e1) return NextResponse.json({ ok: false, error: noDispatchTable(e1) }, { status: 500 })
+    const decided = (rs || []).find((r: any) => r.fms_data?.labDecision)
+    if (decided) return NextResponse.json({ ok: false, error: `${decided.id} is already ${decided.fms_data.labDecision} — this parcel can't be undone.` }, { status: 409 })
+    const { error } = await sb('/lab_requests', { method: 'PATCH', params: { dispatch_id: `eq.${did}` }, body: JSON.stringify({ dispatch_id: null }), headers: { Prefer: 'return=minimal' } })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    await dbDelete('lab_dispatches', { id: did })
+    await auditLog({ action: 'lab_dispatch_cancel', entity_type: 'lab_dispatch', entity_id: did, old_value: (rs || []).map((r: any) => r.id).join(', ') })
+    return NextResponse.json({ ok: true })
+  }
+
+  // the "received" link again (to share on WhatsApp) — the same link as in the mail
+  if (action === 'dispatch_link') {
+    const did = String(payload.dispatchId || '')
+    const { data: dd } = await dbSelect<any>('lab_dispatches', { id: `eq.${did}`, limit: '1' })
+    const d = dd?.[0]
+    if (!d) return NextResponse.json({ ok: false, error: 'Parcel not found.' }, { status: 404 })
+    let token = currentToken('dispatch', d.id, d.token_expires_at, d.token_hash)
+    if (!token) {
+      const expires = new Date(Date.now() + DISPATCH_LINK_DAYS * 86400_000).toISOString()
+      token = linkToken('dispatch', d.id, expires)
+      await dbUpdate('lab_dispatches', { id: d.id }, { token_hash: hashToken(token), token_expires_at: expires })
+    }
+    return NextResponse.json({ ok: true, link: `${appUrl(req)}/lab-receive/${token}`, person: { name: d.sent_to_name, mobile: d.sent_to_mobile, email: d.sent_to_email } })
   }
 
   if (action === 'update_request') {
@@ -609,6 +743,15 @@ export async function POST(req: NextRequest) {
       raised_by:   g0.user?.username || null,
     })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    // the private reply link is made now, so the mail (and a later WhatsApp share) carry the same one
+    const expires = new Date(Date.now() + REPLY_LINK_DAYS * 86400_000).toISOString()
+    const token = linkToken('issue', newId, expires)
+    const ctx = await issueContext({ request_id: payload.requestId }).catch(() => ({ person: null as any }))
+    const { error: eT } = await dbUpdate('lab_issues', { id: newId }, { reply_token_hash: hashToken(token), reply_expires_at: expires, reply_to_name: ctx.person?.name || null })
+    if (!eT) {
+      const link = `${appUrl(req)}/lab-reply/${token}`
+      after(() => mailIssue({ id: newId, request_id: payload.requestId, description: payload.description }, link, me))
+    }
     return NextResponse.json({ ok: true, data, id: newId })
   }
 
@@ -633,6 +776,7 @@ export async function POST(req: NextRequest) {
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     // last open issue solved and both ticks done → the request moves to FMS now
     const { moved } = solved && issue.request_id ? await confirmReady([issue.request_id], now, me) : { moved: [] as string[] }
+    if (moved.length) after(() => mailInFms(moved, me))
     return NextResponse.json({ ok: true, movedToFms: moved.length > 0, movedIds: moved })
   }
 
@@ -656,10 +800,14 @@ export async function POST(req: NextRequest) {
     if (!issue) return NextResponse.json({ ok: false, error: 'Issue not found' }, { status: 404 })
     if (issue.solved) return NextResponse.json({ ok: false, error: 'This issue is already solved.' }, { status: 409 })
     const ctx = await issueContext(issue)
-    const token = newToken()
-    const expires = new Date(Date.now() + REPLY_LINK_DAYS * 86400_000).toISOString()
-    const { error } = await dbUpdate('lab_issues', { id: issue.id }, { reply_token_hash: hashToken(token), reply_expires_at: expires, reply_to_name: ctx.person?.name || null })
-    if (error) return NextResponse.json({ ok: false, error: noIssueTable(error) }, { status: 500 })
+    // the link already sent (mail / an earlier share) stays valid: the same one is given again
+    const same = currentToken('issue', issue.id, issue.reply_expires_at, issue.reply_token_hash)
+    const expires = same ? new Date(issue.reply_expires_at).toISOString() : new Date(Date.now() + REPLY_LINK_DAYS * 86400_000).toISOString()
+    const token = same || linkToken('issue', issue.id, expires)
+    if (!same) {
+      const { error } = await dbUpdate('lab_issues', { id: issue.id }, { reply_token_hash: hashToken(token), reply_expires_at: expires, reply_to_name: ctx.person?.name || null })
+      if (error) return NextResponse.json({ ok: false, error: noIssueTable(error) }, { status: 500 })
+    }
     await auditLog({ action: 'issue_reply_link', entity_type: 'lab_issue', entity_id: issue.id, new_value: ctx.person?.name || '' })
     return NextResponse.json({ ok: true, token, expires, person: ctx.person, request: ctx.request })
   }
@@ -674,7 +822,7 @@ export async function POST(req: NextRequest) {
     if (!labNo) return NextResponse.json({ ok: false, error: 'Lab No. is required.' }, { status: 400 })
     if (labNo.length > 40) return NextResponse.json({ ok: false, error: 'Lab No. can be at most 40 characters.' }, { status: 400 })
     const recipe = (Array.isArray(payload.recipe) ? payload.recipe : [])
-      .map((r: any) => ({ name: String(r?.name ?? '').trim().slice(0, 120), qty: String(r?.qty ?? '').trim().slice(0, 40) }))
+      .map((r: any) => ({ name: String(r?.name ?? '').trim().slice(0, 120), qty: String(r?.qty ?? '').trim().slice(0, 40), ...(r?.unit === '%' || r?.unit === 'g/L' ? { unit: r.unit } : {}) }))
       .filter((r: any) => r.name)
     if (!recipe.length) return NextResponse.json({ ok: false, error: 'Add at least one colour / chemical.' }, { status: 400 })
     const text = (v: any, n = 120) => { const t = String(v ?? '').trim(); return t ? t.slice(0, n) : null }
@@ -689,7 +837,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, exists: true, error: `${existing.lab_no} already has a recipe${existing.lab_no !== labNo ? ` (same number as ${labNo})` : ''}.` }, { status: 409 })
     }
     const row = { lab_no: labNo, party: text(payload.party), shade: text(payload.shade), article: text(payload.article),
-      remarks: text(payload.remarks, 500), recipe, updated_by: who, updated_at: new Date().toISOString() }
+      remarks: text(payload.remarks, 500), recipe, updated_by: who, updated_at: new Date().toISOString(),
+      // own liquor ratio for costing (section 34) — only sent when set, so saving works before that update too
+      ...(parseFloat(payload.liquorRatio) > 0 ? { liquor_ratio: parseFloat(payload.liquorRatio) } : {}) } as Record<string, any>
     const target = existing?.id || id
     if (target) {
       const { error } = await dbUpdate('lab_recipes', { id: target }, row)

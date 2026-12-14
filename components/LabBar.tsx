@@ -99,6 +99,8 @@ export function requestExportRow(r: Row, indent?: Row) {
     'Recheck': r.is_recheck ? 'Yes' : '', 'Sample Received': dmyT(r.sample_received_at), 'Parameters OK': dmyT(r.parameters_ok_at), 'Moved to FMS': dmyT(r.confirmed ? r.confirmed_at : ''),
     'Chart No': fd.chartNumber || '', 'Delivery Date': dmy(fd.deliveryDate), 'Fabric Required': fd.fabricRequired || '', 'Fabric Received': dmyT(fd.fabricReceivedAt),
     '1st Submission': dmyT(fd.firstSubmissionAt), 'Lab Numbers': (fd.labNumbers || []).join(', '),
+    'Parcel': r._dispatch?.id || '', 'Sent': dmyT(r._dispatch?.sent_at), 'Sent by': [r._dispatch?.mode, r._dispatch?.courier, r._dispatch?.docket_no].filter(Boolean).join(' · '),
+    'Received': dmyT(r._dispatch?.received_at),
     'Decision': fd.labDecision || '', 'Approved Lab No': fd.approvedLabNumber || '', 'Decision Date': dmyT(fd.labDecisionAt || fd.labApprovalAt),
   }
 }

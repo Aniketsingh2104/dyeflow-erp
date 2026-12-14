@@ -47,6 +47,7 @@ export default function LabFmsPage() {
   const [settings, setSettings] = useState<Record<string, string>>({
     delivery_date_days: '1', fabric_received_days: '1', first_submission_days: '1', lab_approval_days: '1',
     requested_overdue_days: '2', issue_reply_overdue_days: '1',
+    dispatch_days: '1', dispatch_receive_days: '3', liquor_ratio: '8',
   })
   const [loading,  setLoading]  = useState(true)
   const [toast,    setToast]    = useState('')
@@ -206,14 +207,15 @@ export default function LabFmsPage() {
   }
 
   const saveSettings = async () => {
-    const keys = ['fabric_received_days', 'delivery_date_days', 'first_submission_days', 'lab_approval_days', 'requested_overdue_days', 'issue_reply_overdue_days']
+    const keys = ['fabric_received_days', 'delivery_date_days', 'first_submission_days', 'lab_approval_days', 'requested_overdue_days', 'issue_reply_overdue_days', 'dispatch_days', 'dispatch_receive_days', 'liquor_ratio']
+    const val = (k: string) => k === 'liquor_ratio' ? String(Math.max(1, parseFloat(settingsDraft[k]) || 8)) : String(Math.max(0, parseInt(settingsDraft[k]) || 0))
     for (const k of keys) {
-      const v = String(Math.max(0, parseInt(settingsDraft[k]) || 0))
+      const v = val(k)
       if (v === String(settings[k])) continue
       const r = await labPost({ action: 'update_setting', key: k, value: v })
       if (!r.ok) { alert('Settings NOT saved: ' + (r.error || 'Unknown error')); return }
     }
-    setSettings(p => ({ ...p, ...Object.fromEntries(keys.map(k => [k, String(Math.max(0, parseInt(settingsDraft[k]) || 0))])) }))
+    setSettings(p => ({ ...p, ...Object.fromEntries(keys.map(k => [k, val(k)])) }))
     setSettingsOpen(false)
     showToast('✓ Planned-date rules saved')
   }
@@ -273,7 +275,9 @@ export default function LabFmsPage() {
         <span>Fabric Received = FMS Date + {settings.fabric_received_days}d</span>
         <span>Delivery Date = Fabric Actual / FMS Date + {settings.delivery_date_days}d</span>
         <span>1st Submission = Delivery Date + {settings.first_submission_days}d</span>
-        <span>Lab Approval = Submission Actual + {settings.lab_approval_days}d</span>
+        <span>Sent = Submission + {settings.dispatch_days}d</span>
+        <span>Received = Sent + {settings.dispatch_receive_days}d</span>
+        <span>Lab Approval = Received (or Sent + {settings.dispatch_receive_days}d) + {settings.lab_approval_days}d</span>
         {isAdmin && <button className="small" style={{ marginLeft: 'auto' }} onClick={() => { setSettingsDraft({ ...settings }); setSettingsOpen(true) }}>⚙ Settings</button>}
       </div>
 
@@ -288,13 +292,16 @@ export default function LabFmsPage() {
               ['lab_approval_days', '4. Lab Approval', 'Submission Actual +'],
               ['requested_overdue_days', 'PC: Check-in overdue', 'request made +'],
               ['issue_reply_overdue_days', 'PC: Issue overdue', 'last message +'],
+              ['dispatch_days', '5. Lab dip sent', '1st Submission +'],
+              ['dispatch_receive_days', '6. Received by branch', 'Sent +'],
+              ['liquor_ratio', 'Recipe cost: liquor ratio', '1 :'],
             ] as [string, string, string][]).map(([k, label, rule]) => (
               <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 13 }}>
                 <span style={{ fontWeight: 700, minWidth: 140 }}>{label}</span>
                 <span style={{ color: 'var(--text-secondary)', flex: 1 }}>= {rule}</span>
                 <input type="number" min="0" value={settingsDraft[k] ?? ''} onChange={e => setSettingsDraft(p => ({ ...p, [k]: e.target.value }))}
                   style={{ width: 64, textAlign: 'center' }} />
-                <span>day(s)</span>
+                <span>{k === 'liquor_ratio' ? '(g/L lines)' : 'day(s)'}</span>
               </div>
             ))}
             <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 12 }}>Only an admin can change these. They apply to every request in Lab FMS and on the PC page. Days are working days: Holiday Master holidays and Sundays (Factory Settings) are skipped.</div>

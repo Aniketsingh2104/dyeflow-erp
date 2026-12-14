@@ -7,7 +7,10 @@
  *   Fabric Received = FMS date + fabric_received_days        (only when Fabric Required = Yes)
  *   Delivery Date   = (Fabric actual or FMS date) + delivery_date_days
  *   1st Submission  = Delivery Date + first_submission_days
- *   Lab Approval    = 1st Submission actual + lab_approval_days
+ *   Lab dip sent    = 1st Submission actual + dispatch_days
+ *   Received        = Sent + dispatch_receive_days            (the branch taps "Received")
+ *   Lab Approval    = Received (else Sent + dispatch_receive_days, else 1st Submission) + lab_approval_days
+ * The request's parcel (lab_dispatches) comes on r._dispatch = { sent_at, received_at }.
  * Before Lab FMS:
  *   pending on Lab Requested → overdue after requested_overdue_days
  *   open issue with no new message → overdue after issue_reply_overdue_days
@@ -42,7 +45,12 @@ export function plannedDates(r: any, settings: Record<string, string>, wd: WorkD
     fabric: fd.fabricRequired === 'Yes' ? addWork(fmsDate, num(settings.fabric_received_days, 1), wd) : null,
     delivery: addWork(fd.fabricRequired === 'Yes' ? fd.fabricReceivedAt : fmsDate, num(settings.delivery_date_days, 1), wd),
     submission: fd.deliveryDate ? addWork(fd.deliveryDate, num(settings.first_submission_days, 1), wd) : null,
-    approval: fd.firstSubmissionAt ? addWork(fd.firstSubmissionAt, num(settings.lab_approval_days, 1), wd) : null,
+    sent: fd.firstSubmissionAt ? addWork(fd.firstSubmissionAt, num(settings.dispatch_days, 1), wd) : null,
+    received: r._dispatch?.sent_at ? addWork(r._dispatch.sent_at, num(settings.dispatch_receive_days, 3), wd) : null,
+    approval: !fd.firstSubmissionAt ? null
+      : r._dispatch?.received_at ? addWork(r._dispatch.received_at, num(settings.lab_approval_days, 1), wd)
+      : r._dispatch?.sent_at ? addWork(addWork(r._dispatch.sent_at, num(settings.dispatch_receive_days, 3), wd), num(settings.lab_approval_days, 1), wd)
+      : addWork(fd.firstSubmissionAt, num(settings.lab_approval_days, 1), wd),
   }
 }
 
@@ -72,6 +80,14 @@ export function currentTask(r: any, openIssues: any[], settings: Record<string, 
   }
   if (!fd.firstSubmissionAt) {
     return pl.submission && { stage: '1st Submission not done', waitingOn: 'Lab', planned: pl.submission, page: '/lab/fms' }
+  }
+  // requests submitted before dispatch was tracked (no parcel, decided or
+  // waiting) keep the old rule: approval from 1st Submission
+  if (!r._dispatch && 'dispatch_id' in r && !r.dispatch_id) {
+    return pl.sent && { stage: 'Lab dip not sent', waitingOn: 'Lab', planned: pl.sent, page: '/lab/submitted' }
+  }
+  if (r._dispatch && !r._dispatch.received_at && pl.received && Date.now() > pl.received.getTime()) {
+    return { stage: 'Lab dip sent — receipt not confirmed', waitingOn: r._dispatch.sent_to_name || 'Branch', planned: pl.received, page: '/lab/submitted' }
   }
   return pl.approval && { stage: 'Approval / rejection pending', waitingOn: 'Party / branch', planned: pl.approval, page: '/lab/submitted' }
 }
