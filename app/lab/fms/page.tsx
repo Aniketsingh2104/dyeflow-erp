@@ -22,6 +22,7 @@ import LabBar, { useLabBar } from '@/components/LabBar'
 import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 import SheetCell, { ymdToDmy } from '@/components/SheetCell'
 import { plannedDates, workDaysFrom, type WorkDays } from '@/lib/labPlan'
+import { labNoKey } from '@/lib/labNo'
 
 function delay(planned: Date | null, actualIso: string | undefined | null, now: number): string {
   if (!planned) return '-'
@@ -66,6 +67,10 @@ export default function LabFmsPage() {
   // per row, "+ Add Another", no compound syntax to type.
   const [labNumberModal, setLabNumberModal] = useState<any>(null)
   const [labNumberRows, setLabNumberRows] = useState<string[]>([''])
+  // every Lab Number already used (duplicate check) · popup message · saving
+  const [labNoIndex, setLabNoIndex] = useState<any[] | null>(null)
+  const [labNoMsg, setLabNoMsg] = useState('')
+  const [labNoSaving, setLabNoSaving] = useState(false)
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
@@ -147,18 +152,44 @@ export default function LabFmsPage() {
   const openLabNumberModal = (r: any) => {
     const existing = r.fms_data?.labNumbers || []
     setLabNumberRows(existing.length > 0 ? existing : [''])
-    setLabNumberModal(r)
+    setLabNumberModal(r); setLabNoMsg(''); setLabNoIndex(null)
+    labApi({ type: 'lab_numbers' }).then(j => setLabNoIndex(j.ok ? j.data || [] : [])).catch(() => setLabNoIndex([]))
+  }
+  // why a typed Lab Number can't be used ('' = fine): typed twice here, or on another request
+  const labNoProblem = (idx: number): string => {
+    const k = labNoKey(labNumberRows[idx])
+    if (!k || !labNumberModal) return ''
+    const first = labNumberRows.findIndex(v => labNoKey(v) === k)
+    if (first !== idx) return `typed twice (same as row ${first + 1})`
+    const u = (labNoIndex || []).find(x => x.key === k && x.id !== labNumberModal.id)
+    return u ? `already used on ${u.id} (${[u.unit, u.party, u.shade].filter(Boolean).join(' · ')})` : ''
   }
   const addLabNumberRow = () => setLabNumberRows(prev => [...prev, ''])
   const removeLabNumberRow = (idx: number) => setLabNumberRows(prev => prev.filter((_, i) => i !== idx))
   const updateLabNumberRow = (idx: number, value: string) => setLabNumberRows(prev => prev.map((v, i) => i === idx ? value : v))
 
-  const saveLabNumbers = () => {
-    if (!labNumberModal) return
+  // waits for the server here (not in the background): a Lab Number taken by
+  // another request must be fixed in the popup, so it stays open until saved
+  const saveLabNumbers = async () => {
+    if (!labNumberModal || labNoSaving) return
+    const r = labNumberModal
     const cleaned = labNumberRows.map(v => v.trim()).filter(Boolean)
-    if (cleaned.length === 0) { alert('Enter at least one Lab Number.'); return }
-    patchRow(labNumberModal, { labNumbers: cleaned, firstSubmissionAt: new Date().toISOString() }, `✓ ${labNumberModal.id} 1st Submission marked`)
-    setLabNumberModal(null)
+    if (cleaned.length === 0) { setLabNoMsg('Enter at least one Lab Number.'); return }
+    const bad = labNumberRows.map((_, i) => labNoProblem(i)).find(Boolean)
+    if (bad) { setLabNoMsg('Fix the red Lab Number first — ' + bad); return }
+    setLabNoSaving(true); setLabNoMsg('')
+    try {
+      const res = await labPost({ action: 'merge_fms', id: r.id, fmsPatch: { labNumbers: cleaned, firstSubmissionAt: new Date().toISOString() } })
+      if (!res.ok) {
+        setLabNoMsg(res.error || 'Not saved')
+        if (res.duplicate) labApi({ type: 'lab_numbers' }).then(j => j.ok && setLabNoIndex(j.data || []))
+        return
+      }
+      setRequests(prev => prev.map(x => x.id === r.id ? { ...x, fms_data: res.fms_data } : x))
+      showToast(`✓ ${r.id} 1st Submission marked`)
+      setLabNumberModal(null)
+    } catch { setLabNoMsg('Not saved: network error') }
+    finally { setLabNoSaving(false) }
   }
 
   const toggleFirstSubmission = (r: any, checked: boolean) => {
@@ -503,8 +534,9 @@ export default function LabFmsPage() {
               marginBottom: 14, fontSize: 13 }}>
               {labNumberModal.party} · {labNumberModal.shade_pantone}
             </div>
-            {labNumberRows.map((val, idx) => (
-              <div key={idx} style={{ display: 'flex', gap: 8, marginBottom: 8, alignItems: 'center' }}>
+            {labNumberRows.map((val, idx) => { const problem = labNoProblem(idx); return (
+              <div key={idx} style={{ marginBottom: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <input value={val} placeholder="e.g. LN-001" autoFocus={idx === labNumberRows.length - 1} data-labnum={idx}
                   onChange={e => updateLabNumberRow(idx, e.target.value)}
                   onKeyDown={e => {
@@ -517,19 +549,23 @@ export default function LabFmsPage() {
                     else if (labNumberRows.some(v => v.trim())) saveLabNumbers()
                   }}
                   style={{ flex: 1, padding: '7px 10px', fontSize: 13,
-                    border: '1px solid var(--border-medium)', borderRadius: 6 }} />
+                    border: `1px solid ${problem ? '#DC2626' : 'var(--border-medium)'}`, background: problem ? '#FEF2F2' : undefined, borderRadius: 6 }} />
                 <button className="xs" onClick={() => removeLabNumberRow(idx)}
                   disabled={labNumberRows.length === 1}
                   style={{ opacity: labNumberRows.length === 1 ? 0.3 : 1 }}>✕</button>
               </div>
-            ))}
+              {problem && <div style={{ fontSize: 11, color: '#B91C1C', fontWeight: 600, marginTop: 3 }}>✕ {val.trim()} is {problem}</div>}
+              </div>
+            ) })}
+            {labNoIndex === null && <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 6 }}>Checking Lab Numbers already used…</div>}
+            {labNoMsg && <div style={{ fontSize: 12, color: '#B91C1C', fontWeight: 600, background: '#FEF2F2', borderRadius: 6, padding: '6px 10px', marginBottom: 8 }}>⚠ {labNoMsg}</div>}
             <div style={{ fontSize: 11, color: 'var(--text-tertiary)', margin: '-2px 0 8px' }}>Enter = next / new row · Enter on an empty last row = Save</div>
             <button className="small" onClick={addLabNumberRow} style={{ marginBottom: 14 }}>
               + Add Another Lab Number
             </button>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
               <button onClick={() => setLabNumberModal(null)}>Cancel</button>
-              <button className="primary" onClick={saveLabNumbers}>✓ Save &amp; Mark Submitted</button>
+              <button className="primary" onClick={saveLabNumbers} disabled={labNoSaving}>{labNoSaving ? 'Saving…' : '✓ Save & Mark Submitted'}</button>
             </div>
           </div>
         </div>

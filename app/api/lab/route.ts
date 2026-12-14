@@ -52,6 +52,23 @@ async function workdays() {
   const [h, sundayOff] = await Promise.all([loadHolidays(null), loadSundayOff()])
   return { holidays: (h.rows || []).map((x: any) => String(x.holiday_date).slice(0, 10)), sundayOff }
 }
+// every Lab Number used on a request (1st Submission), for the duplicate check
+// and the Order Sheet's "Lab not approved" tag. key = letters + digits only.
+async function labNumberIndex() {
+  const { data, error } = await dbSelectAll<any>('lab_requests', { 'fms_data->labNumbers': 'not.is.null' },
+    'id,indent_id,unit,party,shade_pantone,cancelled,ln:fms_data->labNumbers,ap:fms_data->>approvedLabNumber,dec:fms_data->>labDecision,decAt:fms_data->>labDecisionAt')
+  const rows: { key: string; no: string; id: string; indent_id: string | null; unit: string | null; party: string | null; shade: string | null; approved: boolean; approvedAt: string | null }[] = []
+  for (const r of data || []) {
+    if (r.cancelled || !Array.isArray(r.ln)) continue
+    for (const no of r.ln) {
+      const key = labNoKey(no)
+      if (!key) continue
+      rows.push({ key, no: String(no), id: r.id, indent_id: r.indent_id || null, unit: r.unit, party: r.party, shade: r.shade_pantone,
+        approved: r.dec === 'approved' && labNoKey(r.ap) === key, approvedAt: r.dec === 'approved' ? (r.decAt || null) : null })
+    }
+  }
+  return { rows, error }
+}
 const notYours = () => NextResponse.json({ ok: false, error: 'This is outside your data access (unit / party / branch).' }, { status: 403 })
 // what a restricted (unit / party / branch) login may do in Lab; everything else is Lab's work
 const UNIT_ACTIONS = ['create_indent', 'update_indent', 'create_request', 'create_requests', 'post_message']
@@ -191,6 +208,13 @@ export async function GET(req: NextRequest) {
   // Global day-offset settings for FMS planned-date calculations
   // (delivery_date_days, fabric_received_days) — returned as a flat
   // { key: value } map for easy use on the client.
+  // ?type=lab_numbers → every Lab Number with its request (duplicate check, Order Sheet tag)
+  if (type === 'lab_numbers') {
+    const { rows, error } = await labNumberIndex()
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    return NextResponse.json({ ok: true, data: vis ? rows.filter(x => vis.reqOk({ id: x.id, indent_id: x.indent_id, unit: x.unit, party: x.party })) : rows })
+  }
+
   if (type === 'settings') {
     const [{ data, error }, wd] = await Promise.all([dbSelect('lab_settings', {}), workdays()])
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
@@ -532,6 +556,22 @@ export async function POST(req: NextRequest) {
     const STAMP: Record<string, string> = { chartNumber: 'chartNumberBy', deliveryDate: 'deliveryDateBy', fabricRequired: 'fabricRequiredBy',
       fabricReceivedAt: 'fabricReceivedBy', firstSubmissionAt: 'firstSubmissionBy', labApprovalAt: 'labApprovalBy', labDecision: 'labDecisionBy', recipe: 'recipeBy' }
     const patch: Record<string, any> = { ...payload.fmsPatch }
+    // one Lab Number = one lab dip: not twice in this list, not on another request
+    if (Array.isArray(patch.labNumbers)) {
+      patch.labNumbers = patch.labNumbers.map((v: any) => String(v ?? '').trim()).filter(Boolean)
+      const seen = new Map<string, string>()
+      for (const no of patch.labNumbers) {
+        const k = labNoKey(no)
+        if (!k) return NextResponse.json({ ok: false, error: `"${no}" is not a Lab Number (it needs letters or digits).` }, { status: 400 })
+        if (seen.has(k)) return NextResponse.json({ ok: false, error: `${no} is typed twice (same as ${seen.get(k)}).` }, { status: 400 })
+        seen.set(k, no)
+      }
+      const { rows: used, error: eL } = await labNumberIndex()
+      if (eL) return NextResponse.json({ ok: false, error: eL }, { status: 500 })
+      const clash = used.find(u => u.id !== id && seen.has(u.key))
+      if (clash) return NextResponse.json({ ok: false, duplicate: clash,
+        error: `${seen.get(clash.key)} is already used on ${clash.id} (${[clash.unit, clash.party, clash.shade].filter(Boolean).join(' · ')}). One Lab Number can belong to only one request.` }, { status: 409 })
+    }
     for (const [k, byKey] of Object.entries(STAMP)) if (k in patch) patch[byKey] = patch[k] ? me : null
     if ('labDecision' in patch) patch.labDecisionAt = patch.labDecision ? new Date().toISOString() : null
     if ('recipe' in patch) patch.recipeAt = new Date().toISOString()

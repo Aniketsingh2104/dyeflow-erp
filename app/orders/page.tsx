@@ -13,6 +13,7 @@ import {
 import { cleanSubProd, subProdFromRemarks } from '@/lib/subProd'
 import AutoSplitModal from '@/components/AutoSplitModal'
 import LabRecipeBox from '@/components/LabRecipeBox'
+import LabNoCell from '@/components/LabNoCell'
 import { getProcessList } from '@/lib/db'
 
 // ── Column definitions ──────────────────────────────────────────────────────
@@ -876,7 +877,7 @@ export default function OrdersPage() {
                     <td style={{ ...td, width: colWidths.width                                           }}>{order.width           || '-'}</td>
                     <td style={{ ...td, width: colWidths.gsm                                             }}>{order.gsm             || '-'}</td>
                     <td style={{ ...td, width: colWidths.color                                           }}>{order.color           || '-'}</td>
-                    <td style={{ ...td, width: colWidths.lab_no,           fontSize: 11                  }}>{order.lab_no          || '-'}</td>
+                    <td style={{ ...td, width: colWidths.lab_no,           fontSize: 11                  }}><LabNoCell value={order.lab_no} /></td>
                     <td style={{ ...td, width: colWidths.lot_no,           fontSize: 11                  }}>{order.lot_no          || '-'}</td>
                     <td style={{ ...td, width: colWidths.challan_no,       fontSize: 11                  }}>{order.challan_no      || '-'}</td>
                     <td style={{ ...td, width: colWidths.qty_kg,           fontWeight: 600               }}>{order.qty_kg          || '-'}</td>
