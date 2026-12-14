@@ -5,6 +5,7 @@
 // master list) gets entered. Saved recipes show on the Lab Receipe page.
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function LabApprovalPage() {
@@ -126,8 +127,8 @@ export default function LabApprovalPage() {
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={{ ...td, fontWeight: 700, color: 'var(--success)' }}>{r.id}</td>
-                  <td style={td}>{r.indent_id || '-'}</td>
+                  <td style={td}><RequestLink id={r.id} color="var(--success)" /></td>
+                  <td style={td}><IndentLink id={r.indent_id} /></td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.confirmed_at || r.created_at)}</td>
                   <td style={td}>{r.unit || '-'}</td>
                   <td style={{ ...td, fontWeight: 500 }}>{r.party || '-'}</td>

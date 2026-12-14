@@ -6,6 +6,7 @@ import {
   LAB_ORDER_STATUS, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE,
   genIndentId, genRequestId, genIssueId, fmtDateTime,
   ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 import RequestGrid from '../_requestGrid'
 import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
@@ -218,7 +219,7 @@ export default function LabIndentPage() {
                   <tr key={indent.id} style={{
                     background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                     borderBottom: '1px solid var(--border-light)' }}>
-                    <td style={{ ...td, fontWeight: 700, color: 'var(--accent)' }}>{indent.id}</td>
+                    <td style={{ ...td, fontWeight: 700, color: 'var(--accent)' }}><IndentLink id={indent.id} /></td>
                     <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(indent.created_at)}</td>
                     <td style={td}>{indent.unit}</td>
                     <td style={{ ...td, fontWeight: 500 }}>{indent.party_name}</td>

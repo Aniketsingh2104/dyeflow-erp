@@ -2,6 +2,7 @@
 // InHouse Recheck - requests sent back for internal recheck
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function InhouseRecheckPage() {
@@ -62,7 +63,7 @@ export default function InhouseRecheckPage() {
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={{ ...td, fontWeight: 700, color: 'var(--purple)' }}>{r.id}</td>
+                  <td style={td}><RequestLink id={r.id} color="var(--purple)" /></td>
                   <td style={td}>{r.recheck_from_request_id || '-'}</td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.confirmed_at)}</td>
                   <td style={td}>{r.unit || '-'}</td>

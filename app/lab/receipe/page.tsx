@@ -7,6 +7,7 @@
 // Colour / chemical names are suggested from the colour_chemicals master.
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import { RequestLink, IndentLink } from '../_panel'
 import { usePermission } from '@/lib/permissions'
 
 interface Ing { name: string; qty: string }
@@ -192,8 +193,8 @@ export default function LabRecipePage() {
                 return (
                 <tr key={r.id} style={{ background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)', borderBottom: '1px solid var(--border-light)' }}>
                   <td style={{ ...td, fontWeight: 800, color: 'var(--accent)', fontSize: 13 }}>{fd.chartNumber || '-'}</td>
-                  <td style={{ ...td, fontWeight: 600 }}>{r.id}</td>
-                  <td style={td}>{r.indent_id || '-'}</td>
+                  <td style={td}><RequestLink id={r.id} /></td>
+                  <td style={td}><IndentLink id={r.indent_id} /></td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.confirmed_at || r.created_at)}</td>
                   <td style={td}>{r.unit || '-'}</td>
                   <td style={{ ...td, fontWeight: 500 }}>{r.party || '-'}</td>

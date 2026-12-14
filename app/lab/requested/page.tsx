@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { usePageEdit } from '@/components/PageGuard'
 import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function LabRequestedPage() {
@@ -185,8 +186,8 @@ export default function LabRequestedPage() {
                   <td style={{ padding: '10px 8px' }}>
                     <input type="checkbox" checked={picked.has(r.id)} onChange={() => togglePick(r.id)} style={{ width: 'auto', margin: 0, cursor: 'pointer' }} />
                   </td>
-                  <td style={{ ...td, fontWeight: 700, color: 'var(--accent)' }}>{r.id}</td>
-                  <td style={td}>{r.indent_id || '-'}</td>
+                  <td style={td}><RequestLink id={r.id} /></td>
+                  <td style={td}><IndentLink id={r.indent_id} /></td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.created_at)}</td>
                   <td style={td}>{r.unit || '-'}</td>
                   <td style={{ ...td, fontWeight: 500 }}>{r.party || '-'}</td>

@@ -5,7 +5,8 @@
 // late first. PC can write a follow-up remark per row.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { StatCard, fmtDateTime } from '../_shared'
-import { currentTask } from '@/lib/labPlan'
+import { currentTask, workDaysFrom } from '@/lib/labPlan'
+import { RequestLink, IndentLink } from '../_panel'
 import SheetCell from '@/components/SheetCell'
 import { usePageEdit } from '@/components/PageGuard'
 import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
@@ -36,8 +37,9 @@ export default function PcLabPage() {
   const rows = useMemo(() => {
     if (!data) return []
     const ind = new Map((data.indents || []).map((i: any) => [i.id, i]))
+    const wd = workDaysFrom(data.workdays)
     return (data.requests as any[]).map(r => {
-      const t = currentTask(r, data.issues || [], data.settings || {})
+      const t = currentTask(r, data.issues || [], data.settings || {}, wd)
       if (!t) return null
       const late = now - t.planned.getTime()
       return { r, t, late, indent: ind.get(r.indent_id) as any }
@@ -97,9 +99,9 @@ export default function PcLabPage() {
             <tbody>
               {shown.map(({ r, t, late, indent }, i) => (
                 <tr key={r.id} style={{ background: i % 2 ? 'var(--bg-secondary)' : 'var(--bg-primary)', borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={{ ...td, fontWeight: 700 }}><a href={t.page} style={{ color: 'var(--accent)', textDecoration: 'none' }} title={`Open ${t.page}`}>{r.id}</a>
+                  <td style={{ ...td, fontWeight: 700 }}><RequestLink id={r.id} />
                     {r.is_recheck && <div style={{ fontSize: 10, color: '#B45309', fontWeight: 600 }}>🔁 Recheck</div>}</td>
-                  <td style={td}>{r.indent_id || '-'}</td>
+                  <td style={td}><IndentLink id={r.indent_id} /></td>
                   <td style={td}>{r.unit || '-'}</td>
                   <td style={{ ...td, fontWeight: 500 }}>{r.party || '-'}</td>
                   <td style={td}>{r.quality || '-'}</td>

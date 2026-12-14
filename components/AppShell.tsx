@@ -58,7 +58,7 @@ export function DarkModeToggle() {
 
 interface Notification {
   id: string
-  type: 'overdue' | 'capacity' | 'faulty' | 'inbox' | 'hold' | 'repair'
+  type: 'overdue' | 'capacity' | 'faulty' | 'inbox' | 'hold' | 'repair' | 'lab' | 'leave'
   title: string
   body: string
   link: string
@@ -75,8 +75,8 @@ async function fetchNotifications(): Promise<Notification[]> {
   } catch { return [] }
 }
 
-const TYPE_ICON: Record<string, string>  = { overdue: '⏰', capacity: '⚙', faulty: '⚠️', inbox: '📬', hold: '⏸', repair: '🔧' }
-const TYPE_COLOR: Record<string, string> = { overdue: '#DC2626', capacity: '#D97706', faulty: '#DC2626', inbox: '#185FA5', hold: '#6B7280', repair: '#7C3AED' }
+const TYPE_ICON: Record<string, string>  = { overdue: '⏰', capacity: '⚙', faulty: '⚠️', inbox: '📬', hold: '⏸', repair: '🔧', lab: '🧪', leave: '🏖' }
+const TYPE_COLOR: Record<string, string> = { overdue: '#DC2626', capacity: '#D97706', faulty: '#DC2626', inbox: '#185FA5', hold: '#6B7280', repair: '#7C3AED', lab: '#0F766E', leave: '#2563EB' }
 
 export function NotificationCenter() {
   const [open, setOpen]   = useState(false)

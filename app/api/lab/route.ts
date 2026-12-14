@@ -3,6 +3,7 @@ import { guard, hasPage } from '@/lib/access'
 import { dbSelect, dbSelectAll, dbInsert, dbUpdate, dbDelete, sb, auditLog, currentUsername } from '@/lib/supabase'
 import { requireAdmin } from '@/lib/auth'
 import { labNoKey } from '@/lib/labNo'
+import { loadHolidays, loadSundayOff } from '@/lib/holidays'
 import { partyKey, cleanName, noLabMasterTable } from '@/lib/labMasters'
 import { labVisible, scopeLabel, type DataScope } from '@/lib/scope'
 import { userKind, addMessage, newToken, hashToken, issueContext, noIssueTable, REPLY_LINK_DAYS } from '@/lib/labIssues'
@@ -46,6 +47,11 @@ async function requestVisible(sc: DataScope | null, requestId: string): Promise<
   const { data } = await dbSelect<any>('lab_requests', { id: `eq.${requestId}`, limit: '1' }, 'id,indent_id,unit,party')
   return !!v && v.reqOk(data?.[0])
 }
+// working days for the planned dates (lib/labPlan.ts): factory holidays + "Sunday is a holiday"
+async function workdays() {
+  const [h, sundayOff] = await Promise.all([loadHolidays(null), loadSundayOff()])
+  return { holidays: (h.rows || []).map((x: any) => String(x.holiday_date).slice(0, 10)), sundayOff }
+}
 const notYours = () => NextResponse.json({ ok: false, error: 'This is outside your data access (unit / party / branch).' }, { status: 403 })
 // what a restricted (unit / party / branch) login may do in Lab; everything else is Lab's work
 const UNIT_ACTIONS = ['create_indent', 'update_indent', 'create_request', 'create_requests', 'post_message']
@@ -66,11 +72,12 @@ export async function GET(req: NextRequest) {
     if (!g.user?.isAdmin && !hasPage({ ...g.user!, pages: g.user!.ownPages }, ['/lab/pc-lab'], 'view')) {
       return NextResponse.json({ ok: false, error: "You don't have the PC page." }, { status: 403 })
     }
-    const [rq, ind, iss, st] = await Promise.all([
+    const [rq, ind, iss, st, wd] = await Promise.all([
       dbSelectAll<any>('lab_requests', { order: 'created_at.asc' }),
       dbSelectAll<any>('lab_indents', {}, 'id,request_given_by,branch,order_status'),
       dbSelectAll<any>('lab_issues', { solved: 'not.is.true' }, 'id,request_id,description,status,created_at,last_message_at,raised_by'),
       dbSelect<any>('lab_settings', {}),
+      workdays(),
     ])
     const err = rq.error || ind.error || iss.error || st.error
     if (err) return NextResponse.json({ ok: false, error: err }, { status: 500 })
@@ -78,7 +85,7 @@ export async function GET(req: NextRequest) {
     for (const r of st.data || []) settings[r.key] = r.value
     // finished requests (approved / rejected) and cancelled ones are left out
     const open = (rq.data || []).filter((r: any) => !r.cancelled && !r.fms_data?.labDecision)
-    return NextResponse.json({ ok: true, requests: open, indents: ind.data, issues: iss.data, settings })
+    return NextResponse.json({ ok: true, requests: open, indents: ind.data, issues: iss.data, settings, workdays: wd })
   }
 
   if (type === 'indents') {
@@ -185,11 +192,54 @@ export async function GET(req: NextRequest) {
   // (delivery_date_days, fabric_received_days) — returned as a flat
   // { key: value } map for easy use on the client.
   if (type === 'settings') {
-    const { data, error } = await dbSelect('lab_settings', {})
+    const [{ data, error }, wd] = await Promise.all([dbSelect('lab_settings', {}), workdays()])
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     const map: Record<string, string> = {}
     for (const row of (data || []) as any[]) map[row.key] = row.value
-    return NextResponse.json({ ok: true, data: map })
+    return NextResponse.json({ ok: true, data: map, workdays: wd })
+  }
+
+  // Request panel (click a request no on any Lab page): the request, its indent,
+  // every issue with its messages, the recheck chain, settings + working days.
+  // ?type=indent_detail&id= → the indent with all its requests.
+  if (type === 'request_detail' || type === 'indent_detail') {
+    const id = String(searchParams.get('id') || '')
+    if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    const pc = !!g.user?.isAdmin || hasPage({ ...g.user!, pages: g.user!.ownPages }, ['/lab/pc-lab'], 'view')
+    if (type === 'indent_detail') {
+      const [{ data: ind, error }, { data: rq }] = await Promise.all([
+        dbSelect<any>('lab_indents', { id: `eq.${id}`, limit: '1' }),
+        dbSelectAll<any>('lab_requests', { indent_id: `eq.${id}`, order: 'created_at.asc' }),
+      ])
+      if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+      if (!ind?.[0]) return NextResponse.json({ ok: false, error: `${id} not found` }, { status: 404 })
+      if (!pc && vis && !vis.indents.has(id)) return notYours()
+      return NextResponse.json({ ok: true, indent: ind[0], requests: rq || [] })
+    }
+    const { data: rq, error } = await dbSelect<any>('lab_requests', { id: `eq.${id}`, limit: '1' })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    const r = rq?.[0]
+    if (!r) return NextResponse.json({ ok: false, error: `${id} not found` }, { status: 404 })
+    if (!pc && vis && !vis.reqOk(r)) return notYours()
+    const [ind, iss, kids, from, st, wd] = await Promise.all([
+      r.indent_id ? dbSelect<any>('lab_indents', { id: `eq.${r.indent_id}`, limit: '1' }) : Promise.resolve({ data: [] as any[], error: null }),
+      dbSelect<any>('lab_issues', { request_id: `eq.${id}`, order: 'created_at.asc' }),
+      dbSelect<any>('lab_requests', { recheck_from_request_id: `eq.${id}`, order: 'created_at.asc' }, 'id,created_at,confirmed,fms_data,recheck_remark'),
+      r.recheck_from_request_id ? dbSelect<any>('lab_requests', { id: `eq.${r.recheck_from_request_id}`, limit: '1' }, 'id,created_at,fms_data') : Promise.resolve({ data: [] as any[], error: null }),
+      dbSelect<any>('lab_settings', {}),
+      workdays(),
+    ])
+    const issues = iss.data || []
+    let msgs: any[] = []
+    if (issues.length) {
+      const m = await dbSelect<any>('lab_issue_messages', { issue_id: `in.(${issues.map((i: any) => `"${i.id}"`).join(',')})`, order: 'created_at.asc' })
+      msgs = m.data || []
+    }
+    const settings: Record<string, string> = {}
+    for (const row of st.data || []) settings[row.key] = row.value
+    return NextResponse.json({ ok: true, request: r, indent: ind.data?.[0] || null,
+      issues: issues.map((i: any) => ({ ...i, reply_token_hash: undefined, messages: msgs.filter(m => m.issue_id === i.id) })),
+      rechecks: kids.data || [], original: from.data?.[0] || null, settings, workdays: wd })
   }
 
   // Default: return all three

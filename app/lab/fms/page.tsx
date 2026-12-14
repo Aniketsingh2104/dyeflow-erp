@@ -17,9 +17,11 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
+import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 import SheetCell, { ymdToDmy } from '@/components/SheetCell'
+import { plannedDates, workDaysFrom, type WorkDays } from '@/lib/labPlan'
 
 function delay(planned: Date | null, actualIso: string | undefined | null, now: number): string {
   if (!planned) return '-'
@@ -48,6 +50,7 @@ export default function LabFmsPage() {
   const [loading,  setLoading]  = useState(true)
   const [toast,    setToast]    = useState('')
   const [now, setNow] = useState(() => Date.now())
+  const [workDays, setWorkDays] = useState<WorkDays>(null)   // holidays + Sundays skipped in planned dates
 
   // Planned-date rules: changed only by an admin, in the ⚙ Settings popup
   const [isAdmin, setIsAdmin] = useState(false)
@@ -87,7 +90,7 @@ export default function LabFmsPage() {
       if (silent === true && pendingSaves.current > 0) return
       if (reqRes.ok) setRequests(reqRes.data || [])
       if (indRes.ok) setIndents(indRes.data || [])
-      if (setRes.ok) setSettings((prev) => ({ ...prev, ...setRes.data }))
+      if (setRes.ok) { setSettings((prev) => ({ ...prev, ...setRes.data })); setWorkDays(workDaysFrom(setRes.workdays)) }
       if (supRes.ok) setSupervisors(supRes.data || [])
     } finally { setLoading(false) }
   }, [])
@@ -204,50 +207,8 @@ export default function LabFmsPage() {
 
   // ── Planned-date calculations ──────────────────────────────────────────
 
-  const fmsDate = (r: any) => r.confirmed_at || r.created_at
-
-  // 1. Greige RFS Fabric Received — only when Fabric Required = Yes.
-  const fabricPlanned = (r: any): Date | null => {
-    const fd = r.fms_data || {}
-    if (fd.fabricRequired !== 'Yes') return null
-    const anchor = fmsDate(r)
-    if (!anchor) return null
-    const days = parseInt(settings.fabric_received_days) || 0
-    const d = new Date(anchor)
-    d.setDate(d.getDate() + days)
-    return d
-  }
-
-  // 2. Delivery Date Entry — anchor depends on whether Fabric was required.
-  const deliveryPlanned = (r: any): Date | null => {
-    const fd = r.fms_data || {}
-    const days = parseInt(settings.delivery_date_days) || 0
-    const anchor = fd.fabricRequired === 'Yes' ? fd.fabricReceivedAt : fmsDate(r)
-    if (!anchor) return null
-    const d = new Date(anchor)
-    d.setDate(d.getDate() + days)
-    return d
-  }
-
-  // 3. 1st Submission — from the Delivery Date value written (not a timestamp).
-  const submissionPlanned = (r: any): Date | null => {
-    const fd = r.fms_data || {}
-    if (!fd.deliveryDate) return null
-    const days = parseInt(settings.first_submission_days) || 0
-    const d = new Date(fd.deliveryDate)
-    d.setDate(d.getDate() + days)
-    return d
-  }
-
-  // 4. Lab Approval — from 1st Submission's Actual timestamp.
-  const approvalPlanned = (r: any): Date | null => {
-    const fd = r.fms_data || {}
-    if (!fd.firstSubmissionAt) return null
-    const days = parseInt(settings.lab_approval_days) || 0
-    const d = new Date(fd.firstSubmissionAt)
-    d.setDate(d.getDate() + days)
-    return d
-  }
+  // planned dates count working days (lib/labPlan.ts: Holiday Master + Sundays)
+  const planOf = (r: any) => plannedDates(r, settings, workDays)
 
   // Only blank the page on the true first load; actions here call load()
   // again afterward, which would otherwise wipe the whole page every time.
@@ -277,7 +238,7 @@ export default function LabFmsPage() {
 
       {/* Planned-date rules — shown as text; only an admin changes them (⚙ Settings) */}
       <div style={{ display: 'flex', gap: 14, marginBottom: 16, alignItems: 'center', fontSize: 11, flexWrap: 'wrap', color: 'var(--text-tertiary)' }}>
-        <span style={{ fontWeight: 700, textTransform: 'uppercase', fontSize: 10 }}>Planned-date rules:</span>
+        <span style={{ fontWeight: 700, textTransform: 'uppercase', fontSize: 10 }}>Planned-date rules (working days):</span>
         <span>Fabric Received = FMS Date + {settings.fabric_received_days}d</span>
         <span>Delivery Date = Fabric Actual / FMS Date + {settings.delivery_date_days}d</span>
         <span>1st Submission = Delivery Date + {settings.first_submission_days}d</span>
@@ -305,7 +266,7 @@ export default function LabFmsPage() {
                 <span>day(s)</span>
               </div>
             ))}
-            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 12 }}>Only an admin can change these. They apply to every request in Lab FMS.</div>
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 12 }}>Only an admin can change these. They apply to every request in Lab FMS and on the PC page. Days are working days: Holiday Master holidays and Sundays (Factory Settings) are skipped.</div>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
               <button onClick={() => setSettingsOpen(false)}>Cancel</button>
               <button className="primary" onClick={saveSettings}>✓ Save</button>
@@ -366,17 +327,15 @@ export default function LabFmsPage() {
             <tbody>
               {view.rows.map((r, i) => {
                 const fd = r.fms_data || {}
-                const fPlanned = fabricPlanned(r)
-                const dPlanned = deliveryPlanned(r)
-                const sPlanned = submissionPlanned(r)
-                const aPlanned = approvalPlanned(r)
+                const pl = planOf(r)
+                const fPlanned = pl.fabric, dPlanned = pl.delivery, sPlanned = pl.submission, aPlanned = pl.approval
                 const deliveryDone = !!(fd.chartNumber && fd.deliveryDate)
                 return (
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={{ ...td, fontWeight: 700, color: 'var(--accent)' }}>{r.id}</td>
-                  <td style={td}>{r.indent_id || '-'}</td>
+                  <td style={td}><RequestLink id={r.id} /></td>
+                  <td style={td}><IndentLink id={r.indent_id} /></td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.confirmed_at || r.created_at)}</td>
                   <td style={td}>{r.unit || '-'}</td>
                   <td style={{ ...td, fontWeight: 500 }}>{r.party || '-'}</td>

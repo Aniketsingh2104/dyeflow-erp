@@ -11,6 +11,7 @@
 //   shows up automatically on the Rechecked page).
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, genRequestId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function LabSubmittedPage() {
@@ -185,8 +186,8 @@ export default function LabSubmittedPage() {
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={{ ...td, fontWeight: 700, color: 'var(--accent)' }}>{r.id}</td>
-                  <td style={td}>{r.indent_id || '-'}</td>
+                  <td style={td}><RequestLink id={r.id} /></td>
+                  <td style={td}><IndentLink id={r.indent_id} /></td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.confirmed_at || r.created_at)}</td>
                   <td style={td}>{r.unit || '-'}</td>
                   <td style={{ ...td, fontWeight: 500 }}>{r.party || '-'}</td>

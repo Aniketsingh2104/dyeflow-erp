@@ -2,6 +2,7 @@
 // With Issue = requests that have open issues
 import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 
 export default function LabWithIssuePage() {
@@ -100,7 +101,7 @@ export default function LabWithIssuePage() {
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={{ ...td, fontWeight: 700, color: 'var(--danger)' }}>{r.id}</td>
+                  <td style={td}><RequestLink id={r.id} color="var(--danger)" /></td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.created_at)}</td>
                   <td style={td}>{r.unit || '-'}</td>
                   <td style={{ ...td, fontWeight: 500 }}>{r.party || '-'}</td>

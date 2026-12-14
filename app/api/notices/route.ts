@@ -6,13 +6,18 @@ import { guard, hasPage } from '@/lib/access'
 import { LEAVE_APPROVE_PAGE } from '@/lib/leaveCover'
 import { dbSelect, dbSelectAll } from '@/lib/supabase'
 import { todayIST } from '@/lib/istDate'
+import { labVisible } from '@/lib/scope'
 
 interface Notice { id: string; type: string; title: string; body: string; link: string; urgent: boolean }
 
 export async function GET(req: NextRequest) {
   const g = await guard(req, 'notices', 'GET'); if (g.deny) return g.deny
   const me = g.user
-  const [oRes, bRes, mRes, fRes, rRes] = await Promise.all([
+  // a restricted login (unit / party / branch) gets no factory-wide items —
+  // only its own Lab items and its leave
+  const factory = !me?.scope
+  const none = Promise.resolve({ data: [] as any[], error: null as string | null })
+  const [oRes, bRes, mRes, fRes, rRes] = !factory ? [await none, await none, await none, await none, await none] : await Promise.all([
     dbSelectAll<any>('orders', { status: 'neq.done', order: 'created_at.asc' },
       'id,order_number,status,planned_dates,delivery_date,supervisor_id,supervisors(name)'),
     dbSelectAll<any>('batches', { status: 'not.in.(done,written-off,reprocessed)', order: 'created_at.asc' }, 'id,machine_id,kg'),
@@ -103,5 +108,58 @@ export async function GET(req: NextRequest) {
       body: r.status === 'approved' ? `Cover: ${r.cover_username}` : 'See the note on Leave Requests', link: '/leave' })
   }
 
+  // ⑧ unit / branch logins: their own Lab requests — issues waiting for their
+  // reply, Lab's answers, and approve / reject of the last 3 days
+  if (me?.scope && !me.isParty) {
+    try { notes.push(...await unitLabNotices(me.scope, list)) } catch { /* the bell must still open */ }
+  }
+
   return NextResponse.json({ ok: true, data: notes })
+}
+
+async function unitLabNotices(sc: any, list: (xs: string[], n?: number) => string): Promise<Notice[]> {
+  const out: Notice[] = []
+  const since = new Date(Date.now() - 3 * 86400_000).toISOString()
+  const [iRes, dRes] = await Promise.all([
+    dbSelectAll<any>('lab_issues', { solved: 'not.is.true', status: 'eq.open', order: 'created_at.desc' }, 'id,request_id,created_at,last_message_at'),
+    dbSelect<any>('lab_requests', { 'fms_data->>labDecisionAt': `gte.${since}`, order: 'created_at.desc', limit: '200' }, 'id,indent_id,unit,party,fms_data'),
+  ])
+  const issues = iRes.data || [], decided = dRes.data || []
+  const reqIds = [...new Set(issues.map((i: any) => String(i.request_id)))]
+  const { data: reqs } = reqIds.length
+    ? await dbSelect<any>('lab_requests', { id: `in.(${reqIds.map(x => `"${x.replace(/"/g, '')}"`).join(',')})` }, 'id,indent_id,unit,party')
+    : { data: [] as any[] }
+  const all = [...(reqs || []), ...decided]
+  const indIds = [...new Set(all.map((r: any) => r.indent_id).filter(Boolean))]
+  const { data: inds } = indIds.length
+    ? await dbSelect<any>('lab_indents', { id: `in.(${indIds.map((x: string) => `"${x.replace(/"/g, '')}"`).join(',')})` }, 'id,unit,party_name,branch')
+    : { data: [] as any[] }
+  const ind = new Map((inds || []).map((i: any) => [i.id, i]))
+  const mine = (r: any) => { const i: any = r?.indent_id ? ind.get(r.indent_id) : null
+    return !!r && (i ? labVisible(sc, { unit: i.unit, party: i.party_name, branch: i.branch }) : (!sc.branches?.length && labVisible(sc, { unit: r.unit, party: r.party }))) }
+  const reqMap = new Map((reqs || []).map((r: any) => [r.id, r]))
+  const myIssues = issues.filter((i: any) => mine(reqMap.get(i.request_id)))
+
+  // Lab answered on an issue the unit had replied to → open again, waiting for the unit
+  let answered = new Set<string>()
+  if (myIssues.length) {
+    const { data: msgs } = await dbSelect<any>('lab_issue_messages', { issue_id: `in.(${myIssues.map((i: any) => `"${i.id}"`).join(',')})`, author_kind: 'neq.lab' }, 'issue_id')
+    answered = new Set((msgs || []).map((m: any) => m.issue_id))
+  }
+  const fresh = myIssues.filter((i: any) => !answered.has(i.id))
+  const again = myIssues.filter((i: any) => answered.has(i.id))
+  if (fresh.length) out.push({ id: `lab-issue-new-${fresh.length}-${fresh[0].id}`, type: 'lab', urgent: true,
+    title: fresh.length === 1 ? `Issue raised on ${fresh[0].request_id} — reply needed` : `${fresh.length} Lab issues raised — reply needed`,
+    body: list(fresh.map((i: any) => `${i.request_id} (${i.id})`), 2), link: '/lab/with-issue' })
+  if (again.length) out.push({ id: `lab-issue-again-${again.length}-${again[0].id}`, type: 'lab', urgent: false,
+    title: again.length === 1 ? `Lab replied on ${again[0].id} (${again[0].request_id})` : `Lab replied on ${again.length} issues`,
+    body: again.length === 1 ? 'Your answer is needed' : list(again.map((i: any) => `${i.id} (${i.request_id})`), 2), link: '/lab/with-issue' })
+  for (const r of decided.filter(mine).slice(0, 10)) {
+    const fd = r.fms_data || {}
+    if (fd.labDecision === 'approved') out.push({ id: `lab-ok-${r.id}`, type: 'lab', urgent: false,
+      title: `${r.id} approved${fd.approvedLabNumber ? ` (Lab No ${fd.approvedLabNumber})` : ''}`, body: [r.party, r.unit].filter(Boolean).join(' · '), link: '/lab/approval' })
+    else if (fd.labDecision === 'rejected') out.push({ id: `lab-rej-${r.id}`, type: 'lab', urgent: false,
+      title: `${r.id} rejected — ${fd.redevelopRequestId ? `recheck ${fd.redevelopRequestId} started` : 'cancelled'}`, body: [r.party, r.unit].filter(Boolean).join(' · '), link: '/lab/submitted' })
+  }
+  return out
 }
