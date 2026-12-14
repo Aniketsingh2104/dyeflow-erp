@@ -301,6 +301,7 @@ export default function Navigation() {
         { name: 'Holiday Master', path: '/setup/holiday-master' },
         { name: 'Branch & Unit Master', path: '/setup/branch-unit-master' },
         { name: '📧 Mail Log', path: '/setup/mail-log' },
+        { name: '🩺 Data Health', path: '/setup/data-health' },
       ]
     },
   ]

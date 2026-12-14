@@ -81,7 +81,7 @@ export function useLabBar(pageKey: string) {
     const start = size === 0 ? 0 : (pg - 1) * size
     return { all, rows: size === 0 ? all : all.slice(start, start + size), total: rows.length, units, branches, unit: u, branch: b, page: pg, pages, start, indentOf: (r: Row) => ind.get(r.indent_id) }
   }
-  return { q, setQ, unit, setUnit, branch, setBranch, from, setFrom, to, setTo, done, setDone, size, setSize, page, setPage, serverKey, serverParams, active, clear, apply }
+  return { pageKey, q, setQ, unit, setUnit, branch, setBranch, from, setFrom, to, setTo, done, setDone, size, setSize, page, setPage, serverKey, serverParams, active, clear, apply }
 }
 export type LabBarState = ReturnType<typeof useLabBar>
 export type LabView = ReturnType<LabBarState['apply']>
@@ -114,6 +114,48 @@ async function toExcel(rows: Record<string, any>[], name: string) {
   XLSX.utils.book_append_sheet(wb, ws, name.slice(0, 28))
   const d = new Date()
   XLSX.writeFile(wb, `${name.replace(/\s+/g, '_')}_${ymdLocal(d).replace(/-/g, '')}.xlsx`)
+}
+
+// Column show / hide (remembered per page in this browser): hides columns of the
+// page's table (.lab-table-wrap) by position. Only for tables with ONE header
+// row — Lab FMS (two header rows) keeps all its columns.
+function ColumnsMenu({ pageKey }: { pageKey: string }) {
+  const k = `dyeflow_lab_cols_${pageKey}`
+  const [hidden, setHidden] = useState<string[]>([])
+  const [heads, setHeads] = useState<string[]>([])
+  const [open, setOpen] = useState(false)
+  useEffect(() => { try { const v = JSON.parse(localStorage.getItem(k) || '[]'); if (Array.isArray(v)) setHidden(v) } catch {} }, [k])
+  const readHeads = () => {
+    const rows = document.querySelectorAll('.lab-table-wrap table thead tr')
+    if (rows.length !== 1) return []
+    return Array.from(rows[0].children).map(th => (th.textContent || '').trim())
+  }
+  const [list, setList] = useState<string[]>([])
+  useEffect(() => {   // keep the column names in step with the table (it appears after loading)
+    const t = setInterval(() => { const h = readHeads(); setList(p => p.join('|') === h.join('|') ? p : h) }, 1500)
+    setList(readHeads()); return () => clearInterval(t)
+  }, [])
+  useEffect(() => { setHeads(list) }, [list])
+  const save = (v: string[]) => { setHidden(v); try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }
+  const idx = heads.map((h, i) => (h && hidden.includes(h) ? i + 1 : 0)).filter(Boolean)
+  const css = idx.map(n => `.lab-table-wrap table tr > :nth-child(${n})`).join(',')
+  if (!heads.length) return null
+  return <>
+    {css && <style>{`${css}{display:none}`}</style>}
+    <span style={{ position: 'relative' }}>
+      <button className="small" onClick={() => setOpen(o => !o)} title="Show / hide columns">▦ Columns{hidden.filter(h => heads.includes(h)).length ? ` (${hidden.filter(h => heads.includes(h)).length} hidden)` : ''}</button>
+      {open && <div data-no-autorefresh style={{ position: 'absolute', right: 0, top: '110%', zIndex: 50, background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 8,
+        boxShadow: '0 8px 24px rgba(0,0,0,0.15)', padding: 8, width: 230, maxHeight: 360, overflow: 'auto' }}>
+        {heads.map((h, i) => h ? <label key={i} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, padding: '3px 2px', cursor: 'pointer' }}>
+          <input type="checkbox" checked={!hidden.includes(h)} style={{ width: 'auto', margin: 0 }}
+            onChange={e => save(e.target.checked ? hidden.filter(x => x !== h) : [...hidden, h])} />{h}</label> : null)}
+        <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+          <button className="xs" onClick={() => save([])}>Show all</button>
+          <button className="xs" style={{ marginLeft: 'auto' }} onClick={() => setOpen(false)}>Done</button>
+        </div>
+      </div>}
+    </span>
+  </>
 }
 
 export default function LabBar({ bar, view, name, doneLabel, doneHint, exportRows, placeholder, children }: {
@@ -171,6 +213,7 @@ export default function LabBar({ bar, view, name, doneLabel, doneHint, exportRow
         <select value={bar.size} onChange={e => { bar.setSize(Number(e.target.value)); e.target.blur() }} style={inp} title="Rows per page">
           {SIZES.map(n => <option key={n} value={n}>{n === 0 ? 'All rows' : `${n} rows`}</option>)}
         </select>
+        <ColumnsMenu pageKey={bar.pageKey} />
         <button className="small" disabled={busy || !view.all.length} onClick={doExport} title="Download what is shown (after filters) as an Excel file">⬇ Excel</button>
       </span>
     </div>

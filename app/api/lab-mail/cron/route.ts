@@ -3,6 +3,8 @@
  *   · Morning summary to each unit head (switch "lab_morning") — working days only
  *     (Sundays when "Sunday is a holiday" is on, and Holiday Master holidays skipped).
  *   · Monthly Lab report (switch "lab_monthly") — on the 1st of the month, for the month before.
+ *   · Lab data health check (D3) — every day; mail only when switch "lab_health" is ON.
+ *   · Backup of every Lab table (D6) — every day, last 30 days kept.
  * Not behind login (proxy.ts); if CRON_SECRET is set on Vercel, only Vercel's
  * scheduler (Authorization: Bearer <secret>) may call it. Every switch is
  * checked inside lib/mailer.ts too — switched OFF, nothing goes.
@@ -31,6 +33,8 @@ export async function GET(req: NextRequest) {
     const holidays = await loadHolidaySet(null)
     out.morning = holidays.has(todayIST) ? { skipped: 'holiday / Sunday' } : await mailMorningSummaries()
   } catch (e: any) { out.morning = { error: e?.message || String(e) } }
+  try { const { healthJob } = await import('@/lib/labHealth'); out.health = await healthJob() } catch (e: any) { out.health = { error: e?.message || String(e) } }
+  try { const { makeBackup } = await import('@/lib/labBackup'); out.backup = await makeBackup(todayIST) } catch (e: any) { out.backup = { error: e?.message || String(e) } }
   if (todayIST.endsWith('-01')) {
     try {
       const { mailMonthlyReport } = await import('@/lib/labReport')

@@ -96,6 +96,19 @@ export async function GET(req: NextRequest) {
     const isLabUser = me.isAdmin || (!me.scope && hasPage(me, ['/lab'], 'edit'))
     if (isLabUser) {
       const { data: rep } = await dbSelect<any>('lab_issues', { status: 'eq.replied', solved: 'not.is.true', order: 'last_message_at.desc', limit: '50' }, 'id,request_id,last_message_by')
+      // nightly data health check (admin): problems found
+      if (me.isAdmin) {
+        const { data: hl } = await dbSelect<any>('settings', { key: 'eq.lab_health', limit: '1' }, 'value')
+        const hp = hl?.[0]?.value?.problems || []
+        if (hp.length) notes.push({ id: `lab-health-${hl[0].value.at}`, type: 'lab', urgent: true,
+          title: `⚠ Data health: ${hp.reduce((s: number, p: any) => s + (p.items?.length || 0), 0)} problem(s) in Lab`,
+          body: list(hp.map((p: any) => `${p.title} (${p.items?.length || 0})`), 2), link: '/setup/data-health' })
+      }
+      // requests cancelled by a unit / Lab user that Lab has not marked Seen yet
+      const { data: canc } = await dbSelect<any>('lab_requests', { cancelled: 'is.true', cancel_seen_at: 'is.null', order: 'cancelled_at.desc', limit: '50' }, 'id,cancel_reason,cancelled_by')
+      if (canc?.length) notes.push({ id: `lab-cancelled-${canc.length}-${canc[0].id}`, type: 'lab', urgent: true,
+        title: `${canc.length} Lab request${canc.length > 1 ? 's' : ''} cancelled — check`,
+        body: list(canc.map((r: any) => `${r.id} (${r.cancel_reason || ''}${r.cancelled_by ? ', ' + r.cancelled_by : ''})`), 2), link: '/lab/requested' })
       if (rep?.length) notes.push({ id: 'lab-issue-replied', type: 'lab', urgent: false,
         title: `${rep.length} Lab issue${rep.length > 1 ? 's' : ''} replied — check`,
         body: list(rep.map((r: any) => `${r.request_id}${r.last_message_by ? ' (' + r.last_message_by + ')' : ''}`), 2), link: '/lab/with-issue' })

@@ -70,7 +70,7 @@ export default function MailLogPage() {
             <thead><tr>{['Mail', 'Goes to', 'When', 'Switch', ''].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
             <tbody>{sw.kinds.map((k: any) => <tr key={k.key}>
               <td style={{ ...td, fontWeight: 700 }}>{k.label}
-                {k.key === 'lab_monthly' && <div style={{ marginTop: 6, display: 'flex', gap: 6, alignItems: 'center' }}>
+                {(k.key === 'lab_monthly' || k.key === 'lab_health') && <div style={{ marginTop: 6, display: 'flex', gap: 6, alignItems: 'center' }}>
                   <input value={recDraft[k.key] || ''} onChange={e => setRecDraft(p => ({ ...p, [k.key]: e.target.value }))} placeholder="emails, separated by commas" style={{ ...inp, width: 280 }} />
                   <button className="xs" disabled={busy !== null} onClick={async () => { if (await post({ action: 'recipients', kind: k.key, list: recDraft[k.key] || '' }, 'rec')) setMsg('✓ Report recipients saved') }}>Save</button>
                 </div>}

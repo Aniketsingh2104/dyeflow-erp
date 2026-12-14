@@ -21,6 +21,7 @@ const GROUPS: { label: string; items: Master[] }[] = [
       { path: '/setup/process-master',   icon: '🔁', title: 'Process Master',   desc: 'Process codes, order, normal days, faulty / FOB allowed', api: '/api/processes' },
       { path: '/setup/holiday-master',   icon: '📅', title: 'Holiday Master',   desc: 'Factory and machine holidays (skipped by the Date Calculator)', api: '/api/holidays' },
       { path: '/setup/mail-log',         icon: '📧', title: 'Mail Log',         desc: 'Mail switches (ON / OFF) and every mail sent', adminOnly: true },
+      { path: '/setup/data-health',      icon: '🩺', title: 'Data Health',      desc: 'Nightly Lab data check and Lab backups', adminOnly: true },
     ],
   },
   {

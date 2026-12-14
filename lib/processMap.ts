@@ -89,7 +89,7 @@ export async function fetchProcessList(): Promise<ProcessDef[]> {
     const res  = await fetch('/api/processes', { cache: 'no-store' })
     const data = await res.json()
     if (data.ok && Array.isArray(data.data) && data.data.length > 0) {
-      return data.data.map(normaliseFromDb).sort((a, b) => a.order - b.order)
+      return data.data.map(normaliseFromDb).sort((a: ProcessDef, b: ProcessDef) => a.order - b.order)
     }
   } catch {}
   return [...DEFAULT_PROCESSES]

@@ -28,7 +28,8 @@ export const MAIL_KINDS: MailKind[] = [
   { key: 'lab_dispatch', label: 'Lab dip sent (with "tap when received" link)', to: 'Request Given By', when: 'Lab Submitted → Send lab dips' },
   { key: 'lab_decision', label: 'Lab approved / rejected', to: 'Request Given By + Unit head', when: 'Approve / Reject on Lab Submitted' },
   { key: 'lab_morning', label: 'Morning summary of open Lab requests', to: 'Unit head', when: 'Every working morning 9:00, only when the unit has open requests' },
-  { key: 'lab_monthly', label: 'Monthly Lab report', to: 'Report recipients (below)', when: '1st of every month, 9:00' },
+  { key: 'lab_monthly', label: 'Monthly Lab report', to: 'Recipients typed here', when: '1st of every month, 9:00' },
+  { key: 'lab_health', label: 'Data health problems', to: 'Recipients typed here', when: 'Every morning 9:00, only when the nightly check finds a problem' },
 ]
 const KNOWN = new Set(MAIL_KINDS.map(k => k.key))
 export const mailKind = (key: string) => MAIL_KINDS.find(k => k.key === key) || null

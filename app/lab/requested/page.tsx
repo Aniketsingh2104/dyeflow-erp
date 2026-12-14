@@ -2,7 +2,8 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { usePageEdit } from '@/components/PageGuard'
-import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
+import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE } from '../_shared'
+import { usePermission } from '@/lib/permissions'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 
@@ -22,6 +23,56 @@ export default function LabRequestedPage() {
   const [picked,   setPicked]   = useState<Set<string>>(new Set())   // ticked rows for the bulk buttons
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
+
+  // ── A4: edit / cancel / undo before Lab FMS ("Lab — edit / cancel requests") ──
+  const editPerm = usePermission('/lab/edit-requests')
+  const canFix = editPerm.isAdmin || editPerm.canEdit
+  const [editModal, setEditModal] = useState<any>(null)
+  const [editForm, setEditForm] = useState<any>({})
+  const [cancelModal, setCancelModal] = useState<any>(null)
+  const [cancelForm, setCancelForm] = useState({ reason: '', note: '' })
+  const [a4Msg, setA4Msg] = useState('')
+  const [a4Busy, setA4Busy] = useState(false)
+  const openEdit = (r: any) => { setA4Msg(''); setEditModal(r); setEditForm({ yarnDesign: r.yarn_design || '', shadePantone: r.shade_pantone || '', fastnessType: r.fastness_type || '',
+    fastnessRemark: r.fastness_remark || '', lightSource: r.light_source || '', lightSourceOther: r.light_source_other || '', otherRemark: r.other_remark || '' }) }
+  const saveEdit = async () => {
+    setA4Busy(true); setA4Msg('')
+    try {
+      const res = await labPost({ action: 'edit_request', id: editModal.id, ...editForm })
+      if (!res.ok) { setA4Msg(res.error || 'Not saved'); return }
+      if (res.data) setRequests(prev => prev.map(x => x.id === editModal.id ? { ...x, ...res.data } : x))
+      showToast(res.unchanged ? 'Nothing changed' : `✓ ${editModal.id} updated`); setEditModal(null)
+    } finally { setA4Busy(false) }
+  }
+  const saveCancel = async () => {
+    if (!cancelForm.reason) { setA4Msg('Choose why it is cancelled.'); return }
+    if (cancelForm.reason === 'Other' && !cancelForm.note.trim()) { setA4Msg('Write why.'); return }
+    setA4Busy(true); setA4Msg('')
+    try {
+      const res = await labPost({ action: 'cancel_request', id: cancelModal.id, ...cancelForm })
+      if (!res.ok) { setA4Msg(res.error || 'Not cancelled'); return }
+      setRequests(prev => prev.map(x => x.id === cancelModal.id ? { ...x, cancelled: true, cancelled_at: res.at, cancelled_by: res.by, cancel_reason: cancelForm.reason, cancel_note: cancelForm.note, cancel_seen_at: null } : x))
+      setPicked(prev => { const n = new Set(prev); n.delete(cancelModal.id); return n })
+      showToast(`✓ ${cancelModal.id} cancelled — its LabDIP is free again`); setCancelModal(null)
+    } finally { setA4Busy(false) }
+  }
+  const markSeen = async (ids: string[]) => {
+    const res = await labPost({ action: 'cancel_seen', ids })
+    if (!res.ok) { alert('Not saved: ' + (res.error || '')); return }
+    setRequests(prev => prev.filter(x => !ids.includes(x.id)))
+  }
+  const undoTick = async (r: any, field: 'sample_received' | 'parameters_ok') => {
+    if (!confirm(`Untick ${field === 'sample_received' ? 'Sample Received' : 'Parameters OK'} on ${r.id}?`)) return
+    const res = await labPost({ action: 'undo_tick', id: r.id, field })
+    if (!res.ok) { alert('Not undone: ' + (res.error || '')); load(true); return }
+    setRequests(prev => prev.map(x => x.id === r.id ? { ...x, [field]: false, [`${field}_at`]: null, [`${field}_by`]: null } : x))
+  }
+  const deleteReq = async (r: any) => {
+    if (!confirm(`Delete ${r.id} for good? Only for a request made by mistake — usually Cancel is better. It stays in the Audit Log.`)) return
+    const res = await labPost({ action: 'delete_request', id: r.id })
+    if (!res.ok) { alert('Not deleted: ' + (res.error || '')); return }
+    setRequests(prev => prev.filter(x => x.id !== r.id)); showToast(`✓ ${r.id} deleted`)
+  }
 
   const bar = useLabBar('requested')
   const load = useCallback(async (silent: boolean | unknown = false) => {
@@ -45,12 +96,13 @@ export default function LabRequestedPage() {
     return () => window.removeEventListener('dyeflow-db-updated', h)
   }, [load])
 
-  const pending = requests.filter(r => !r.confirmed)
+  const pending = requests.filter(r => !r.confirmed)          // incl. cancelled ones Lab has not marked Seen (red)
+  const live = pending.filter(r => !r.cancelled)
   const view = bar.apply(pending, indents)
   const filtered = view.all
 
   const pickedShown = filtered.filter(r => picked.has(r.id))
-  const allPicked = view.rows.length > 0 && view.rows.every(r => picked.has(r.id))
+  const allPicked = view.rows.some(r => !r.cancelled) && view.rows.filter(r => !r.cancelled).every(r => picked.has(r.id))
   const togglePick = (id: string) => setPicked(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
 
   const openCount = (reqId: string) => issues.filter(i => i.request_id === reqId && !i.solved).length
@@ -64,7 +116,7 @@ export default function LabRequestedPage() {
   // rows being saved wait, every other button stays usable. Works for one row
   // or for all ticked rows. A failed save puts the rows back.
   const mark = async (field: 'sample_received' | 'parameters_ok', ids: string[]) => {
-    ids = ids.filter(x => !busyIds.has(x) && !requests.find(r => r.id === x)?.[field])
+    ids = ids.filter(x => !busyIds.has(x) && !requests.find(r => r.id === x)?.[field] && !requests.find(r => r.id === x)?.cancelled)
     if (!ids.length) return
     const at = new Date().toISOString()
     const before = new Map(requests.filter(r => ids.includes(r.id)).map(r => [r.id, r]))
@@ -116,7 +168,7 @@ export default function LabRequestedPage() {
     showToast(`✓ Issue ${r.id || ''} raised`)
   }
 
-  const today = pending.filter(r => new Date(r.created_at).toDateString() === new Date().toDateString()).length
+  const today = live.filter(r => new Date(r.created_at).toDateString() === new Date().toDateString()).length
   const openTotal = issues.filter(i => !i.solved && pending.some(r => r.id === i.request_id)).length
 
   // Only blank the page on the true first load; actions here call load()
@@ -130,7 +182,8 @@ export default function LabRequestedPage() {
     <div className="content" style={{ padding: '16px 20px' }}>
       <ScopeTag />
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <StatCard label="Pending Requests" value={pending.length}  color="var(--success)" />
+        <StatCard label="Pending Requests" value={live.length}  color="var(--success)" />
+        {pending.length > live.length && <StatCard label="Cancelled — to see" value={pending.length - live.length} color="var(--danger)" />}
         <StatCard label="Created Today"    value={today}           color="var(--accent)" />
         <StatCard label="Open Issues"      value={openTotal}       color="var(--warning)" />
       </div>
@@ -166,7 +219,7 @@ export default function LabRequestedPage() {
               <tr>
                 <th style={{ padding: '9px 8px', borderBottom: '1px solid var(--border-light)', width: 30 }}>
                   <input type="checkbox" checked={allPicked} title="Select all shown" style={{ width: 'auto', margin: 0, cursor: 'pointer' }}
-                    onChange={e => setPicked(e.target.checked ? new Set(view.rows.map(r => r.id)) : new Set())} />
+                    onChange={e => setPicked(e.target.checked ? new Set(view.rows.filter(r => !r.cancelled).map(r => r.id)) : new Set())} />
                 </th>
                 {['Lab Request No','Indent No','Date','Unit','Party','Quality','Request Given By','Order Status','Branch','Light Source','Yarn Design','Shade/Pantone','Fastness','Fastness Remark','Other Remark','Issues','Sample Received','Parameters OK','Actions'].map(h => (
                   <th key={h} style={{ padding: '9px 12px', textAlign: 'left', fontSize: 10,
@@ -181,10 +234,10 @@ export default function LabRequestedPage() {
                 const ind = indentById(r.indent_id)
                 return (
                 <tr key={r.id} style={{
-                  background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
-                  borderBottom: '1px solid var(--border-light)' }}>
+                  background: r.cancelled ? '#FEE2E2' : i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
+                  borderBottom: '1px solid var(--border-light)', ...(r.cancelled ? { boxShadow: 'inset 4px 0 0 #DC2626' } : {}) }}>
                   <td style={{ padding: '10px 8px' }}>
-                    <input type="checkbox" checked={picked.has(r.id)} onChange={() => togglePick(r.id)} style={{ width: 'auto', margin: 0, cursor: 'pointer' }} />
+                    {!r.cancelled && <input type="checkbox" checked={picked.has(r.id)} onChange={() => togglePick(r.id)} style={{ width: 'auto', margin: 0, cursor: 'pointer' }} />}
                   </td>
                   <td style={td}><RequestLink id={r.id} /></td>
                   <td style={td}><IndentLink id={r.indent_id} /></td>
@@ -214,23 +267,34 @@ export default function LabRequestedPage() {
                       </div>
                     )}
                   </td>
+                  {r.cancelled ? (
+                  <td colSpan={3} style={{ ...td, color: '#991B1B' }}>
+                    <b>✕ Cancelled</b> — {r.cancel_reason}{r.cancel_note ? `: ${r.cancel_note}` : ''}
+                    <div style={{ fontSize: 11 }}>{[r.cancelled_by, fmtDateTime(r.cancelled_at)].filter(Boolean).join(' · ')}</div>
+                    {!myScope && <button className="xs" style={{ marginTop: 4 }} onClick={() => markSeen([r.id])} title="Lab has seen it — the row leaves this page">✓ Seen</button>}
+                  </td>) : <>
                   <td style={td}>
-                    {r.sample_received ? (
+                    {r.sample_received ? (<>
                       <span title={r.sample_received_by ? `by ${r.sample_received_by}` : undefined} style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.sample_received_at)}</span>
-                    ) : (
+                      {canFix && !myScope && !busyIds.has(r.id) && <button className="xs" style={{ marginLeft: 4, padding: '0 5px' }} title="Untick (mis-click)" onClick={() => undoTick(r, 'sample_received')}>↺</button>}
+                    </>) : (
                       myScope ? <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>Pending</span> : <button className="xs primary" onClick={() => markSampleReceived(r.id)}>Sample Received</button>
                     )}
                   </td>
                   <td style={td}>
-                    {r.parameters_ok ? (
+                    {r.parameters_ok ? (<>
                       <span title={r.parameters_ok_by ? `by ${r.parameters_ok_by}` : undefined} style={{ fontSize: 11, fontWeight: 700, color: 'var(--success)', opacity: busyIds.has(r.id) ? 0.6 : 1 }}>✓ {busyIds.has(r.id) ? 'saving…' : fmtDateTime(r.parameters_ok_at)}</span>
-                    ) : (
+                      {canFix && !myScope && !busyIds.has(r.id) && <button className="xs" style={{ marginLeft: 4, padding: '0 5px' }} title="Untick (mis-click)" onClick={() => undoTick(r, 'parameters_ok')}>↺</button>}
+                    </>) : (
                       myScope ? <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>Pending</span> : <button className="xs primary" onClick={() => markParametersOk(r.id)}>Parameters OK</button>
                     )}
                   </td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
                     <button className="xs" onClick={() => setIssuesModal(r.id)}>Issues</button>
-                  </td>
+                    {canFix && <button className="xs" style={{ marginLeft: 4 }} onClick={() => openEdit(r)}>✎ Edit</button>}
+                    {canFix && <button className="xs danger" style={{ marginLeft: 4 }} onClick={() => { setA4Msg(''); setCancelForm({ reason: '', note: '' }); setCancelModal(r) }}>Cancel</button>}
+                    {editPerm.isAdmin && <button className="xs danger" style={{ marginLeft: 4 }} title="Admin: a request made by mistake" onClick={() => deleteReq(r)}>Delete</button>}
+                  </td></>}
                 </tr>
                 )
               })}
@@ -238,6 +302,50 @@ export default function LabRequestedPage() {
           </table>
         )}
       </div>
+
+      {editModal && (
+        <div className="modal-overlay" onClick={() => setEditModal(null)}>
+          <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
+            <div className="modal-header"><span className="modal-title">✎ Edit {editModal.id}</span><button className="small" onClick={() => setEditModal(null)}>✕</button></div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>{editModal.unit} · {editModal.party} · {editModal.quality} — editable until it moves to Lab FMS. Every change is kept in the request's history.</div>
+            <div className="form-grid" style={{ marginBottom: 10 }}>
+              <div className="form-group"><label>Yarn Design *</label><input value={editForm.yarnDesign} onChange={e => setEditForm((p: any) => ({ ...p, yarnDesign: e.target.value }))} /></div>
+              <div className="form-group"><label>Shade / Pantone *</label><input value={editForm.shadePantone} onChange={e => setEditForm((p: any) => ({ ...p, shadePantone: e.target.value }))} /></div>
+              <div className="form-group"><label>Fastness Type *</label><select value={editForm.fastnessType} onChange={e => setEditForm((p: any) => ({ ...p, fastnessType: e.target.value }))}>
+                <option value="">Choose</option>{LAB_FASTNESS_TYPES.map(o => <option key={o} value={o}>{o}</option>)}</select></div>
+              <div className="form-group"><label>Fastness Remark</label><input value={editForm.fastnessRemark} onChange={e => setEditForm((p: any) => ({ ...p, fastnessRemark: e.target.value }))} /></div>
+              <div className="form-group"><label>Light Source *</label><select value={editForm.lightSource} onChange={e => setEditForm((p: any) => ({ ...p, lightSource: e.target.value }))}>
+                <option value="">Choose</option>{LAB_LIGHT_SOURCE.map(o => <option key={o} value={o}>{o}</option>)}</select></div>
+              {editForm.lightSource === 'Other' && <div className="form-group"><label>Other Light Source *</label><input value={editForm.lightSourceOther} onChange={e => setEditForm((p: any) => ({ ...p, lightSourceOther: e.target.value }))} /></div>}
+            </div>
+            <div className="form-group" style={{ marginBottom: 10 }}><label>Other Remark</label><input value={editForm.otherRemark} onChange={e => setEditForm((p: any) => ({ ...p, otherRemark: e.target.value }))} /></div>
+            {a4Msg && <div style={{ fontSize: 12, color: '#B91C1C', fontWeight: 600, marginBottom: 8 }}>⚠ {a4Msg}</div>}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button onClick={() => setEditModal(null)}>Cancel</button>
+              <button className="primary" disabled={a4Busy} onClick={saveEdit}>{a4Busy ? 'Saving…' : '✓ Save changes'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cancelModal && (
+        <div className="modal-overlay" onClick={() => setCancelModal(null)}>
+          <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+            <div className="modal-header"><span className="modal-title">Cancel {cancelModal.id}?</span><button className="small" onClick={() => setCancelModal(null)}>✕</button></div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>{cancelModal.party} · {cancelModal.shade_pantone}. The row turns red on Lab Requested until Lab clicks Seen; its LabDIP on the indent is free again; open issues on it are closed.</div>
+            <div className="form-group" style={{ marginBottom: 10 }}><label>Why *</label>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{['Programme Cancel', 'Duplicate', 'Wrong entry', 'Other'].map(o =>
+                <button key={o} className={cancelForm.reason === o ? 'small primary' : 'small'} onClick={() => setCancelForm(p => ({ ...p, reason: o }))}>{o}</button>)}</div></div>
+            <div className="form-group" style={{ marginBottom: 10 }}><label>Note{cancelForm.reason === 'Other' ? ' *' : ''}</label>
+              <input value={cancelForm.note} placeholder={cancelForm.reason === 'Duplicate' ? 'e.g. same as LR-0142' : 'Optional'} onChange={e => setCancelForm(p => ({ ...p, note: e.target.value }))} /></div>
+            {a4Msg && <div style={{ fontSize: 12, color: '#B91C1C', fontWeight: 600, marginBottom: 8 }}>⚠ {a4Msg}</div>}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button onClick={() => setCancelModal(null)}>Keep it</button>
+              <button className="primary" style={{ background: '#DC2626', borderColor: '#DC2626' }} disabled={a4Busy} onClick={saveCancel}>{a4Busy ? 'Cancelling…' : '✕ Cancel request'}</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {issuesModal && (
         <IssuesModal requestId={issuesModal} onClose={() => setIssuesModal(null)}

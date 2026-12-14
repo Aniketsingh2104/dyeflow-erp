@@ -111,6 +111,7 @@ export const POLICY: Record<string, Record<string, Rule>> = {
   greige:  { GET: 'staff', POST: { edit: ['/greige'] } },
   lab:     { GET: 'staff', POST: { edit: ['/lab'] }, delete_recipe: 'admin', update_setting: 'admin' },
   'mail-log': { GET: 'admin', POST: 'admin' },
+  'lab-health': { GET: 'admin', POST: 'admin' },
   'colour-store': { GET: 'staff', POST: { edit: ['/inventory'] } },
   'colour-chemicals': { GET: 'staff', update_planning: { edit: ['/inventory', '/setup/colour-chemical-master'] }, POST: 'admin' },
   'date-plans': { GET: 'staff', POST: { edit: PLAN_PAGES } },

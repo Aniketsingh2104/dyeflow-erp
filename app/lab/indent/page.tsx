@@ -9,6 +9,7 @@ import {
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
 import RequestGrid from '../_requestGrid'
+import { usePermission } from '@/lib/permissions'
 import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
 import SuggestInput from '@/components/SuggestInput'
 import { labNoKey } from '@/lib/labNo'
@@ -69,7 +70,21 @@ export default function LabIndentPage() {
 
   useEffect(() => { load() }, [load])
 
-  const reqCount   = (indentId: string) => requests.filter(r => r.indent_id === indentId).length
+  // a cancelled request frees its LabDIP (A4)
+  const reqCount   = (indentId: string) => requests.filter(r => r.indent_id === indentId && !r.cancelled).length
+  const editPerm = usePermission('/lab/edit-requests')     // User Management → "Lab — edit / cancel requests"
+  const canEditInd = editPerm.isAdmin || editPerm.canEdit
+  const reopenIndent = async (id: string) => {
+    const r = await labPost({ action: 'reopen_indent', id })
+    if (!r.ok) { alert('Not reopened: ' + (r.error || '')); return }
+    showToast(`✓ ${id} reopened`); load(true)
+  }
+  const deleteIndent = async (id: string) => {
+    if (!confirm(`Delete indent ${id}? It has no requests. This can't be undone (it stays in the Audit Log).`)) return
+    const r = await labPost({ action: 'delete_indent', id })
+    if (!r.ok) { alert('Not deleted: ' + (r.error || '')); return }
+    showToast(`✓ ${id} deleted`); load(true)
+  }
   const pendingCnt = (indent: any) => {
     if (indent.closed) return 0
     return Math.max(0, (parseInt(indent.num_lab_dip) || 0) - reqCount(indent.id))
@@ -249,7 +264,8 @@ export default function LabIndentPage() {
                         onClick={() => setRequestModal(indent)}>
                         New Request
                       </button>
-                      <button className="xs" style={{ marginLeft: 4 }}
+                      {canEditInd && <button className="xs" style={{ marginLeft: 4 }}
+                        title="Unit / Party / Quality can't change once a request is in Lab FMS"
                         onClick={() => {
                           setEditingId(indent.id)
                           setForm({
@@ -264,12 +280,12 @@ export default function LabIndentPage() {
                           setIndentModal(true)
                         }}>
                         Edit
-                      </button>
-                      <button className="xs danger" style={{ marginLeft: 4, opacity: indent.closed ? 0.4 : 1 }}
-                        disabled={indent.closed}
-                        onClick={() => closeIndent(indent.id)}>
-                        Close
-                      </button>
+                      </button>}
+                      {indent.closed
+                        ? (canEditInd && <button className="xs" style={{ marginLeft: 4 }} onClick={() => reopenIndent(indent.id)}>Reopen</button>)
+                        : <button className="xs danger" style={{ marginLeft: 4 }} onClick={() => closeIndent(indent.id)}>Close</button>}
+                      {editPerm.isAdmin && !requests.some(r => r.indent_id === indent.id) &&
+                        <button className="xs danger" style={{ marginLeft: 4 }} title="Admin: an indent with no request at all" onClick={() => deleteIndent(indent.id)}>Delete</button>}
                     </td>
                   </tr>
                 )
@@ -406,7 +422,7 @@ export default function LabIndentPage() {
       {/* New Request grid — many shades in one go */}
       {requestModal && (
         <RequestGrid indent={requestModal} used={reqCount(requestModal.id)}
-          existingShades={requests.filter(r => r.indent_id === requestModal.id).map(r => ({ id: r.id, shade: r.shade_pantone || '' }))}
+          existingShades={requests.filter(r => r.indent_id === requestModal.id && !r.cancelled).map(r => ({ id: r.id, shade: r.shade_pantone || '' }))}
           onClose={() => setRequestModal(null)}
           onSaved={ids => {
             setRequestModal(null)

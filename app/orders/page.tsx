@@ -1360,7 +1360,7 @@ function SplitModal({ order, splitParts, setSplitParts, onSave, onClose, saving 
     return ids.map((id: string) => {
       const m = allMachines.find((m:any) => m.id === id)
       return m ? { id: m.id, name: m.name } : null
-    }).filter(Boolean)
+    }).filter((x: { id: string; name: string } | null): x is { id: string; name: string } => !!x)
   }
 
   // Get all unique machine options across all processes (for batch machine picker)

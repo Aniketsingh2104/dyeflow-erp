@@ -152,8 +152,8 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
       setMachinesList(machListRes.data || [])
 
       // Show ALL repair batches — both unassigned (repairing) and assigned (pending/In Repair)
-      const allRepairs: any[] = (repairApiRes.data || []).filter((r) => {
-        const isMyOrder = mappedOrders.some((o) => o.id === r.order_id)
+      const allRepairs: any[] = (repairApiRes.data || []).filter((r: any) => {
+        const isMyOrder = mappedOrders.some((o: any) => o.id === r.order_id)
         const isMyBatch = r.supervisor_id === resolvedId
         return isMyOrder || isMyBatch
       })
@@ -321,14 +321,14 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
     } finally { setRepairSaving(false) }
   }
 
-  const getSupervisorColor = () => {
+  const getSupervisorColor = (): string => {
     const colors: any = {
       'kundan': '#EF4444', 'gyaneshwar': '#3B82F6', 'nandlal': '#10B981',
       'urvesh': '#F59E0B', 'jitesh': '#8B5CF6', 'arpit': '#EC4899'
     }
     // Try to match by resolved display name
     const lowerName = (fullSupervisorName || decodedSlug).toLowerCase()
-    for (const [key, val] of Object.entries(colors)) {
+    for (const [key, val] of Object.entries(colors) as [string, string][]) {
       if (lowerName.includes(key)) return val
     }
     return '#6B7280'

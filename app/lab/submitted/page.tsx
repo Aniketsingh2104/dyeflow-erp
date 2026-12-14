@@ -13,6 +13,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, genRequestId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
+import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 
 export default function LabSubmittedPage() {
   const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
@@ -30,6 +31,17 @@ export default function LabSubmittedPage() {
   const [redevelopRemark, setRedevelopRemark] = useState('')
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
+  const [isAdmin, setIsAdmin] = useState(false)
+  useEffect(() => { setIsAdmin(isAdminUser(getActiveUserRecord())) }, [])
+  // admin: take back an Approve / Reject (kept in the request's history)
+  const undoDecision = async (r: any) => {
+    const fd = r.fms_data || {}
+    if (!confirm(`Undo the ${fd.labDecision === 'approved' ? `approval (${fd.approvedLabNumber || ''})` : 'rejection'} of ${r.id}? It goes back to "waiting for a decision". This is written in its history.`)) return
+    const res = await labPost({ action: 'undo_decision', id: r.id })
+    if (!res.ok) { alert('Not undone: ' + (res.error || '')); return }
+    setRequests(prev => prev.map(x => x.id === r.id ? { ...x, fms_data: res.fms_data } : x))
+    showToast(`✓ ${r.id} is waiting for a decision again`)
+  }
 
   // ── Send lab dips (C1): tick requests of one person → one parcel ─────────
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -300,6 +312,7 @@ export default function LabSubmittedPage() {
                     ) : (
                       <span style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>Pending</span>
                     )}
+                    {fd.labDecision && isAdmin && <button className="xs" style={{ marginLeft: 4 }} title="Admin: take back this decision" onClick={() => undoDecision(r)}>↺ Undo</button>}
                   </td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
                     {!fd.labDecision && (

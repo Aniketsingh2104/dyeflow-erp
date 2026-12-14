@@ -89,6 +89,7 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/lab/pc-lab',                  label: 'PC — Overdue Lab Tasks',                  group: 'Lab' },
   { path: '/lab/report',                  label: 'Lab Report',                              group: 'Lab' },
   { path: '/lab/cost',                    label: 'Lab — see recipe cost',                   group: 'Lab' },
+  { path: '/lab/edit-requests',           label: 'Lab — edit / cancel requests (before FMS)', group: 'Lab' },
   { path: '/reports',                     label: 'Reports',                 group: 'Reports' },
   { path: '/reports/daily',               label: 'Daily Summary',           group: 'Reports' },
   { path: '/report-agent',                label: 'Report Agent',            group: 'Reports' },
@@ -110,6 +111,7 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/setup/holiday-master',        label: 'Holiday Master',          group: 'Setup' },
   { path: '/setup/branch-unit-master',    label: 'Branch & Unit Master',    group: 'Setup' },
   { path: '/setup/mail-log',              label: 'Mail Log (admin only)',   group: 'Setup' },
+  { path: '/setup/data-health',           label: 'Data Health (admin only)', group: 'Setup' },
   { path: '/mobile',                      label: 'Mobile / Floor View',     group: 'Other' },
   { path: '/leave/approve',               label: 'Approve Leave Requests',  group: 'Other' },
 ]

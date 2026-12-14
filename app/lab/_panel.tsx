@@ -40,6 +40,11 @@ export function LabPanelHost() {
   useEffect(() => {
     const h = (e: Event) => { const d = (e as CustomEvent).detail; setBack([]); setCur(d) }
     window.addEventListener(EV, h)
+    // ?open=LR-0142 / ?open=LAB-IND-012 in the address (links from Data Health) opens it straight away
+    try {
+      const o = new URLSearchParams(window.location.search).get('open')
+      if (o && /^(LR-|LAB-IND-)/.test(o)) setCur({ kind: o.startsWith('LAB-IND-') ? 'indent' : 'request', id: o })
+    } catch {}
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setCur(null) }
     window.addEventListener('keydown', k)
     return () => { window.removeEventListener(EV, h); window.removeEventListener('keydown', k) }
@@ -182,6 +187,17 @@ function RequestBody({ d, go }: { d: any; go: (k: 'request' | 'indent', id: stri
         {i.solved && <div style={{ fontSize: 10, color: '#065F46', marginTop: 4 }}>✓ Solved{i.solved_by ? ` by ${i.solved_by}` : ''}{i.solved_at ? ` · ${fmt(i.solved_at)}` : ''}</div>}
       </div>)}
 
+    {(d.history || []).length > 0 && <>
+      <H>History ({d.history.length})</H>
+      <div style={{ fontSize: 11, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {d.history.map((h: any, i: number) => <div key={i} style={{ borderBottom: '1px solid var(--border-light)', paddingBottom: 3 }}>
+          <span style={{ color: 'var(--text-tertiary)' }}>{fmt(h.created_at)} · {h.username || '-'}</span> · <b>{h.action}</b>{h.field ? ` (${h.field})` : ''}
+          {h.old_value && <div style={{ color: 'var(--text-tertiary)', wordBreak: 'break-word' }}>was: {String(h.old_value).slice(0, 200)}</div>}
+          {h.new_value && <div style={{ wordBreak: 'break-word' }}>{String(h.new_value).slice(0, 300)}</div>}
+          {h.note && <div style={{ color: 'var(--text-secondary)' }}>{h.note}</div>}
+        </div>)}
+      </div>
+    </>}
     {r.pc_remark && <><H>PC remark</H><div style={{ fontSize: 12 }}>{r.pc_remark}<div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>{[r.pc_remark_by, fmt(r.pc_remark_at)].filter(Boolean).join(' · ')}</div></div></>}
   </>
 }

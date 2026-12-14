@@ -17,8 +17,10 @@ const SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   allowedDevOrigins: ['192.168.12.95'],
+  // D5: a build with a TypeScript error is REFUSED by Vercel — the last good
+  // version keeps running instead of a broken one going live.
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: false,
   },
   // Note: eslint key removed — no longer supported in Next.js 16
   // ESLint is now configured via eslint.config.mjs only

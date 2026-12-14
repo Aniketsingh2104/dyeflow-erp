@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start -p 2903 -H 0.0.0.0",
     "lan": "next build && next start -p 2903 -H 0.0.0.0",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.106.0",
