@@ -7,6 +7,7 @@ import {
   genIndentId, genRequestId, genIssueId, fmtDateTime,
   ScopeTag, useMyScope, LabRefresh } from '../_shared'
 import LabBar, { useLabBar } from '@/components/LabBar'
+import RequestGrid from '../_requestGrid'
 import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
 import SuggestInput from '@/components/SuggestInput'
 import { labNoKey } from '@/lib/labNo'
@@ -20,10 +21,6 @@ const BLANK_INDENT = {
   remarks: '', requestImage: '',
 }
 
-const BLANK_REQUEST = {
-  yarnDesign: '', shadePantone: '', fastnessType: '', fastnessRemark: '', otherRemark: '',
-  lightSource: '', lightSourceOther: '',
-}
 
 export default function LabIndentPage() {
   const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
@@ -46,7 +43,6 @@ export default function LabIndentPage() {
   const [issuesModal,  setIssuesModal]  = useState<string|null>(null) // requestId
   const [editingId,    setEditingId]    = useState('')
   const [form,         setForm]         = useState({ ...BLANK_INDENT })
-  const [reqForm,      setReqForm]      = useState({ ...BLANK_REQUEST })
   const fileRef = useRef<HTMLInputElement>(null)
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
@@ -88,7 +84,8 @@ export default function LabIndentPage() {
 
   // ── Save indent ────────────────────────────────────────────────────────────
 
-  const saveIndent = async () => {
+  // andRequests: a new indent → its New Request grid opens straight away
+  const saveIndent = async (andRequests = false) => {
     if (!form.requestGivenById) { alert('Pick "Request Given By" from the list (Branch & Unit Master).'); return }
     if (!form.unit || !form.partyName.trim() || !form.quality.trim() ||
         !form.numberOfLabDip || !form.orderStatus) {
@@ -106,6 +103,8 @@ export default function LabIndentPage() {
         const res = await labPost({ action: 'create_indent', ...form })
         if (!res.ok) { alert('Error: ' + res.error); return }
         showToast(`✓ Indent ${res.id || ''} created`)
+        if (andRequests && res.id) setRequestModal({ id: res.id, unit: form.unit, party_name: form.partyName, quality: form.quality,
+          branch: form.branch, num_lab_dip: parseInt(form.numberOfLabDip) || 1, closed: false, ...(res.data || {}) })
       }
       setIndentModal(false)
       setEditingId('')
@@ -119,35 +118,6 @@ export default function LabIndentPage() {
     await labPost({ action: 'update_indent', id, closed: true })
     showToast('✓ Indent closed')
     load()
-  }
-
-  // ── Save request ───────────────────────────────────────────────────────────
-
-  const saveRequest = async () => {
-    if (!reqForm.yarnDesign.trim() || !reqForm.shadePantone.trim() || !reqForm.fastnessType || !reqForm.lightSource) {
-      alert('Please fill all required fields.'); return
-    }
-    if (reqForm.lightSource === 'Other' && !reqForm.lightSourceOther.trim()) {
-      alert('Please enter the Other Light Source.'); return
-    }
-    if (!requestModal) return
-    setSaving(true)
-    try {
-      // the request number is given by the server
-      const res = await labPost({
-        action:    'create_request',
-        indentId:  requestModal.id,
-        unit:      requestModal.unit,
-        party:     requestModal.party_name,
-        quality:   requestModal.quality,
-        ...reqForm,
-      })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      showToast(`✓ Request ${res.id || ''} created`)
-      setRequestModal(null)
-      setReqForm({ ...BLANK_REQUEST })
-      load()
-    } finally { setSaving(false) }
   }
 
   // ── Issue actions ──────────────────────────────────────────────────────────
@@ -421,90 +391,27 @@ export default function LabIndentPage() {
                 onChange={e => setForm(p => ({ ...p, remarks: e.target.value }))} />
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button className="primary" onClick={saveIndent} disabled={saving}>
+              <button className="primary" onClick={() => saveIndent()} disabled={saving}>
                 {saving ? 'Saving…' : editingId ? '✓ Update' : '✓ Save Indent'}
               </button>
+              {!editingId && <button className="primary" onClick={() => saveIndent(true)} disabled={saving}
+                title="Save the indent and open its New Request grid">✓ Save &amp; add requests</button>}
               <button onClick={() => { setForm({ ...BLANK_INDENT }); setPersonText('') }}>Reset</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Request modal */}
+      {/* New Request grid — many shades in one go */}
       {requestModal && (
-        <div className="modal-overlay" onClick={() => setRequestModal(null)}>
-          <div className="modal" style={{ maxWidth: 680 }} onClick={e => e.stopPropagation()}>
-            <div className="modal-header">
-              <span className="modal-title">New Lab Request — {requestModal.id}</span>
-              <button className="small" onClick={() => setRequestModal(null)}>✕</button>
-            </div>
-            <div style={{ background: 'var(--bg-secondary)', borderRadius: 8, padding: '10px 14px',
-              marginBottom: 14, fontSize: 12, color: 'var(--text-secondary)' }}>
-              Request {reqCount(requestModal.id) + 1} of {requestModal.num_lab_dip} · 
-              Pending after: {Math.max(0, pendingCnt(requestModal) - 1)}
-            </div>
-            <div className="form-grid" style={{ marginBottom: 14 }}>
-              {[['Unit', requestModal.unit],['Party', requestModal.party_name],
-                ['Quality', requestModal.quality],
-                ['Branch', requestModal.branch],
-              ].map(([l, v]) => (
-                <div key={l} className="form-group">
-                  <label>{l}</label>
-                  <input value={v || ''} disabled style={{ background: 'var(--bg-secondary)' }} />
-                </div>
-              ))}
-              <div className="form-group">
-                <label>Yarn Design *</label>
-                <input value={reqForm.yarnDesign} placeholder="Enter yarn design"
-                  onChange={e => setReqForm(p => ({ ...p, yarnDesign: e.target.value }))} />
-              </div>
-              <div className="form-group">
-                <label>Shade / Pantone *</label>
-                <input value={reqForm.shadePantone} placeholder="Enter shade or pantone"
-                  onChange={e => setReqForm(p => ({ ...p, shadePantone: e.target.value }))} />
-              </div>
-              <div className="form-group">
-                <label>Fastness Type *</label>
-                <select value={reqForm.fastnessType}
-                  onChange={e => setReqForm(p => ({ ...p, fastnessType: e.target.value }))}>
-                  <option value="">Choose</option>
-                  {LAB_FASTNESS_TYPES.map(o => <option key={o} value={o}>{o}</option>)}
-                </select>
-              </div>
-              <div className="form-group">
-                <label>Fastness Remark</label>
-                <input value={reqForm.fastnessRemark} placeholder="Optional"
-                  onChange={e => setReqForm(p => ({ ...p, fastnessRemark: e.target.value }))} />
-              </div>
-              <div className="form-group">
-                <label>Light Source *</label>
-                <select value={reqForm.lightSource}
-                  onChange={e => setReqForm(p => ({ ...p, lightSource: e.target.value, lightSourceOther: e.target.value === 'Other' ? p.lightSourceOther : '' }))}>
-                  <option value="">Choose</option>
-                  {LAB_LIGHT_SOURCE.map(o => <option key={o} value={o}>{o}</option>)}
-                </select>
-              </div>
-              {reqForm.lightSource === 'Other' && (
-                <div className="form-group">
-                  <label>Other Light Source *</label>
-                  <input value={reqForm.lightSourceOther} placeholder="e.g. UV, A, F11"
-                    onChange={e => setReqForm(p => ({ ...p, lightSourceOther: e.target.value }))} />
-                </div>
-              )}
-            </div>
-            <div className="form-group" style={{ marginBottom: 14 }}>
-              <label>Other Remark</label>
-              <textarea value={reqForm.otherRemark} rows={2}
-                onChange={e => setReqForm(p => ({ ...p, otherRemark: e.target.value }))} />
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="primary" onClick={saveRequest} disabled={saving}>
-                {saving ? 'Saving…' : '✓ Save Request'}
-              </button>
-              <button onClick={() => setRequestModal(null)}>Cancel</button>
-            </div>
-          </div>
-        </div>
+        <RequestGrid indent={requestModal} used={reqCount(requestModal.id)}
+          existingShades={requests.filter(r => r.indent_id === requestModal.id).map(r => ({ id: r.id, shade: r.shade_pantone || '' }))}
+          onClose={() => setRequestModal(null)}
+          onSaved={ids => {
+            setRequestModal(null)
+            showToast(ids.length === 1 ? `✓ Request ${ids[0]} created` : `✓ ${ids.length} requests created: ${ids[0]} – ${ids[ids.length - 1]}`)
+            load(true)
+          }} />
       )}
 
       {/* Issues modal */}

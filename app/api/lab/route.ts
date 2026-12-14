@@ -48,7 +48,7 @@ async function requestVisible(sc: DataScope | null, requestId: string): Promise<
 }
 const notYours = () => NextResponse.json({ ok: false, error: 'This is outside your data access (unit / party / branch).' }, { status: 403 })
 // what a restricted (unit / party / branch) login may do in Lab; everything else is Lab's work
-const UNIT_ACTIONS = ['create_indent', 'update_indent', 'create_request', 'post_message']
+const UNIT_ACTIONS = ['create_indent', 'update_indent', 'create_request', 'create_requests', 'post_message']
 
 export async function GET(req: NextRequest) {
   const g = await guard(req, 'lab', 'GET'); if (g.deny) return g.deny
@@ -266,6 +266,7 @@ export async function POST(req: NextRequest) {
     if (!UNIT_ACTIONS.includes(action)) return NextResponse.json({ ok: false, error: 'Only Lab can do this.' }, { status: 403 })
     const vis = await visibleLab(sc)
     if (action === 'update_indent' && !vis!.indents.has(String(id))) return notYours()
+    if (action === 'create_requests' && !vis!.indents.has(String(payload.indentId))) return notYours()
     if (action === 'create_request') {
       if (payload.isRecheck) return NextResponse.json({ ok: false, error: 'Only Lab can do this.' }, { status: 403 })
       if (!vis!.indents.has(String(payload.indentId))) return notYours()
@@ -366,6 +367,52 @@ export async function POST(req: NextRequest) {
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     await auditLog({ action: 'create', entity_type: 'lab_request', entity_id: newId, new_value: `${row.party || ''} · ${row.shade_pantone || ''}`.slice(0, 200), note: row.indent_id || undefined })
     return NextResponse.json({ ok: true, data, id: newId })
+  }
+
+  // Many requests of one indent in one go (New Request grid on Lab Indent).
+  // Unit / party / quality come from the indent itself. Not more lines than
+  // the indent has LabDIP left; numbers are given in line order (LR-0276,
+  // LR-0277 …) and all lines are saved together — or none.
+  if (action === 'create_requests') {
+    const lines: any[] = Array.isArray(payload.rows) ? payload.rows : []
+    if (!lines.length) return NextResponse.json({ ok: false, error: 'No lines to save.' }, { status: 400 })
+    if (lines.length > 200) return NextResponse.json({ ok: false, error: 'Too many lines at once (max 200).' }, { status: 400 })
+    const { data: ind, error: e0 } = await dbSelect<any>('lab_indents', { id: `eq.${payload.indentId}`, limit: '1' })
+    if (e0) return NextResponse.json({ ok: false, error: e0 }, { status: 500 })
+    const indent = ind?.[0]
+    if (!indent) return NextResponse.json({ ok: false, error: 'Indent not found.' }, { status: 404 })
+    if (indent.closed) return NextResponse.json({ ok: false, error: `${indent.id} is closed.` }, { status: 400 })
+    const txt = (v: any) => String(v ?? '').trim()
+    const bad = lines.findIndex(l => !txt(l.shadePantone) || !txt(l.yarnDesign) || !txt(l.fastnessType) || !txt(l.lightSource) || (l.lightSource === 'Other' && !txt(l.lightSourceOther)))
+    if (bad >= 0) return NextResponse.json({ ok: false, error: `Line ${bad + 1}: Shade, Yarn Design, Fastness and Light Source are required.` }, { status: 400 })
+    const built = lines.map(l => ({
+      indent_id: indent.id, unit: indent.unit || null, party: indent.party_name || null, quality: indent.quality || null,
+      light_source: txt(l.lightSource), light_source_other: l.lightSource === 'Other' ? txt(l.lightSourceOther) : null,
+      yarn_design: txt(l.yarnDesign), shade_pantone: txt(l.shadePantone), fastness_type: txt(l.fastnessType),
+      fastness_remark: txt(l.fastnessRemark) || null, other_remark: txt(l.otherRemark) || null,
+      is_recheck: false, created_by: me,
+    }))
+    for (let attempt = 0; attempt < 6; attempt++) {
+      // same count as the Lab Indent page: every request made on this indent
+      const [{ data: mine, error: e1 }, { data: all, error: e2 }] = await Promise.all([
+        dbSelectAll<any>('lab_requests', { indent_id: `eq.${indent.id}` }, 'id'),
+        dbSelectAll<any>('lab_requests', { id: 'like.LR-*' }, 'id'),
+      ])
+      if (e1 || e2) return NextResponse.json({ ok: false, error: e1 || e2 }, { status: 500 })
+      const left = Math.max(0, (parseInt(indent.num_lab_dip) || 0) - (mine || []).length)
+      if (built.length > left) return NextResponse.json({ ok: false, error: `${indent.id} has only ${left} LabDIP left — you sent ${built.length} lines.`, left }, { status: 400 })
+      const max = Math.max(0, ...(all || []).map((x: any) => parseInt(String(x.id).slice(3).replace(/\D/g, ''), 10) || 0))
+      const ids = built.map((_, i) => 'LR-' + String(max + 1 + i).padStart(4, '0'))
+      const { error } = await sb<any[]>('/lab_requests', { method: 'POST', body: JSON.stringify(built.map((b, i) => ({ ...b, id: ids[i] }))), headers: { 'Prefer': 'return=minimal' } })
+      if (!error) {
+        await auditLog({ action: 'create', entity_type: 'lab_request', entity_id: ids.length === 1 ? ids[0] : `${ids[0]} – ${ids[ids.length - 1]}`,
+          new_value: `${indent.party_name || ''} · ${built.map(b => b.shade_pantone).join(', ')}`.slice(0, 200), note: `${indent.id} · ${ids.length} request(s)` })
+        return NextResponse.json({ ok: true, ids })
+      }
+      if (!/duplicate|already exists/i.test(error)) return NextResponse.json({ ok: false, error }, { status: 500 })
+      await new Promise(r => setTimeout(r, 30 + Math.random() * 120))   // someone took a number — read again
+    }
+    return NextResponse.json({ ok: false, error: 'Could not get free numbers — please try again.' }, { status: 500 })
   }
 
   // Two independent confirmations — request only moves to FMS (confirmed=true)
