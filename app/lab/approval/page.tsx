@@ -4,7 +4,7 @@
 // where the Recipe (colour/chemical + qty, name from the colour_chemicals
 // master list) gets entered. Saved recipes show on the Lab Receipe page.
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime } from '../_shared'
+import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
 
 export default function LabApprovalPage() {
   const [requests, setRequests] = useState<any[]>([])
@@ -19,8 +19,8 @@ export default function LabApprovalPage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (silent: boolean | unknown = false) => {
+    if (silent !== true) setLoading(true)
     try {
       const [reqRes, indRes, chemRes] = await Promise.all([
         labApi({ type: 'requests' }),
@@ -94,6 +94,7 @@ export default function LabApprovalPage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
+      <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {requests.length === 0 ? (

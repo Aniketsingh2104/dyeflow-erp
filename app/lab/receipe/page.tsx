@@ -6,7 +6,7 @@
 //   • Recipes from the lab request flow (Approved Lab page → fms_data.recipe).
 // Colour / chemical names are suggested from the colour_chemicals master.
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime } from '../_shared'
+import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
 import { usePermission } from '@/lib/permissions'
 
 interface Ing { name: string; qty: string }
@@ -27,8 +27,8 @@ export default function LabRecipePage() {
   const perm = usePermission('/lab')
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (silent: boolean | unknown = false) => {
+    if (silent !== true) setLoading(true)
     try {
       const [reqRes, indRes, recRes, chemRes, ordRes] = await Promise.all([
         labApi({ type: 'requests' }),
@@ -168,6 +168,7 @@ export default function LabRecipePage() {
       </div>
 
       {/* ── Recipes from the lab request flow ── */}
+      <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 10, overflow: 'auto' }}>
         <div style={{ padding: '8px 12px', fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
           borderBottom: '1px solid var(--border-light)', background: 'var(--bg-secondary)' }}>

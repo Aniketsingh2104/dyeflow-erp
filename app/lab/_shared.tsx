@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { scopeOf, scopeLabel } from '@/lib/scope'
 import { usePageEdit } from '@/components/PageGuard'
+import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
 
 // ── Options ───────────────────────────────────────────────────────────────────
 export const LAB_UNIT_OPTIONS    = ['UDHNA','CKU','EMB','EYEHOOK','WWF','VAU','Others (external)']
@@ -42,6 +43,13 @@ export function ScopeTag() {
   if (!sc) return null
   return <div style={{ display: 'inline-block', fontSize: 11, fontWeight: 700, padding: '3px 10px', borderRadius: 12, marginBottom: 10,
     background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE' }}>Showing only: {scopeLabel(sc)}</div>
+}
+
+/** Lab pages: reload by themselves (Factory Settings → Auto refresh), never while a popup is open,
+ *  someone is typing, or a save is still running. Shows "Updated 12 s ago". */
+export function LabRefresh({ load, enabled = true }: { load: () => unknown; enabled?: boolean }) {
+  useAutoRefresh(() => load(), { enabled })
+  return <div style={{ textAlign: 'right', margin: '-6px 0 4px' }}><RefreshStamp /></div>
 }
 
 // ── Compact Stat Card ─────────────────────────────────────────────────────────

@@ -10,7 +10,7 @@
 //   new linked recheck request via the existing is_recheck mechanism —
 //   shows up automatically on the Rechecked page).
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime, genRequestId , ScopeTag, useMyScope } from '../_shared'
+import { labApi, labPost, StatCard, fmtDateTime, genRequestId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
 
 export default function LabSubmittedPage() {
   const myScope = useMyScope()   // restricted login (unit / party / branch): Lab-only buttons hidden
@@ -30,8 +30,8 @@ export default function LabSubmittedPage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (silent: boolean | unknown = false) => {
+    if (silent !== true) setLoading(true)
     try {
       const [reqRes, indRes] = await Promise.all([
         labApi({ type: 'requests' }),
@@ -156,6 +156,7 @@ export default function LabSubmittedPage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
+      <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {requests.length === 0 ? (

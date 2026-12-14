@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { usePageEdit } from '@/components/PageGuard'
-import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope } from '../_shared'
+import { labApi, labPost, StatCard, IssuesModal, fmtDateTime, genIssueId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
 
 export default function LabRequestedPage() {
   const scopeMine = useMyScope()
@@ -177,6 +177,7 @@ export default function LabRequestedPage() {
         <button className="small" onClick={() => load()} style={{ marginLeft: 'auto' }}>⟳</button>
       </div>
 
+      <LabRefresh load={() => load(true)} enabled={busyIds.size === 0} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {filtered.length === 0 ? (

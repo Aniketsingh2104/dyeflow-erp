@@ -16,7 +16,7 @@
 //   4. Lab Approval: Planned = 1st Submission's Actual + lab_approval_days.
 
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime } from '../_shared'
+import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
 import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 import SheetCell, { ymdToDmy } from '@/components/SheetCell'
 
@@ -46,13 +46,7 @@ export default function LabFmsPage() {
   })
   const [loading,  setLoading]  = useState(true)
   const [toast,    setToast]    = useState('')
-  const [saving,   setSaving]   = useState(false)
   const [now, setNow] = useState(() => Date.now())
-
-  // Inline editing (Chart Number, Delivery Date) — same click-to-edit pattern
-  // as Greige Register's LOT NO. column.
-  const [editingField, setEditingField] = useState<string | null>(null) // `${id}::${field}`
-  const [editValue,    setEditValue]    = useState('')
 
   // Planned-date rules: changed only by an admin, in the ⚙ Settings popup
   const [isAdmin, setIsAdmin] = useState(false)
@@ -77,8 +71,10 @@ export default function LabFmsPage() {
     return () => clearInterval(t)
   }, [])
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  // saves still on their way — a refresh must not put older data over them
+  const pendingSaves = useRef(0)
+  const load = useCallback(async (silent: boolean | unknown = false) => {
+    if (silent !== true) setLoading(true)
     try {
       const [reqRes, indRes, setRes, supRes] = await Promise.all([
         labApi({ type: 'requests' }),
@@ -86,6 +82,7 @@ export default function LabFmsPage() {
         labApi({ type: 'settings' }),
         fetch('/api/supervisors', { cache: 'no-store' }).then(r => r.json()),
       ])
+      if (silent === true && pendingSaves.current > 0) return
       if (reqRes.ok) setRequests((reqRes.data || []).filter((r: any) => r.confirmed))
       if (indRes.ok) setIndents(indRes.data || [])
       if (setRes.ok) setSettings((prev) => ({ ...prev, ...setRes.data }))
@@ -97,21 +94,30 @@ export default function LabFmsPage() {
 
   const indentById = (id: string) => indents.find(ind => ind.id === id)
 
-  const patchFmsData = async (r: any, extra: Record<string, any>) => {
-    // only the changed fields are sent — another user's entry on the same request is never overwritten
-    return labPost({ action: 'merge_fms', id: r.id, fmsPatch: extra })
-  }
-
-  // Excel-like cells (Chart No, Delivery Date): only the changed field is sent;
-  // saves of one row run one after another; the row updates in place (no reload).
+  // Every change on this page: the row changes on screen at once, only the
+  // changed fields are sent, and the save runs in the background — no page
+  // reload, other rows stay usable. Saves of one row run one after another.
+  // A failed save puts the old values back and shows a red message.
   const rowChain = useRef<Record<string, Promise<any>>>({})
-  const saveCell = (r: any, field: 'chartNumber' | 'deliveryDate', value: string): Promise<boolean> => {
-    const fmsPatch: Record<string, any> = { [field]: value || null }
-    if (field === 'deliveryDate') fmsPatch.deliveryDateEnteredAt = value ? new Date().toISOString() : null
+  const patchRow = (r: any, extra: Record<string, any>, okMsg?: string): Promise<boolean> => {
+    const before: Record<string, any> = {}
+    Object.keys(extra).forEach(k => { before[k] = r.fms_data?.[k] ?? null })
+    setRequests(prev => prev.map(x => x.id === r.id ? { ...x, fms_data: { ...(x.fms_data || {}), ...extra } } : x))
+    pendingSaves.current++
     const run = async () => {
-      const res = await labPost({ action: 'merge_fms', id: r.id, fmsPatch })
-      if (!res.ok) { showToast(`⚠ ${r.id} ${field === 'chartNumber' ? 'Chart No' : 'Delivery Date'} NOT saved: ${res.error || 'Unknown error'} — the cell is red, type it again`); return false }
-      setRequests(prev => prev.map(x => x.id === r.id ? { ...x, fms_data: res.fms_data } : x))
+      let err = ''
+      try {
+        const res = await labPost({ action: 'merge_fms', id: r.id, fmsPatch: extra })
+        if (res.ok) setRequests(prev => prev.map(x => x.id === r.id ? { ...x, fms_data: res.fms_data } : x))
+        else err = res.error || 'Unknown error'
+      } catch { err = 'network error' }
+      finally { pendingSaves.current-- }
+      if (err) {
+        setRequests(prev => prev.map(x => x.id === r.id ? { ...x, fms_data: { ...(x.fms_data || {}), ...before } } : x))
+        showToast(`⚠ ${r.id} NOT saved: ${err}`)
+        return false
+      }
+      if (okMsg) showToast(okMsg)
       return true
     }
     const p = (rowChain.current[r.id] || Promise.resolve()).then(run, run)
@@ -119,65 +125,20 @@ export default function LabFmsPage() {
     return p
   }
 
-  const startEdit = (id: string, field: string, currentValue: string) => {
-    setEditingField(`${id}::${field}`)
-    setEditValue(currentValue || '')
+  // Excel-like cells (Chart No, Delivery Date)
+  const saveCell = (r: any, field: 'chartNumber' | 'deliveryDate', value: string): Promise<boolean> => {
+    const fmsPatch: Record<string, any> = { [field]: value || null }
+    if (field === 'deliveryDate') fmsPatch.deliveryDateEnteredAt = value ? new Date().toISOString() : null
+    return patchRow(r, fmsPatch)
   }
 
-  const saveField = async (r: any, field: string) => {
-    setSaving(true)
-    try {
-      const extra: Record<string, any> = { [field]: editValue }
-      if (field === 'deliveryDate') extra.deliveryDateEnteredAt = new Date().toISOString()
-      const res = await patchFmsData(r, extra)
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      setEditingField(null)
-      load()
-    } finally { setSaving(false) }
-  }
+  const setFabricRequired   = (r: any, value: string) => patchRow(r, { fabricRequired: value })
+  const setFabricSupervisor = (r: any, value: string) => patchRow(r, { fabricRequiredSupervisor: value })
+  const markFabricReceived  = (r: any) => patchRow(r, { fabricReceivedAt: new Date().toISOString() }, `✓ ${r.id} Fabric Received`)
 
-  const setFabricRequired = async (r: any, value: string) => {
-    setSaving(true)
-    try {
-      const res = await patchFmsData(r, { fabricRequired: value })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      load()
-    } finally { setSaving(false) }
-  }
-
-  const setFabricSupervisor = async (r: any, value: string) => {
-    setSaving(true)
-    try {
-      const res = await patchFmsData(r, { fabricRequiredSupervisor: value })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      load()
-    } finally { setSaving(false) }
-  }
-
-  const markFabricReceived = async (r: any) => {
-    setSaving(true)
-    try {
-      const res = await patchFmsData(r, { fabricReceivedAt: new Date().toISOString() })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      showToast('✓ Greige RFS Fabric Received marked')
-      load()
-    } finally { setSaving(false) }
-  }
-
-  const markLabApproval = async (r: any) => {
-    setSaving(true)
-    try {
-      const res = await patchFmsData(r, { labApprovalAt: new Date().toISOString() })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      showToast('✓ Lab Approval marked')
-      load()
-    } finally { setSaving(false) }
-  }
-
-  // 1st Submission — checkbox toggle. Ticking opens the Lab Number modal
-  // (required before it actually saves as submitted); unticking clears the
-  // flag directly, no confirmation — keeps it easy to correct a mis-click.
-  // Lab Numbers already entered stay stored so re-ticking can reuse them.
+  // 1st Submission — ticking opens the Lab Number popup (needed before it
+  // saves as submitted); unticking clears the tick. Lab Numbers already
+  // entered stay stored so re-ticking can reuse them.
   const openLabNumberModal = (r: any) => {
     const existing = r.fms_data?.labNumbers || []
     setLabNumberRows(existing.length > 0 ? existing : [''])
@@ -187,54 +148,25 @@ export default function LabFmsPage() {
   const removeLabNumberRow = (idx: number) => setLabNumberRows(prev => prev.filter((_, i) => i !== idx))
   const updateLabNumberRow = (idx: number, value: string) => setLabNumberRows(prev => prev.map((v, i) => i === idx ? value : v))
 
-  const saveLabNumbers = async () => {
+  const saveLabNumbers = () => {
     if (!labNumberModal) return
     const cleaned = labNumberRows.map(v => v.trim()).filter(Boolean)
     if (cleaned.length === 0) { alert('Enter at least one Lab Number.'); return }
-    setSaving(true)
-    try {
-      const res = await patchFmsData(labNumberModal, { labNumbers: cleaned, firstSubmissionAt: new Date().toISOString() })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      showToast('✓ 1st Submission marked')
-      setLabNumberModal(null)
-      load()
-    } finally { setSaving(false) }
-  }
-
-  const unmarkFirstSubmission = async (r: any) => {
-    setSaving(true)
-    try {
-      const res = await patchFmsData(r, { firstSubmissionAt: null })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      load()
-    } finally { setSaving(false) }
+    patchRow(labNumberModal, { labNumbers: cleaned, firstSubmissionAt: new Date().toISOString() }, `✓ ${labNumberModal.id} 1st Submission marked`)
+    setLabNumberModal(null)
   }
 
   const toggleFirstSubmission = (r: any, checked: boolean) => {
     if (checked) openLabNumberModal(r)
-    else unmarkFirstSubmission(r)
+    else patchRow(r, { firstSubmissionAt: null })
   }
 
-  // Lab Approval — simple checkbox toggle, no extra data needed.
-  const toggleLabApproval = async (r: any, checked: boolean) => {
-    setSaving(true)
-    try {
-      const res = await patchFmsData(r, { labApprovalAt: checked ? new Date().toISOString() : null })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      load()
-    } finally { setSaving(false) }
-  }
+  const toggleLabApproval = (r: any, checked: boolean) => patchRow(r, { labApprovalAt: checked ? new Date().toISOString() : null })
 
-  const saveDetails = async () => {
+  const saveDetails = () => {
     if (!detailsModal) return
-    setSaving(true)
-    try {
-      const res = await patchFmsData(detailsModal, { lValue: detailsForm.lValue ?? '', aValue: detailsForm.aValue ?? '', bValue: detailsForm.bValue ?? '', deValue: detailsForm.deValue ?? '', remark: detailsForm.remark ?? '' })
-      if (!res.ok) { alert('Error: ' + res.error); return }
-      showToast('✓ Lab values saved')
-      setDetailsModal(null)
-      load()
-    } finally { setSaving(false) }
+    patchRow(detailsModal, { lValue: detailsForm.lValue ?? '', aValue: detailsForm.aValue ?? '', bValue: detailsForm.bValue ?? '', deValue: detailsForm.deValue ?? '', remark: detailsForm.remark ?? '' }, `✓ ${detailsModal.id} Lab values saved`)
+    setDetailsModal(null)
   }
 
   const saveSettings = async () => {
@@ -256,13 +188,16 @@ export default function LabFmsPage() {
     const done = [fd.fabricReceivedAt && 'Fabric Received', fd.deliveryDate && 'Delivery Date', fd.firstSubmissionAt && '1st Submission', fd.labApprovalAt && 'Lab Approval'].filter(Boolean)
     if (!confirm(`Remove ${r.id} from Lab FMS?\n\nIt goes back to Lab Requested — Sample Received and Parameters OK are cleared and have to be done again.` +
       (done.length ? `\n\n⚠ Its FMS progress is cleared too: ${done.join(', ')}.` : ''))) return
-    setSaving(true)
+    setRequests(prev => prev.filter(x => x.id !== r.id))
+    pendingSaves.current++
+    let err = ''
     try {
       const res = await labPost({ action: 'return_to_requested', id: r.id })
-      if (!res.ok) { alert('Error: ' + res.error); if (res.stale) load(); return }
-      setRequests(prev => prev.filter(x => x.id !== r.id))
-      showToast(`✓ ${r.id} is back on Lab Requested`)
-    } finally { setSaving(false) }
+      if (!res.ok) err = res.error || 'Unknown error'
+    } catch { err = 'network error' }
+    finally { pendingSaves.current-- }
+    if (err) { showToast(`⚠ ${r.id} NOT removed: ${err}`); load(true); return }
+    showToast(`✓ ${r.id} is back on Lab Requested`)
   }
 
   // ── Planned-date calculations ──────────────────────────────────────────
@@ -381,6 +316,7 @@ export default function LabFmsPage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
+      <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {requests.length === 0 ? (
@@ -462,16 +398,16 @@ export default function LabFmsPage() {
 
                   {/* Fabric Required — Yes/No, then Supervisor dropdown if Yes */}
                   <td style={{ ...td, whiteSpace: 'normal', minWidth: 150 }}>
-                    <select value={fd.fabricRequired || ''} disabled={saving}
-                      onChange={e => setFabricRequired(r, e.target.value)}
+                    <select value={fd.fabricRequired || ''}
+                      onChange={e => { setFabricRequired(r, e.target.value); e.target.blur() }}
                       style={{ fontSize: 11, padding: '3px 6px', border: '1px solid var(--border-medium)', borderRadius: 4 }}>
                       <option value="">Choose</option>
                       <option value="Yes">Yes</option>
                       <option value="No">No</option>
                     </select>
                     {fd.fabricRequired === 'Yes' && (
-                      <select value={fd.fabricRequiredSupervisor || ''} disabled={saving}
-                        onChange={e => setFabricSupervisor(r, e.target.value)}
+                      <select value={fd.fabricRequiredSupervisor || ''}
+                        onChange={e => { setFabricSupervisor(r, e.target.value); e.target.blur() }}
                         style={{ fontSize: 11, padding: '3px 6px', marginTop: 4, display: 'block',
                           border: '1px solid var(--border-medium)', borderRadius: 4 }}>
                         <option value="">Select Supervisor</option>
@@ -485,7 +421,7 @@ export default function LabFmsPage() {
                   <td style={{ ...td, background: '#BBDEFB', fontWeight: 700, color: '#1B5E20' }}>
                     {fd.fabricReceivedAt ? fmtDateTime(fd.fabricReceivedAt) : (
                       fd.fabricRequired === 'Yes'
-                        ? <button className="xs primary" disabled={saving} onClick={() => markFabricReceived(r)}>Received ✓</button>
+                        ? <button className="xs primary" onClick={() => markFabricReceived(r)}>Received ✓</button>
                         : <span style={{ color: 'var(--text-tertiary)' }}>-</span>
                     )}
                   </td>
@@ -510,7 +446,7 @@ export default function LabFmsPage() {
                     <span title={fd.firstSubmissionBy ? `by ${fd.firstSubmissionBy}` : undefined}>{fd.firstSubmissionAt ? fmtDateTime(fd.firstSubmissionAt) : '-'}</span>
                   </td>
                   <td style={{ ...td, background: '#FFE0B2', textAlign: 'center' }}>
-                    <input type="checkbox" checked={!!fd.firstSubmissionAt} disabled={saving}
+                    <input type="checkbox" checked={!!fd.firstSubmissionAt}
                       onChange={e => toggleFirstSubmission(r, e.target.checked)} />
                   </td>
                   <td style={{ ...td, background: '#FFE0B2',
@@ -524,7 +460,7 @@ export default function LabFmsPage() {
                     <span title={fd.labApprovalBy ? `by ${fd.labApprovalBy}` : undefined}>{fd.labApprovalAt ? fmtDateTime(fd.labApprovalAt) : '-'}</span>
                   </td>
                   <td style={{ ...td, background: '#E1BEE7', textAlign: 'center' }}>
-                    <input type="checkbox" checked={!!fd.labApprovalAt} disabled={saving}
+                    <input type="checkbox" checked={!!fd.labApprovalAt}
                       onChange={e => toggleLabApproval(r, e.target.checked)} />
                   </td>
                   <td style={{ ...td, background: '#E1BEE7',
@@ -534,7 +470,7 @@ export default function LabFmsPage() {
 
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
                     <button className="xs" onClick={() => { setDetailsModal(r); setDetailsForm(fd) }}>L/A/B/DE</button>
-                    <button className="xs danger" style={{ marginLeft: 4 }} disabled={saving} title="Send back to Lab Requested"
+                    <button className="xs danger" style={{ marginLeft: 4 }} title="Send back to Lab Requested"
                       onClick={() => returnToRequested(r)}>Delete</button>
                   </td>
                 </tr>
@@ -584,9 +520,7 @@ export default function LabFmsPage() {
                 onChange={e => setDetailsForm((p: any) => ({ ...p, remark: e.target.value }))} />
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button className="primary" onClick={saveDetails} disabled={saving}>
-                {saving ? 'Saving…' : '✓ Save'}
-              </button>
+              <button className="primary" onClick={saveDetails}>✓ Save</button>
               <button onClick={() => setDetailsModal(null)}>Cancel</button>
             </div>
           </div>
@@ -631,9 +565,7 @@ export default function LabFmsPage() {
             </button>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
               <button onClick={() => setLabNumberModal(null)}>Cancel</button>
-              <button className="primary" onClick={saveLabNumbers} disabled={saving}>
-                {saving ? 'Saving…' : '✓ Save & Mark Submitted'}
-              </button>
+              <button className="primary" onClick={saveLabNumbers}>✓ Save &amp; Mark Submitted</button>
             </div>
           </div>
         </div>

@@ -5,8 +5,7 @@ import {
   labApi, labPost, StatCard, IssuesModal,
   LAB_ORDER_STATUS, LAB_FASTNESS_TYPES, LAB_LIGHT_SOURCE,
   genIndentId, genRequestId, genIssueId, fmtDateTime,
-  ScopeTag, useMyScope,
-} from '../_shared'
+  ScopeTag, useMyScope, LabRefresh } from '../_shared'
 import { compressImage, imageUrl, fmtKB } from '@/lib/imageCompress'
 import SuggestInput from '@/components/SuggestInput'
 import { labNoKey } from '@/lib/labNo'
@@ -51,8 +50,8 @@ export default function LabIndentPage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (silent: boolean | unknown = false) => {
+    if (silent !== true) setLoading(true)
     try {
       const [res, custRes, mRes] = await Promise.all([
         labApi(),
@@ -201,6 +200,7 @@ export default function LabIndentPage() {
       )}
 
       {/* Table */}
+      <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {indents.length === 0 ? (

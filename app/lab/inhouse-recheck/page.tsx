@@ -1,7 +1,7 @@
 'use client'
 // InHouse Recheck - requests sent back for internal recheck
 import { useEffect, useState, useCallback } from 'react'
-import { labApi, labPost, StatCard, fmtDateTime } from '../_shared'
+import { labApi, labPost, StatCard, fmtDateTime, LabRefresh } from '../_shared'
 
 export default function InhouseRecheckPage() {
   const [requests, setRequests] = useState<any[]>([])
@@ -11,8 +11,8 @@ export default function InhouseRecheckPage() {
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (silent: boolean | unknown = false) => {
+    if (silent !== true) setLoading(true)
     try {
       const res = await labApi({ type: 'requests' })
       // InHouse recheck = is_recheck + confirmed
@@ -34,6 +34,7 @@ export default function InhouseRecheckPage() {
       <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
         <StatCard label="InHouse Rechecks" value={requests.length} color="var(--purple)" />
       </div>
+      <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {requests.length === 0 ? (
