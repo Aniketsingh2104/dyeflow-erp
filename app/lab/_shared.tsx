@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { scopeOf, scopeLabel } from '@/lib/scope'
 import { usePageEdit } from '@/components/PageGuard'
+import { usePermission } from '@/lib/permissions'
 import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
 
 // ── Options ───────────────────────────────────────────────────────────────────
@@ -142,6 +143,10 @@ export function IssuesModal({ requestId, onClose, onToggle, onAdd }: {
   const { canEdit } = usePageEdit()
   const myScope = useMyScope()
   const isLab = { current: canEdit && !myScope }
+  // Replying is about the issue, not the page it was opened from: Edit on this page OR
+  // Edit on Lab With Issue (a unit login often has only View on Lab Requested).
+  const issuesPerm = usePermission('/lab/with-issue')
+  const canReply = canEdit || issuesPerm.canEdit || issuesPerm.isAdmin
 
   const load = useCallback(async () => {
     const r = await fetch(`/api/lab?type=issue_thread&request_id=${encodeURIComponent(requestId)}`, { cache: 'no-store' }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
@@ -268,7 +273,10 @@ export function IssuesModal({ requestId, onClose, onToggle, onAdd }: {
                 )}
 
                 {/* reply */}
-                {!solved && canEdit && (
+                {!solved && !canReply && (
+                  <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text-tertiary)' }}>View only — you can't reply here. Ask the admin for Edit on "Lab With Issue" (User Management).</div>
+                )}
+                {!solved && canReply && (
                   <div style={{ marginTop: 8 }}>
                     <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
                       <textarea rows={1} value={d.text} placeholder="Write a reply…" onChange={e => setDraft(issue.id, { text: e.target.value })}
