@@ -9,7 +9,7 @@ import { mailInFms, mailIssue, mailDispatch, mailDecision, peopleOfIndents } fro
 import { partyKey, cleanName, noLabMasterTable } from '@/lib/labMasters'
 import { labVisible, scopeLabel, type DataScope } from '@/lib/scope'
 import { userKind, addMessage, newToken, hashToken, issueContext, noIssueTable, REPLY_LINK_DAYS } from '@/lib/labIssues'
-import { indentPeopleAndParty, visibleLab, requestVisible, withDispatch, DISPATCH_LINK_DAYS, noDispatchTable, workdays, labNumberIndex, notYours, UNIT_ACTIONS, EDIT_PAGE, canEditRequests, noEditRight, CANCEL_REASONS, withOpenIssues, confirmReady, insertWithNextId, LabCtx } from '@/lib/lab/server'
+import { indentPeopleAndParty, visibleLab, requestVisible, withDispatch, DISPATCH_LINK_DAYS, noDispatchTable, workdays, labNumberIndex, notYours, UNIT_ACTIONS, EDIT_PAGE, canEditRequests, noEditRight, CANCEL_REASONS, withOpenIssues, confirmReady, insertWithNextId, LabCtx, withPartyDispatch, PARTY_MODES, noPartyTable } from '@/lib/lab/server'
 import { run as indents } from '@/lib/lab/actions/indents'
 import { run as edit } from '@/lib/lab/actions/edit'
 import { run as requests } from '@/lib/lab/actions/requests'
@@ -191,6 +191,51 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, cards })
   }
 
+  // ?type=party_candidates&id=LR-… → other lab dips of the SAME party that can go in
+  // the same parcel to the party (made, not decided, not dispatched to the party yet)
+  if (type === 'party_candidates') {
+    const rid = String(searchParams.get('id') || '')
+    const { data: me0 } = await dbSelect<any>('lab_requests', { id: `eq.${rid}`, limit: '1' }, 'id,party')
+    const r0 = me0?.[0]
+    if (!r0) return NextResponse.json({ ok: false, error: 'Request not found' }, { status: 404 })
+    const { data, error } = await dbSelectAll<any>('lab_requests', { 'fms_data->>firstSubmissionAt': 'not.is.null', 'fms_data->>labDecision': 'is.null', cancelled: 'not.is.true', party_dispatch_id: 'is.null' },
+      'id,indent_id,unit,party,quality,shade_pantone,dispatch_id,party_dispatch_id,fms_data')
+    if (error) return NextResponse.json({ ok: false, error: noPartyTable(error) }, { status: 500 })
+    const k = partyKey(r0.party)
+    const list = await withDispatch((data || []).filter((r: any) => r.id !== rid && partyKey(r.party) === k && (!vis || vis.reqOk(r))))
+    return NextResponse.json({ ok: true, data: list.map((r: any) => ({ id: r.id, shade: r.shade_pantone, quality: r.quality, unit: r.unit,
+      labNo: r.fms_data?.approvedLabNumber || (r.fms_data?.labNumbers || []).join(', '), received: r._dispatch?.received_at || null, sent: r._dispatch?.sent_at || null })) })
+  }
+
+  // ?type=party_dispatches&from&to → Lab → Dispatch to Party: every parcel sent to a party
+  // in the range (dispatch date) with its requests, and the lab dips still WAITING to go
+  // (sent by Lab, not dispatched to the party yet). Needs the page (or admin); a unit login sees its own.
+  if (type === 'party_dispatches') {
+    if (!g.user?.isAdmin && !hasPage(g.user!, ['/lab/party-dispatch'], 'view')) return NextResponse.json({ ok: false, error: "You don't have the Dispatch to Party page." }, { status: 403 })
+    const ymd = (v: string | null) => /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v! : ''
+    const from = ymd(searchParams.get('from')) || new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10)
+    const to = ymd(searchParams.get('to'))
+    const IST = 5.5 * 3600000
+    const and = [`dispatched_at.gte.${new Date(Date.parse(from + 'T00:00:00Z') - IST).toISOString()}`]
+    if (to) and.push(`dispatched_at.lt.${new Date(Date.parse(to + 'T00:00:00Z') - IST + 86400000).toISOString()}`)
+    const { data: pds, error } = await dbSelectAll<any>('lab_party_dispatches', { and: `(${and.join(',')})`, order: 'dispatched_at.desc' })
+    if (error) return NextResponse.json({ ok: false, error: noPartyTable(error) }, { status: 500 })
+    const pIds = (pds || []).map((d: any) => d.id)
+    const inR: any[] = []
+    for (let i = 0; i < pIds.length; i += 150) {
+      const { data } = await dbSelect<any>('lab_requests', { party_dispatch_id: `in.(${pIds.slice(i, i + 150).map((x: string) => `"${x}"`).join(',')})` }, 'id,indent_id,unit,party,quality,shade_pantone,party_dispatch_id,fms_data')
+      inR.push(...(data || []))
+    }
+    const okR = inR.filter((r: any) => !vis || vis.reqOk(r))
+    const parcels = (pds || []).map((d: any) => ({ ...d, requests: okR.filter((r: any) => r.party_dispatch_id === d.id).map((r: any) => ({ id: r.id, indent_id: r.indent_id, unit: r.unit, quality: r.quality, shade: r.shade_pantone,
+      labNo: r.fms_data?.approvedLabNumber || (r.fms_data?.labNumbers || []).join(', '), decision: r.fms_data?.labDecision || null })) })).filter((d: any) => d.requests.length)
+    const { data: w } = await dbSelectAll<any>('lab_requests', { dispatch_id: 'not.is.null', party_dispatch_id: 'is.null', 'fms_data->>labDecision': 'is.null', cancelled: 'not.is.true' },
+      'id,indent_id,unit,party,quality,shade_pantone,dispatch_id,party_dispatch_id,fms_data')
+    const waiting = (await withDispatch((w || []).filter((r: any) => !vis || vis.reqOk(r)))).map((r: any) => ({ id: r.id, indent_id: r.indent_id, unit: r.unit, party: r.party, quality: r.quality, shade: r.shade_pantone,
+      labNo: (r.fms_data?.labNumbers || []).join(', '), sent: r._dispatch?.sent_at || null, received: r._dispatch?.received_at || null, to: r._dispatch?.sent_to_name || null, branch: r._dispatch?.branch || null }))
+    return NextResponse.json({ ok: true, parcels, waiting })
+  }
+
   // ?type=mywork → "My work today" (E5): what is waiting on THIS person now.
   //   Lab login: every open request whose current step waits on Lab, grouped by step.
   //   Unit / party / branch login (Data access): issues to answer, parcels to confirm, recent decisions.
@@ -233,6 +278,8 @@ export async function GET(req: NextRequest) {
       push('answer', 'Lab issues waiting for your reply', '/lab/with-issue', waiting.map((i: any) => { const r = open.find((x: any) => x.id === i.request_id); return item(r, null, i.id) }))
       push('receive', 'Lab dips sent to you — tap Received when they arrive', '/lab/submitted',
         open.filter((r: any) => r._dispatch && !r._dispatch.received_at).map((r: any) => item(r, null, `${r._dispatch.id} · sent ${String(r._dispatch.sent_at).slice(0, 10).split('-').reverse().join('/')}`)))
+      push('party', 'Lab dips received — send them to the party (🚚 Dispatch to Party)', '/lab/party-dispatch',
+        open.filter((r: any) => r._dispatch && !r._party && 'party_dispatch_id' in r).map((r: any) => item(r, null, r._dispatch.received_at ? `received ${String(r._dispatch.received_at).slice(0, 10).split('-').reverse().join('/')}` : 'sent by Lab')))
       const since = new Date(now - 3 * 86400000).toISOString()
       const { data: dec } = await dbSelect<any>('lab_requests', { 'fms_data->>labDecisionAt': `gte.${since}`, order: 'created_at.desc', limit: '100' }, 'id,indent_id,unit,party,shade_pantone,fms_data')
       push('decided', 'Approved / rejected in the last 3 days', '/lab/approval',
@@ -349,6 +396,10 @@ export async function POST(req: NextRequest) {
     }
     if ((action === 'edit_request' || action === 'cancel_request') && !(await requestVisible(sc, String(id || '')))) return notYours()
     if (action === 'reopen_indent' && !vis!.indents.has(String(id))) return notYours()
+    if (action === 'party_dispatch' || action === 'undo_party_dispatch') {
+      const all = [String(id || ''), ...(action === 'party_dispatch' && Array.isArray(payload.alsoIds) ? payload.alsoIds.map(String) : [])].filter(Boolean)
+      for (const x of all) if (!(await requestVisible(sc, x))) return notYours()
+    }
     if (action === 'create_request') {
       if (payload.isRecheck) return NextResponse.json({ ok: false, error: 'Only Lab can do this.' }, { status: 403 })
       if (!vis!.indents.has(String(payload.indentId))) return notYours()

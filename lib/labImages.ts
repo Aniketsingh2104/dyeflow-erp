@@ -11,7 +11,7 @@ const MAX = 5 * 1024 * 1024
 const TYPES: Record<string, string> = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png' }
 const auth = () => ({ apikey: SUPABASE_API_KEY, Authorization: `Bearer ${SUPABASE_API_KEY}` })
 
-export async function uploadLabImage(file: File | null | string, folder: 'indents' | 'issues'): Promise<{ path?: string; error?: string }> {
+export async function uploadLabImage(file: File | null | string, folder: 'indents' | 'issues' | 'party'): Promise<{ path?: string; error?: string }> {
   if (!file || typeof file === 'string') return { error: 'No image received.' }
   const ext = TYPES[file.type]
   if (!ext) return { error: 'Only JPG, PNG or WebP images.' }

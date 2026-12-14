@@ -102,6 +102,7 @@ export function requestExportRow(r: Row, indent?: Row) {
     '1st Submission': dmyT(fd.firstSubmissionAt), 'Lab Numbers': (fd.labNumbers || []).join(', '),
     'Parcel': r._dispatch?.id || '', 'Sent': dmyT(r._dispatch?.sent_at), 'Sent by': [r._dispatch?.mode, r._dispatch?.courier, r._dispatch?.docket_no].filter(Boolean).join(' · '),
     'Received': dmyT(r._dispatch?.received_at),
+    'To party': r._party?.id || '', 'To party on': dmyT(r._party?.dispatched_at), 'To party by': [r._party?.mode, r._party?.courier, r._party?.docket_no].filter(Boolean).join(' · '),
     'Decision': fd.labDecision || '', 'Approved Lab No': fd.approvedLabNumber || '', 'Decision Date': dmyT(fd.labDecisionAt || fd.labApprovalAt),
   }
 }

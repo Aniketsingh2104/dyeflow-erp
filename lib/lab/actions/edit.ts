@@ -14,7 +14,7 @@ import { mailInFms, mailIssue, mailDispatch, mailDecision, peopleOfIndents } fro
 import { partyKey, cleanName, noLabMasterTable } from '@/lib/labMasters'
 import { labVisible, scopeLabel, type DataScope } from '@/lib/scope'
 import { userKind, addMessage, newToken, hashToken, issueContext, noIssueTable, REPLY_LINK_DAYS } from '@/lib/labIssues'
-import { indentPeopleAndParty, visibleLab, requestVisible, withDispatch, DISPATCH_LINK_DAYS, noDispatchTable, workdays, labNumberIndex, notYours, UNIT_ACTIONS, EDIT_PAGE, canEditRequests, noEditRight, CANCEL_REASONS, withOpenIssues, confirmReady, insertWithNextId, LabCtx } from '@/lib/lab/server'
+import { indentPeopleAndParty, visibleLab, requestVisible, withDispatch, DISPATCH_LINK_DAYS, noDispatchTable, workdays, labNumberIndex, notYours, UNIT_ACTIONS, EDIT_PAGE, canEditRequests, noEditRight, CANCEL_REASONS, withOpenIssues, confirmReady, insertWithNextId, LabCtx, withPartyDispatch, PARTY_MODES, noPartyTable } from '@/lib/lab/server'
 
 export async function run(c: LabCtx): Promise<Response | null> {
   const { req, g0, action, id, payload, me, sc } = c

@@ -47,7 +47,7 @@ export default function LabFmsPage() {
   const [settings, setSettings] = useState<Record<string, string>>({
     delivery_date_days: '1', fabric_received_days: '1', first_submission_days: '1', lab_approval_days: '1',
     requested_overdue_days: '2', issue_reply_overdue_days: '1',
-    dispatch_days: '1', dispatch_receive_days: '3', liquor_ratio: '8',
+    dispatch_days: '1', dispatch_receive_days: '3', party_dispatch_days: '1', liquor_ratio: '8',
   })
   const [loading,  setLoading]  = useState(true)
   const [toast,    setToast]    = useState('')
@@ -207,7 +207,7 @@ export default function LabFmsPage() {
   }
 
   const saveSettings = async () => {
-    const keys = ['fabric_received_days', 'delivery_date_days', 'first_submission_days', 'lab_approval_days', 'requested_overdue_days', 'issue_reply_overdue_days', 'dispatch_days', 'dispatch_receive_days', 'liquor_ratio']
+    const keys = ['fabric_received_days', 'delivery_date_days', 'first_submission_days', 'lab_approval_days', 'requested_overdue_days', 'issue_reply_overdue_days', 'dispatch_days', 'dispatch_receive_days', 'party_dispatch_days', 'liquor_ratio']
     const val = (k: string) => k === 'liquor_ratio' ? String(Math.max(1, parseFloat(settingsDraft[k]) || 8)) : String(Math.max(0, parseInt(settingsDraft[k]) || 0))
     for (const k of keys) {
       const v = val(k)
@@ -277,7 +277,8 @@ export default function LabFmsPage() {
         <span>1st Submission = Delivery Date + {settings.first_submission_days}d</span>
         <span>Sent = Submission + {settings.dispatch_days}d</span>
         <span>Received = Sent + {settings.dispatch_receive_days}d</span>
-        <span>Lab Approval = Received (or Sent + {settings.dispatch_receive_days}d) + {settings.lab_approval_days}d</span>
+        <span>To party = Received + {settings.party_dispatch_days}d</span>
+        <span>Lab Approval = To party (or Received) + {settings.lab_approval_days}d</span>
         {isAdmin && <button className="small" style={{ marginLeft: 'auto' }} onClick={() => { setSettingsDraft({ ...settings }); setSettingsOpen(true) }}>⚙ Settings</button>}
       </div>
 
@@ -294,6 +295,7 @@ export default function LabFmsPage() {
               ['issue_reply_overdue_days', 'PC: Issue overdue', 'last message +'],
               ['dispatch_days', '5. Lab dip sent', '1st Submission +'],
               ['dispatch_receive_days', '6. Received by branch', 'Sent +'],
+              ['party_dispatch_days', '7. Dispatched to party', 'Received +'],
               ['liquor_ratio', 'Recipe cost: liquor ratio', '1 :'],
             ] as [string, string, string][]).map(([k, label, rule]) => (
               <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 13 }}>

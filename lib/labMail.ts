@@ -128,8 +128,11 @@ export async function mailMorningSummaries(): Promise<{ sent: number; skipped: s
   const dIds = [...new Set((rq || []).map((r: any) => r.dispatch_id).filter(Boolean))] as string[]
   const { data: ds } = dIds.length ? await dbSelect<any>('lab_dispatches', { id: q(dIds) }, 'id,sent_at,received_at') : { data: [] as any[] }
   const dmap = new Map((ds || []).map((d: any) => [d.id, d]))
+  const pIds = [...new Set((rq || []).map((r: any) => r.party_dispatch_id).filter(Boolean))] as string[]
+  const { data: pds } = pIds.length ? await dbSelect<any>('lab_party_dispatches', { id: q(pIds) }, 'id,dispatched_at') : { data: [] as any[] }
+  const pmap = new Map((pds || []).map((d: any) => [d.id, d]))
   const byUnit = new Map<string, any[]>()
-  for (const r of rq || []) { const k = String(r.unit || '').trim().toLowerCase(); if (!byUnit.has(k)) byUnit.set(k, []); byUnit.get(k)!.push({ ...r, _dispatch: r.dispatch_id ? dmap.get(r.dispatch_id) || null : null }) }
+  for (const r of rq || []) { const k = String(r.unit || '').trim().toLowerCase(); if (!byUnit.has(k)) byUnit.set(k, []); byUnit.get(k)!.push({ ...r, _dispatch: r.dispatch_id ? dmap.get(r.dispatch_id) || null : null, _party: r.party_dispatch_id ? pmap.get(r.party_dispatch_id) || null : null }) }
   let sent = 0
   const now = Date.now()
   for (const [unit, list] of byUnit) {

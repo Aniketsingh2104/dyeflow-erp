@@ -57,6 +57,7 @@ export async function requestVisible(sc: DataScope | null, requestId: string): P
 // each request's parcel (lab_dispatches) → r._dispatch, for the planned dates
 // (lib/labPlan.ts) and the Lab Submitted page. Quietly nothing before section 34.
 export async function withDispatch(rows: any[]): Promise<any[]> {
+  rows = await withPartyDispatch(rows)
   const ids = [...new Set(rows.map(r => r.dispatch_id).filter(Boolean))] as string[]
   if (!ids.length) return rows
   const { data } = await dbSelect<any>('lab_dispatches', { id: `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})` },
@@ -64,6 +65,17 @@ export async function withDispatch(rows: any[]): Promise<any[]> {
   const m = new Map((data || []).map((d: any) => [d.id, d]))
   return rows.map(r => r.dispatch_id ? { ...r, _dispatch: m.get(r.dispatch_id) || null } : r)
 }
+// each request's dispatch to the party (lab_party_dispatches, section 36) → r._party
+export async function withPartyDispatch(rows: any[]): Promise<any[]> {
+  const ids = [...new Set(rows.map(r => r.party_dispatch_id).filter(Boolean))] as string[]
+  if (!ids.length) return rows
+  const { data } = await dbSelect<any>('lab_party_dispatches', { id: `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})` })
+  const m = new Map((data || []).map((d: any) => [d.id, d]))
+  return rows.map(r => r.party_dispatch_id ? { ...r, _party: m.get(r.party_dispatch_id) || null } : r)
+}
+export const PARTY_MODES = ['Courier', 'Transport', 'By hand', 'Own staff', 'Other']
+export const noPartyTable = (e: string) => /lab_party_dispatches|party_dispatch_id/i.test(e) && /(does not exist|not find|schema cache|column)/i.test(e)
+  ? 'Dispatch to Party is not set up yet — run dyeflow-section36-lab-dispatch-to-party.sql in Supabase first.' : e
 export const DISPATCH_LINK_DAYS = 30
 export const noDispatchTable = (e: string) => /lab_dispatches|dispatch_id/i.test(e) && /(does not exist|not find|schema cache|column)/i.test(e)
   ? 'Lab dip dispatch is not set up yet — run dyeflow-section34-mail-and-lab-dispatch.sql in Supabase first.' : e
@@ -92,7 +104,7 @@ export async function labNumberIndex() {
 }
 export const notYours = () => NextResponse.json({ ok: false, error: 'This is outside your data access (unit / party / branch).' }, { status: 403 })
 // what a restricted (unit / party / branch) login may do in Lab; everything else is Lab's work
-export const UNIT_ACTIONS = ['create_indent', 'update_indent', 'create_request', 'create_requests', 'post_message', 'mark_received', 'edit_request', 'cancel_request', 'reopen_indent']
+export const UNIT_ACTIONS = ['create_indent', 'update_indent', 'create_request', 'create_requests', 'post_message', 'mark_received', 'edit_request', 'cancel_request', 'reopen_indent', 'party_dispatch', 'undo_party_dispatch']
 // A4: who may edit / cancel requests and edit / reopen indents (only before Lab FMS):
 // User Management → "Lab — edit / cancel requests" (Edit), or an admin
 export const EDIT_PAGE = '/lab/edit-requests'

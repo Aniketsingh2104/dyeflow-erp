@@ -1,7 +1,7 @@
 /**
  * /api/lab/image — Lab images (private bucket 'lab-images', lib/labImages.ts).
  *
- * POST  multipart: file, folder? ('indents' default | 'issues')  → { ok, path }   (Edit on Lab)
+ * POST  multipart: file, folder? ('indents' default | 'issues' | 'party' = courier slip)  → { ok, path }   (Edit on Lab)
  * GET   ?path=indents/… | issues/…  → the image (any signed-in staff user)
  */
 import { NextRequest, NextResponse } from 'next/server'
@@ -12,7 +12,8 @@ import { okImagePath } from '@/lib/labIssues'
 export async function POST(req: NextRequest) {
   { const g = await guard(req, 'lab', 'upload_image'); if (g.deny) return g.deny }
   const form = await req.formData().catch(() => null)
-  const folder = form?.get('folder') === 'issues' ? 'issues' : 'indents'
+  const f = form?.get('folder')
+  const folder = f === 'issues' ? 'issues' : f === 'party' ? 'party' : 'indents'
   const r = await uploadLabImage(form?.get('file') as any, folder)
   if (r.error) return NextResponse.json({ ok: false, error: r.error }, { status: 400 })
   return NextResponse.json({ ok: true, path: r.path })

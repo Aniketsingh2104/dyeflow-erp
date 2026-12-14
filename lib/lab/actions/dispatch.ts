@@ -14,7 +14,7 @@ import { mailInFms, mailIssue, mailDispatch, mailDecision, peopleOfIndents } fro
 import { partyKey, cleanName, noLabMasterTable } from '@/lib/labMasters'
 import { labVisible, scopeLabel, type DataScope } from '@/lib/scope'
 import { userKind, addMessage, newToken, hashToken, issueContext, noIssueTable, REPLY_LINK_DAYS } from '@/lib/labIssues'
-import { indentPeopleAndParty, visibleLab, requestVisible, withDispatch, DISPATCH_LINK_DAYS, noDispatchTable, workdays, labNumberIndex, notYours, UNIT_ACTIONS, EDIT_PAGE, canEditRequests, noEditRight, CANCEL_REASONS, withOpenIssues, confirmReady, insertWithNextId, LabCtx } from '@/lib/lab/server'
+import { indentPeopleAndParty, visibleLab, requestVisible, withDispatch, DISPATCH_LINK_DAYS, noDispatchTable, workdays, labNumberIndex, notYours, UNIT_ACTIONS, EDIT_PAGE, canEditRequests, noEditRight, CANCEL_REASONS, withOpenIssues, confirmReady, insertWithNextId, LabCtx, withPartyDispatch, PARTY_MODES, noPartyTable } from '@/lib/lab/server'
 
 export async function run(c: LabCtx): Promise<Response | null> {
   const { req, g0, action, id, payload, me, sc } = c
@@ -116,6 +116,79 @@ export async function run(c: LabCtx): Promise<Response | null> {
     if (!(left || []).length) await dbDelete('lab_dispatches', { id: did })
     await auditLog({ action: 'lab_unsend', entity_type: 'lab_request', entity_id: r.id, old_value: did, note: (left || []).length ? `parcel ${did} kept for ${(left || []).map((x: any) => x.id).join(', ')}` : `parcel ${did} removed (empty)` })
     return NextResponse.json({ ok: true, parcelRemoved: !(left || []).length })
+  }
+
+  // ── Dispatch to Party (section 36) ──────────────────────────────────────
+  // party_dispatch { id, alsoIds[], date (YYYY-MM-DD, today … 7 days back), mode, courier,
+  //   docketNo, cards, contact, remark, slipImage }: the unit (or Lab for it) sends the
+  //   lab dip(s) on to the party — requests of ONE party, 1st Submission done, no decision,
+  //   not dispatched yet. A lab dip not yet marked Received is marked Received now.
+  if (action === 'party_dispatch') {
+    const ids: string[] = [...new Set([String(id || ''), ...(Array.isArray(payload.alsoIds) ? payload.alsoIds : []).map(String)].filter(Boolean))]
+    const mode = String(payload.mode || '')
+    if (!ids.length) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    if (!PARTY_MODES.includes(mode)) return NextResponse.json({ ok: false, error: 'Choose how it is sent.' }, { status: 400 })
+    if ((mode === 'Courier' || mode === 'Transport') && !String(payload.courier || '').trim()) return NextResponse.json({ ok: false, error: `Type the ${mode.toLowerCase()} name.` }, { status: 400 })
+    const todayIST = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10)
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.date || '')) ? String(payload.date) : todayIST
+    if (day > todayIST) return NextResponse.json({ ok: false, error: 'The dispatch date can\'t be in the future.' }, { status: 400 })
+    if (Date.parse(todayIST) - Date.parse(day) > 7 * 86400000) return NextResponse.json({ ok: false, error: 'The dispatch date can be at most 7 days back.' }, { status: 400 })
+    const at = day === todayIST ? new Date().toISOString() : new Date(Date.parse(day + 'T12:00:00+05:30')).toISOString()
+    const slip = String(payload.slipImage || '')
+    if (slip && !/^party\/[0-9a-f-]{36}\.(webp|jpg|png)$/.test(slip)) return NextResponse.json({ ok: false, error: 'Bad slip photo.' }, { status: 400 })
+    const { data: rs, error: e1 } = await dbSelect<any>('lab_requests', { id: `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})` }, 'id,indent_id,unit,party,cancelled,dispatch_id,party_dispatch_id,fms_data')
+    if (e1) return NextResponse.json({ ok: false, error: noPartyTable(e1) }, { status: 500 })
+    const found = rs || []
+    const miss = ids.find(x => !found.some((r: any) => r.id === x))
+    if (miss) return NextResponse.json({ ok: false, error: `${miss} not found.` }, { status: 404 })
+    for (const r of found) {
+      if (r.cancelled) return NextResponse.json({ ok: false, error: `${r.id} is cancelled.` }, { status: 400 })
+      if (!r.fms_data?.firstSubmissionAt) return NextResponse.json({ ok: false, error: `${r.id}: the lab dip is not made yet (1st Submission).` }, { status: 400 })
+      if (r.fms_data?.labDecision) return NextResponse.json({ ok: false, error: `${r.id} is already ${r.fms_data.labDecision}.` }, { status: 400 })
+      if (r.party_dispatch_id) return NextResponse.json({ ok: false, error: `${r.id} was already dispatched to the party (${r.party_dispatch_id}).` }, { status: 409 })
+    }
+    if (new Set(found.map((r: any) => partyKey(r.party))).size > 1) return NextResponse.json({ ok: false, error: 'One parcel goes to one party — the requests are for different parties.' }, { status: 400 })
+    const people = await peopleOfIndents(found.map((r: any) => r.indent_id))
+    const p0 = people.get(found[0].indent_id)
+    const text = (v: any, n = 200) => String(v ?? '').trim().slice(0, n) || null
+    const { error, id: pid } = await insertWithNextId('lab_party_dispatches', 'PD-', 4, {
+      dispatched_at: at, mode, courier: text(payload.courier, 120), docket_no: text(payload.docketNo, 80),
+      cards: parseInt(payload.cards) > 0 ? parseInt(payload.cards) : null, party: found[0].party || null,
+      contact_person: text(payload.contact, 120), remark: text(payload.remark, 500), slip_image: slip || null,
+      unit: [...new Set(found.map((r: any) => r.unit).filter(Boolean))].join(', ') || null, branch: p0?.branch || null, created_by: me,
+    })
+    if (error) return NextResponse.json({ ok: false, error: noPartyTable(error) }, { status: 500 })
+    const { data: upd, error: e2 } = await sb<any[]>('/lab_requests', { method: 'PATCH',
+      params: { id: `in.(${ids.map(x => `"${x.replace(/"/g, '')}"`).join(',')})`, party_dispatch_id: 'is.null', select: 'id,dispatch_id' }, body: JSON.stringify({ party_dispatch_id: pid }) })
+    if (e2) return NextResponse.json({ ok: false, error: noPartyTable(e2) }, { status: 500 })
+    const put = Array.isArray(upd) ? upd : []
+    if (!put.length) { await dbDelete('lab_party_dispatches', { id: pid }); return NextResponse.json({ ok: false, error: 'These lab dips were just dispatched by someone else — refresh the page.' }, { status: 409 }) }
+    // they clearly have it: a lab dip not yet confirmed Received is marked Received now
+    const dids = [...new Set(put.map((r: any) => r.dispatch_id).filter(Boolean))] as string[]
+    if (dids.length) await sb('/lab_dispatches', { method: 'PATCH', params: { id: `in.(${dids.map(x => `"${x}"`).join(',')})`, received_at: 'is.null' },
+      body: JSON.stringify({ received_at: at, received_by: me, received_via: 'erp' }), headers: { Prefer: 'return=minimal' } })
+    await auditLog({ action: 'lab_party_dispatch', entity_type: 'lab_party_dispatch', entity_id: pid,
+      new_value: `${put.map((r: any) => r.id).join(', ')} → ${found[0].party || '?'} · ${mode}${payload.courier ? ' ' + payload.courier : ''}${payload.docketNo ? ' ' + payload.docketNo : ''}`.slice(0, 300) })
+    return NextResponse.json({ ok: true, id: pid, ids: put.map((r: any) => r.id), at, by: me })
+  }
+
+  // undo_party_dispatch { id }: a wrong entry — this request only goes back to
+  // "not dispatched"; an empty parcel is removed. Not once approved / rejected.
+  if (action === 'undo_party_dispatch') {
+    const { data: rs, error: e1 } = await dbSelect<any>('lab_requests', { id: `eq.${String(id || '')}`, limit: '1' }, 'id,party_dispatch_id,fms_data')
+    if (e1) return NextResponse.json({ ok: false, error: noPartyTable(e1) }, { status: 500 })
+    const r = rs?.[0]
+    if (!r) return NextResponse.json({ ok: false, error: 'Request not found.' }, { status: 404 })
+    if (!r.party_dispatch_id) return NextResponse.json({ ok: true, already: true })
+    if (r.fms_data?.labDecision) return NextResponse.json({ ok: false, error: `${r.id} is already ${r.fms_data.labDecision} — the dispatch can't be undone.` }, { status: 409 })
+    const pid = r.party_dispatch_id
+    const { error } = await sb('/lab_requests', { method: 'PATCH', params: { id: `eq.${r.id}`, party_dispatch_id: `eq.${pid}` }, body: JSON.stringify({ party_dispatch_id: null }), headers: { Prefer: 'return=minimal' } })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    const { data: left } = await dbSelect<any>('lab_requests', { party_dispatch_id: `eq.${pid}` }, 'id')
+    if (!(left || []).length) await dbDelete('lab_party_dispatches', { id: pid })
+    await auditLog({ action: 'lab_party_dispatch_undo', entity_type: 'lab_request', entity_id: r.id, old_value: pid,
+      note: (left || []).length ? `parcel ${pid} kept for ${(left || []).map((x: any) => x.id).join(', ')}` : `parcel ${pid} removed (empty)` })
+    return NextResponse.json({ ok: true })
   }
 
   // the "received" link again (to share on WhatsApp) — the same link as in the mail

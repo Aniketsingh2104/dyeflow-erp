@@ -18,7 +18,7 @@ function canViewPath(item: NavItem, userPerms: Record<string, any> | null, admin
   return pageAccess(userPerms, item.aliases?.length ? item.aliases : [item.path], false).view
 }
 
-const LAB_ANY = ['/lab/indent', '/lab/requested', '/lab/rechecked', '/lab/inhouse-recheck', '/lab/fms', '/lab/submitted', '/lab/approval', '/lab/receipe', '/lab/with-issue', '/lab/pc-lab', '/lab/report']
+const LAB_ANY = ['/lab/indent', '/lab/requested', '/lab/rechecked', '/lab/inhouse-recheck', '/lab/fms', '/lab/submitted', '/lab/approval', '/lab/receipe', '/lab/with-issue', '/lab/pc-lab', '/lab/report', '/lab/party-dispatch']
 interface NavItem  { name: string; path: string; adminOnly?: boolean; aliases?: string[]; header?: boolean; open?: boolean }
 interface NavSection { label: string; items: NavItem[] }
 
@@ -251,6 +251,7 @@ export default function Navigation() {
         { name: 'InHouse Lab Recheck', path: '/lab/inhouse-recheck' },
         { name: 'FMS', path: '/lab/fms' },
         { name: 'Lab Submitted', path: '/lab/submitted' },
+        { name: '🚚 Dispatch to Party', path: '/lab/party-dispatch' },
         { name: 'Approved Lab', path: '/lab/approval' },
         { name: 'Lab Receipe', path: '/lab/receipe' },
         { name: 'Lab With Issue', path: '/lab/with-issue' },

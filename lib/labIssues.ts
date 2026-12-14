@@ -18,7 +18,7 @@ export const hashToken = (t: string) => crypto.createHash('sha256').update(t).di
 export const newToken = () => crypto.randomBytes(24).toString('base64url')
 export const noIssueTable = (e: string) => /lab_issue_messages|reply_token|status|raised_by/i.test(e) && /(does not exist|not find|schema cache|column)/i.test(e)
   ? 'Issue replies are not set up yet — run dyeflow-section32-lab-issue-replies.sql in Supabase first.' : e
-export const okImagePath = (p: string) => /^(indents|issues)\/[0-9a-f-]{36}\.(webp|jpg|png)$/.test(p)
+export const okImagePath = (p: string) => /^(indents|issues|party)\/[0-9a-f-]{36}\.(webp|jpg|png)$/.test(p)
 
 /** ERP user → 'lab' or 'unit' */
 export async function userKind(uid: string): Promise<{ username: string; kind: 'lab' | 'unit'; isAdmin: boolean }> {

@@ -13,6 +13,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { labApi, labPost, StatCard, fmtDateTime, genRequestId , ScopeTag, useMyScope, LabRefresh } from '../_shared'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
+import PartyDispatchModal from '../_partyDispatch'
 import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 
 export default function LabSubmittedPage() {
@@ -53,6 +54,15 @@ export default function LabSubmittedPage() {
   const openSend = (r: any) => {
     if (!canSend(r)) return
     setSendForm({ mode: '', courier: '', docketNo: '', cards: '1', remark: '' }); setSendMsg(''); setSendModal([r])
+  }
+  // 🚚 Dispatch to party (unit, or Lab for it) — after the lab dip reached the branch
+  const [partyModal, setPartyModal] = useState<any>(null)
+  const canParty = (r: any) => !!r._dispatch && !r.fms_data?.labDecision && !r.cancelled && 'party_dispatch_id' in r && !r.party_dispatch_id
+  const undoParty = async (r: any) => {
+    if (!confirm(`Undo the dispatch to the party of ${r.id} (${r.party_dispatch_id})? It goes back to "not sent to party".`)) return
+    const res = await labPost({ action: 'undo_party_dispatch', id: r.id })
+    if (!res.ok) { alert('Not undone: ' + (res.error || '')); return }
+    showToast(`✓ ${r.id}: dispatch to party undone`); load(true)
   }
   // ↺ Unsend on the row: a wrong click — back to "Not sent yet" (only this request)
   const unsend = async (r: any) => {
@@ -284,7 +294,16 @@ export default function LabSubmittedPage() {
                             {!myScope && !fd.labDecision && <button className="xs" onClick={() => shareAgain(d)} title="The same link as in the mail — share it on WhatsApp">🔗 Link</button>}
                             {!myScope && !fd.labDecision && <button className="xs danger" onClick={() => unsend(r)} title="Sent by a wrong click — back to Not sent yet">↺ Unsend</button>}
                           </div>}
-                      {d.received_at && !myScope && !fd.labDecision && <button className="xs danger" style={{ marginTop: 3 }} onClick={() => unsend(r)} title="Sent by a wrong click — back to Not sent yet">↺ Unsend</button>}
+                      {d.received_at && !myScope && !fd.labDecision && !r._party && <button className="xs danger" style={{ marginTop: 3 }} onClick={() => unsend(r)} title="Sent by a wrong click — back to Not sent yet">↺ Unsend</button>}
+                      {r._party ? (
+                        <div style={{ marginTop: 4, paddingTop: 4, borderTop: '1px dashed var(--border-light)' }} title={r._party.created_by ? `entered by ${r._party.created_by}` : undefined}>
+                          <div style={{ color: '#1D4ED8', fontWeight: 700 }}>🚚 To party · {r._party.id} · {fmtDateTime(r._party.dispatched_at)}</div>
+                          <div style={{ color: 'var(--text-secondary)' }}>{[r._party.mode, r._party.courier, r._party.docket_no].filter(Boolean).join(' · ')}</div>
+                          {!fd.labDecision && <button className="xs" style={{ marginTop: 3 }} onClick={() => undoParty(r)} title="A wrong entry — back to not sent to party">↺ Undo dispatch</button>}
+                        </div>
+                      ) : canParty(r) && (
+                        <button className="xs primary" style={{ marginTop: 4, background: '#1D4ED8', borderColor: '#1D4ED8' }} onClick={() => setPartyModal(r)}>🚚 Dispatch to party</button>
+                      )}
                     </> })() : fd.labDecision ? <span style={{ color: 'var(--text-tertiary)' }}>-</span>
                       : 'dispatch_id' in r ? <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                           <span style={{ color: '#B45309', fontWeight: 700 }}>Not sent yet</span>
@@ -324,6 +343,9 @@ export default function LabSubmittedPage() {
           </table>
         )}
       </div>
+
+      {partyModal && <PartyDispatchModal request={partyModal} onClose={() => setPartyModal(null)}
+        onSaved={res => { setPartyModal(null); showToast(`✓ ${res.id}: ${res.ids.join(', ')} dispatched to the party`); load(true) }} />}
 
       {/* Send lab dips — one parcel to one person */}
       {sendModal && (() => { const i = indentById(sendModal[0].indent_id); return (

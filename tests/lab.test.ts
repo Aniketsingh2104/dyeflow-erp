@@ -80,8 +80,15 @@ test('stage: lab dip sent / received / decided', () => {
   assert.match(t.stage, /receipt not confirmed/); assert.equal(t.waitingOn, 'Rahul')
   assert.equal(ist(t.planned), '2026-12-12T10:30')                                  // Wed + 3 working days
   const rec = { ...sent, _dispatch: { ...sent._dispatch, received_at: '2026-12-11T05:00:00Z' } }
-  assert.match(currentTask(rec, [], st, wd)!.stage, /Approval/)
+  assert.match(currentTask(rec, [], st, wd)!.stage, /Approval/)                         // rows from before Dispatch to Party
   assert.equal(ist(plannedDates(rec, st, wd).approval), '2026-12-12T10:30')           // received + 1
+  const recP = { ...rec, party_dispatch_id: null }
+  const tp = currentTask(recP, [], { ...st, party_dispatch_days: '1' }, wd)!
+  assert.equal(tp.stage, 'Not dispatched to party'); assert.equal(tp.waitingOn, 'Rahul')
+  assert.equal(ist(tp.planned), '2026-12-12T10:30')                                   // received Fri + 1 working day
+  const party = { ...recP, party_dispatch_id: 'PD-1', _party: { dispatched_at: '2026-12-14T05:00:00Z' } }
+  assert.match(currentTask(party, [], st, wd)!.stage, /Approval/)
+  assert.equal(ist(plannedDates(party, st, wd).approval), '2026-12-15T10:30')         // approval counts from the dispatch to the party
   assert.equal(currentTask({ ...rec, fms_data: { ...rec.fms_data, labDecision: 'approved' } }, [], st, wd), null)
   assert.equal(currentTask({ ...base, cancelled: true }, [], st, wd), null)
   // rows from before dispatch existed (no dispatch_id field) keep the old rule

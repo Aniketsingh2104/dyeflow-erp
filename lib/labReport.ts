@@ -19,7 +19,7 @@ const num = (v: any, d: number) => { const n = parseInt(v); return isNaN(n) ? d 
 const inList = (ids: string[]) => `in.(${ids.map(x => `"${String(x).replace(/"/g, '')}"`).join(',')})`
 
 export interface ReportFilter { from: string; to: string; unit?: string; branch?: string; party?: string }
-export const STEPS = ['Check-in (Sample + Parameters)', 'Greige fabric received', 'Chart No + Delivery Date', '1st Submission', 'Lab dip sent', 'Received by branch', 'Approve / Reject'] as const
+export const STEPS = ['Check-in (Sample + Parameters)', 'Greige fabric received', 'Chart No + Delivery Date', '1st Submission', 'Lab dip sent', 'Received by branch', 'Dispatched to party', 'Approve / Reject'] as const
 
 type StepHit = { id: string; hours: number; lateHours: number | null; by: string | null }
 
@@ -50,6 +50,13 @@ export async function buildReport(f: ReportFilter, reqOk?: (r: any) => boolean) 
     for (const d of data || []) dmap.set(d.id, d)
   }
   rq = rq.map((r: any) => ({ ...r, _dispatch: r.dispatch_id ? dmap.get(r.dispatch_id) || null : null }))
+  const pIds = [...new Set(rq.map((r: any) => r.party_dispatch_id).filter(Boolean))] as string[]
+  const pmap = new Map<string, any>()
+  for (let i = 0; i < pIds.length; i += 150) {
+    const { data } = await dbSelect<any>('lab_party_dispatches', { id: inList(pIds.slice(i, i + 150)) })
+    for (const d of data || []) pmap.set(d.id, d)
+  }
+  rq = rq.map((r: any) => ({ ...r, _party: r.party_dispatch_id ? pmap.get(r.party_dispatch_id) || null : null }))
   const rIds = rq.map((r: any) => r.id)
   const issues: any[] = []
   for (let i = 0; i < rIds.length; i += 150) {
@@ -79,7 +86,8 @@ export async function buildReport(f: ReportFilter, reqOk?: (r: any) => boolean) 
     if (fd.chartNumber && fd.deliveryDate) hit(STEPS[2], r, fd.fabricRequired === 'Yes' ? fd.fabricReceivedAt : r.confirmed_at, fd.deliveryDateEnteredAt, pl.delivery, fd.deliveryDateBy || fd.chartNumberBy)
     hit(STEPS[3], r, fd.deliveryDateEnteredAt, fd.firstSubmissionAt, pl.submission, fd.firstSubmissionBy)
     if (d) { hit(STEPS[4], r, fd.firstSubmissionAt, d.sent_at, pl.sent, d.sent_by); hit(STEPS[5], r, d.sent_at, d.received_at, pl.received, d.received_by) }
-    if (fd.labDecision) hit(STEPS[6], r, d?.received_at || d?.sent_at || fd.firstSubmissionAt, fd.labDecisionAt || fd.labApprovalAt, pl.approval, fd.labDecisionBy || fd.labApprovalBy)
+    if (r._party && d?.received_at) hit(STEPS[6], r, d.received_at, r._party.dispatched_at, pl.toParty, r._party.created_by)
+    if (fd.labDecision) hit(STEPS[7], r, r._party?.dispatched_at || d?.received_at || d?.sent_at || fd.firstSubmissionAt, fd.labDecisionAt || fd.labApprovalAt, pl.approval, fd.labDecisionBy || fd.labApprovalBy)
   }
   const avg = (xs: number[]) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null
   const stepRows = STEPS.map(s => {

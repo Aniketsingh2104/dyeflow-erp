@@ -9,8 +9,10 @@
  *   1st Submission  = Delivery Date + first_submission_days
  *   Lab dip sent    = 1st Submission actual + dispatch_days
  *   Received        = Sent + dispatch_receive_days            (the branch taps "Received")
- *   Lab Approval    = Received (else Sent + dispatch_receive_days, else 1st Submission) + lab_approval_days
- * The request's parcel (lab_dispatches) comes on r._dispatch = { sent_at, received_at }.
+ *   To party        = Received + party_dispatch_days               (the unit sends it on — Dispatch to Party)
+ *   Lab Approval    = Dispatched to party (else Received, else Sent + dispatch_receive_days, else 1st Submission) + lab_approval_days
+ * The request's parcel (lab_dispatches) comes on r._dispatch = { sent_at, received_at },
+ * its dispatch to the party (lab_party_dispatches) on r._party = { dispatched_at }.
  * Before Lab FMS:
  *   pending on Lab Requested → overdue after requested_overdue_days
  *   open issue with no new message → overdue after issue_reply_overdue_days
@@ -47,7 +49,9 @@ export function plannedDates(r: any, settings: Record<string, string>, wd: WorkD
     submission: fd.deliveryDate ? addWork(fd.deliveryDate, num(settings.first_submission_days, 1), wd) : null,
     sent: fd.firstSubmissionAt ? addWork(fd.firstSubmissionAt, num(settings.dispatch_days, 1), wd) : null,
     received: r._dispatch?.sent_at ? addWork(r._dispatch.sent_at, num(settings.dispatch_receive_days, 3), wd) : null,
+    toParty: r._dispatch?.received_at ? addWork(r._dispatch.received_at, num(settings.party_dispatch_days, 1), wd) : null,
     approval: !fd.firstSubmissionAt ? null
+      : r._party?.dispatched_at ? addWork(r._party.dispatched_at, num(settings.lab_approval_days, 1), wd)
       : r._dispatch?.received_at ? addWork(r._dispatch.received_at, num(settings.lab_approval_days, 1), wd)
       : r._dispatch?.sent_at ? addWork(addWork(r._dispatch.sent_at, num(settings.dispatch_receive_days, 3), wd), num(settings.lab_approval_days, 1), wd)
       : addWork(fd.firstSubmissionAt, num(settings.lab_approval_days, 1), wd),
@@ -88,6 +92,10 @@ export function currentTask(r: any, openIssues: any[], settings: Record<string, 
   }
   if (r._dispatch && !r._dispatch.received_at && pl.received && Date.now() > pl.received.getTime()) {
     return { stage: 'Lab dip sent — receipt not confirmed', waitingOn: r._dispatch.sent_to_name || 'Branch', planned: pl.received, page: '/lab/submitted' }
+  }
+  // received by the branch, not sent on to the party yet (only once section 36 is there)
+  if (r._dispatch?.received_at && !r._party && 'party_dispatch_id' in r && pl.toParty) {
+    return { stage: 'Not dispatched to party', waitingOn: r._dispatch.sent_to_name || 'Branch', planned: pl.toParty, page: '/lab/party-dispatch' }
   }
   return pl.approval && { stage: 'Approval / rejection pending', waitingOn: 'Party / branch', planned: pl.approval, page: '/lab/submitted' }
 }
