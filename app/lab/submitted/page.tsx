@@ -44,19 +44,24 @@ export default function LabSubmittedPage() {
   }
 
   // ── Send lab dips (C1): tick requests of one person → one parcel ─────────
-  const [picked, setPicked] = useState<Set<string>>(new Set())
   const [sendModal, setSendModal] = useState<any[] | null>(null)
   const [sendForm, setSendForm] = useState({ mode: '', courier: '', docketNo: '', cards: '', remark: '' })
   const [sendMsg, setSendMsg] = useState('')
   const [shareModal, setShareModal] = useState<{ id: string; link: string; person: any } | null>(null)
   const canSend = (r: any) => !myScope && !r.fms_data?.labDecision && !r.cancelled && 'dispatch_id' in r && !r.dispatch_id
-  const togglePick = (id: string) => setPicked(p => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
-  const openSend = () => {
-    const list = requests.filter(r => picked.has(r.id) && canSend(r))
-    if (!list.length) return
-    const who = new Set(list.map(r => { const i = indentById(r.indent_id); return `${i?.request_given_by_id || i?.request_given_by || ''}|${i?.branch || ''}` }))
-    if (who.size > 1) { showToast('⚠ One parcel goes to one person — tick requests of the same "Request Given By" only'); return }
-    setSendForm({ mode: '', courier: '', docketNo: '', cards: String(list.length), remark: '' }); setSendMsg(''); setSendModal(list)
+  // 📦 Send on the row: that one lab dip
+  const openSend = (r: any) => {
+    if (!canSend(r)) return
+    setSendForm({ mode: '', courier: '', docketNo: '', cards: '1', remark: '' }); setSendMsg(''); setSendModal([r])
+  }
+  // ↺ Unsend on the row: a wrong click — back to "Not sent yet" (only this request)
+  const unsend = async (r: any) => {
+    const d = r._dispatch
+    if (!confirm(`Unsend ${r.id}? It goes back to "Not sent yet".${d && !d.received_at ? ' The "Received" link sent for it stops working if nothing else is in that parcel.' : ''}`)) return
+    const res = await labPost({ action: 'unsend_request', id: r.id })
+    if (!res.ok) { alert('Not unsent: ' + (res.error || '')); return }
+    setRequests(prev => prev.map(x => x.id === r.id ? { ...x, dispatch_id: null, _dispatch: null } : x))
+    showToast(`✓ ${r.id} is back to "Not sent yet"`)
   }
   const doSend = async () => {
     if (!sendModal) return
@@ -66,7 +71,7 @@ export default function LabSubmittedPage() {
     try {
       const res = await labPost({ action: 'send_dispatch', ids: sendModal.map(r => r.id), ...sendForm })
       if (!res.ok) { setSendMsg(res.error || 'Not saved'); return }
-      setPicked(new Set()); setSendModal(null)
+      setSendModal(null)
       setShareModal({ id: res.id, link: res.link, person: res.person })
       load(true)
     } finally { setSaving(false) }
@@ -75,12 +80,6 @@ export default function LabSubmittedPage() {
     const res = await labPost({ action: 'mark_received', dispatchId: d.id })
     if (!res.ok) { alert('Not saved: ' + (res.error || '')); return }
     showToast(`✓ ${d.id} marked received`); load(true)
-  }
-  const cancelDispatch = async (d: any) => {
-    if (!confirm(`Undo parcel ${d.id}? Its requests go back to "not sent". The link already sent stops working.`)) return
-    const res = await labPost({ action: 'cancel_dispatch', dispatchId: d.id })
-    if (!res.ok) { alert('Not undone: ' + (res.error || '')); return }
-    showToast(`✓ Parcel ${d.id} undone`); load(true)
   }
   const shareAgain = async (d: any) => {
     const res = await labPost({ action: 'dispatch_link', dispatchId: d.id })
@@ -215,14 +214,7 @@ export default function LabSubmittedPage() {
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
 
-      <LabBar bar={bar} view={view} name="Lab Submitted" doneLabel="Show completed" doneHint="requests of the last 30 days — pick dates for older">
-        {!myScope && picked.size > 0 && <>
-          <span style={{ fontSize: 12, fontWeight: 600 }}>{picked.size} ticked</span>
-          <button className="small primary" onClick={openSend}>📦 Send lab dips ({picked.size})</button>
-          <button className="small" title="Print a card with a QR code for each ticked request" onClick={() => window.open(`/lab/cards?ids=${encodeURIComponent([...picked].join(','))}`, '_blank')}>🖨 Cards</button>
-          <button className="xs" onClick={() => setPicked(new Set())}>Clear</button>
-        </>}
-      </LabBar>
+      <LabBar bar={bar} view={view} name="Lab Submitted" doneLabel="Show completed" doneHint="requests of the last 30 days — pick dates for older" />
       <LabRefresh load={() => load(true)} />
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
@@ -234,9 +226,6 @@ export default function LabSubmittedPage() {
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1600, fontSize: 11 }}>
             <thead style={{ background: 'var(--bg-secondary)' }}>
               <tr>
-                <th style={{ padding: '8px 6px', borderBottom: '1px solid var(--border-light)' }}>{!myScope && <input type="checkbox" title="Tick all on this page that can be sent"
-                  checked={view.rows.some(canSend) && view.rows.filter(canSend).every(r => picked.has(r.id))}
-                  onChange={e => setPicked(e.target.checked ? new Set(view.rows.filter(canSend).map(r => r.id)) : new Set())} />}</th>
                 {['Request No','Indent No','Date','Unit','Party','Quality','Request Given By','Order Status','Branch',
                   'Light Source','Yarn Design','Shade/Pantone','Fastness','Fastness Remark','Other Remark',
                   'Chart No','Delivery Date','Lab No(s)','1st Submission','Sent / Received','Decision','Actions'].map(h => (
@@ -253,7 +242,6 @@ export default function LabSubmittedPage() {
                 <tr key={r.id} style={{
                   background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
                   borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={{ ...td, padding: '7px 6px' }}>{canSend(r) && <input type="checkbox" checked={picked.has(r.id)} onChange={() => togglePick(r.id)} />}</td>
                   <td style={td}><RequestLink id={r.id} /></td>
                   <td style={td}><IndentLink id={r.indent_id} /></td>
                   <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.confirmed_at || r.created_at)}</td>
@@ -294,10 +282,14 @@ export default function LabSubmittedPage() {
                             <span style={{ color: '#B45309', fontWeight: 700 }}>Not confirmed</span>
                             {!fd.labDecision && <button className="xs" onClick={() => markReceived(d)} title="They told you it arrived (phone, in person)">Mark received</button>}
                             {!myScope && !fd.labDecision && <button className="xs" onClick={() => shareAgain(d)} title="The same link as in the mail — share it on WhatsApp">🔗 Link</button>}
-                            {!myScope && !fd.labDecision && <button className="xs" onClick={() => cancelDispatch(d)} title="Entered by mistake">Undo</button>}
+                            {!myScope && !fd.labDecision && <button className="xs danger" onClick={() => unsend(r)} title="Sent by a wrong click — back to Not sent yet">↺ Unsend</button>}
                           </div>}
+                      {d.received_at && !myScope && !fd.labDecision && <button className="xs danger" style={{ marginTop: 3 }} onClick={() => unsend(r)} title="Sent by a wrong click — back to Not sent yet">↺ Unsend</button>}
                     </> })() : fd.labDecision ? <span style={{ color: 'var(--text-tertiary)' }}>-</span>
-                      : 'dispatch_id' in r ? <span style={{ color: '#B45309', fontWeight: 700 }}>Not sent yet</span> : <span style={{ color: 'var(--text-tertiary)' }}>-</span>}
+                      : 'dispatch_id' in r ? <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <span style={{ color: '#B45309', fontWeight: 700 }}>Not sent yet</span>
+                          {canSend(r) && <button className="xs primary" onClick={() => openSend(r)}>📦 Send</button>}
+                        </div> : <span style={{ color: 'var(--text-tertiary)' }}>-</span>}
                   </td>
                   <td style={{ ...td, whiteSpace: 'normal', minWidth: 130 }}>
                     {fd.labDecision === 'approved' ? (
@@ -316,6 +308,8 @@ export default function LabSubmittedPage() {
                     {fd.labDecision && isAdmin && <button className="xs" style={{ marginLeft: 4 }} title="Admin: take back this decision" onClick={() => undoDecision(r)}>↺ Undo</button>}
                   </td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>
+                    {!myScope && <a className="button xs" href={`/lab/cards?ids=${encodeURIComponent(r.id)}`} target="_blank" rel="noreferrer" title="Print the lab dip card (QR)"
+                      style={{ marginRight: 4, padding: '2px 6px', border: '1px solid var(--border-medium)', borderRadius: 4, textDecoration: 'none', fontSize: 11 }}>🖨</a>}
                     {!fd.labDecision && (
                       <>
                         {!myScope && <button className="xs primary" disabled={saving} onClick={() => openApproveModal(r)}>Approve</button>}
@@ -335,7 +329,7 @@ export default function LabSubmittedPage() {
       {sendModal && (() => { const i = indentById(sendModal[0].indent_id); return (
         <div className="modal-overlay" onClick={() => setSendModal(null)}>
           <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
-            <div className="modal-header"><span className="modal-title">📦 Send lab dips — {sendModal.length} request(s)</span><button className="small" onClick={() => setSendModal(null)}>✕</button></div>
+            <div className="modal-header"><span className="modal-title">📦 Send lab dip — {sendModal.map(r => r.id).join(', ')}</span><button className="small" onClick={() => setSendModal(null)}>✕</button></div>
             <div style={{ background: 'var(--bg-secondary)', borderRadius: 8, padding: '8px 12px', marginBottom: 12, fontSize: 12 }}>
               <div><b>To:</b> {i?.request_given_by || '-'}{i?.branch ? ` · ${i.branch}` : ''}</div>
               <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>{sendModal.map(r => `${r.id} (${r.shade_pantone || '-'})`).join(', ')}</div>

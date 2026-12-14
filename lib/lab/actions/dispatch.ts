@@ -99,6 +99,25 @@ export async function run(c: LabCtx): Promise<Response | null> {
     return NextResponse.json({ ok: true })
   }
 
+  // unsend_request { id }: one request sent by a wrong click — it goes back to
+  // "not sent". The parcel keeps its other requests; an empty parcel is removed
+  // (its "Received" link stops working). Not once the request is approved / rejected.
+  if (action === 'unsend_request') {
+    const { data: rs, error: e1 } = await dbSelect<any>('lab_requests', { id: `eq.${String(id || '')}`, limit: '1' }, 'id,dispatch_id,fms_data')
+    if (e1) return NextResponse.json({ ok: false, error: noDispatchTable(e1) }, { status: 500 })
+    const r = rs?.[0]
+    if (!r) return NextResponse.json({ ok: false, error: 'Request not found.' }, { status: 404 })
+    if (!r.dispatch_id) return NextResponse.json({ ok: true, already: true })
+    if (r.fms_data?.labDecision) return NextResponse.json({ ok: false, error: `${r.id} is already ${r.fms_data.labDecision} — it can't be unsent.` }, { status: 409 })
+    const did = r.dispatch_id
+    const { error } = await sb('/lab_requests', { method: 'PATCH', params: { id: `eq.${r.id}`, dispatch_id: `eq.${did}` }, body: JSON.stringify({ dispatch_id: null }), headers: { Prefer: 'return=minimal' } })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    const { data: left } = await dbSelect<any>('lab_requests', { dispatch_id: `eq.${did}` }, 'id')
+    if (!(left || []).length) await dbDelete('lab_dispatches', { id: did })
+    await auditLog({ action: 'lab_unsend', entity_type: 'lab_request', entity_id: r.id, old_value: did, note: (left || []).length ? `parcel ${did} kept for ${(left || []).map((x: any) => x.id).join(', ')}` : `parcel ${did} removed (empty)` })
+    return NextResponse.json({ ok: true, parcelRemoved: !(left || []).length })
+  }
+
   // the "received" link again (to share on WhatsApp) — the same link as in the mail
   if (action === 'dispatch_link') {
     const did = String(payload.dispatchId || '')
