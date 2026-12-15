@@ -57,9 +57,10 @@ const PLAN_PAGES  = ['/date-calculator', '/machines', '/first-process-batch']
 const ORDER_EDIT  = ['/orders', '/pending-approvals', '/supervisor', '/ai-assistant']
 
 export const POLICY: Record<string, Record<string, Rule>> = {
-  // Leave Requests: every staff login may ask / cancel its own; approving is
-  // checked in the route (admin or Edit on '/leave/approve')
-  leave: { GET: 'staff', POST: 'staff' },
+  // Leave Requests: only logins given the page in User Management (View = see,
+  // Edit = ask / cancel their own). Approving is checked in the route (admin or
+  // Edit on '/leave/approve' — which also opens this page).
+  leave: { GET: { view: ['/leave'] }, POST: { edit: ['/leave'] } },
   // Branch & Unit Master (Lab Indent people) · Customer Master suggestions from Lab Indents
   'lab-masters':       { GET: 'staff', POST: { edit: ['/setup/branch-unit-master'] } },
   'party-suggestions': { GET: 'staff', POST: { edit: ['/setup/customer-master'] } },

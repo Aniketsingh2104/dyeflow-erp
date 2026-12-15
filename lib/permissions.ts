@@ -114,6 +114,7 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/setup/mail-log',              label: 'Mail Log (admin only)',   group: 'Setup' },
   { path: '/setup/data-health',           label: 'Data Health (admin only)', group: 'Setup' },
   { path: '/mobile',                      label: 'Mobile / Floor View',     group: 'Other' },
+  { path: '/leave',                       label: 'Leave Requests',          group: 'Other' },
   { path: '/leave/approve',               label: 'Approve Leave Requests',  group: 'Other' },
 ]
 

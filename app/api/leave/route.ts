@@ -23,7 +23,7 @@ const COLS = 'id,user_id,username,from_date,to_date,reason,status,suggested_cove
   'requested_by,decided_by,decided_at,decision_note,cancelled_by,cancelled_at,created_at,updated_at'
 const YMD = /^\d{4}-\d{2}-\d{2}$/
 const bad = (error: string, status = 400) => NextResponse.json({ ok: false, error }, { status })
-const isApprover = (u: AccessUser) => u.isAdmin || hasPage({ ...u, pages: u.ownPages }, [LEAVE_APPROVE_PAGE], 'edit')
+const isApprover = (u: AccessUser) => u.isAdmin || hasPage({ ...u, pages: u.ownPages }, [LEAVE_APPROVE_PAGE + '$'], 'edit')
 const noTable = (e: string) => /leave_requests/i.test(e) && /(does not exist|not find|schema cache)/i.test(e)
   ? 'Leave Requests is not set up yet — run dyeflow-section29-leave-requests.sql in Supabase first.' : e
 

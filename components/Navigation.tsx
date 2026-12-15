@@ -202,7 +202,7 @@ export default function Navigation() {
         { name: '🚚 Delivery Tracker', path: '/delivery' },
         { name: 'Import Orders (Excel)', path: '/import' },
         { name: 'Repairing Order', path: '/repairing-order' },
-        { name: '🏖 Leave Requests', path: '/leave', open: true },
+        { name: '🏖 Leave Requests', path: '/leave' },
       ]
     },
     {

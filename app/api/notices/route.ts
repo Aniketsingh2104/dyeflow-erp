@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
     for (const c of me.covering || []) notes.push({ id: `cover-${c.leave_id}`, type: 'leave', urgent: false,
       title: `You are covering ${c.username} (till ${c.to_date.split('-').reverse().join('/')})`,
       body: `${c.pages.length} page${c.pages.length === 1 ? '' : 's'} added to your menu for these days`, link: '/leave' })
-    if (me.isAdmin || hasPage({ ...me, pages: me.ownPages }, [LEAVE_APPROVE_PAGE], 'edit')) {
+    if (me.isAdmin || hasPage({ ...me, pages: me.ownPages }, [LEAVE_APPROVE_PAGE + '$'], 'edit')) {
       const { data: pend } = await dbSelect<any>('leave_requests', { status: 'eq.pending', limit: '100' }, 'id,username')
       if (pend?.length) notes.push({ id: 'leave-pending', type: 'leave', urgent: false,
         title: `${pend.length} Leave Request${pend.length > 1 ? 's' : ''} to approve`, body: list(pend.map((r: any) => r.username)), link: '/leave' })
