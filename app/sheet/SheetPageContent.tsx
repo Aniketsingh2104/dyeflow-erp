@@ -154,6 +154,9 @@ export default function SheetPageContent() {
   const [customers,  setCustomers]  = useState<string[]>([])            // Customer Master (own units' sheets only)
   const [labFor,     setLabFor]     = useState<Record<string, any[] | 'loading'>>({})
   const [labPop,     setLabPop]     = useState<{ left: number; top: number; up: boolean } | null>(null)
+  const [cellBox,    setCellBox]    = useState<{ left: number; top: number; bottom: number; width: number } | null>(null)   // the cell being typed in (suggestions open under it)
+  const [sugIdx,     setSugIdx]     = useState(-1)
+  const [sugOff,     setSugOff]     = useState(false)                   // Esc closed the suggestions
   const [sendModal,  setSendModal]  = useState<string[] | null>(null)   // row keys to send
   const [salesDefault, setSalesDefault] = useState('')
 
@@ -551,14 +554,19 @@ export default function SheetPageContent() {
   const onEditKey = (e: React.KeyboardEvent) => {
     if (!editingCell) return
     const { row: r, col: c } = editingCell
+    if (sugs.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault(); setSugIdx(i => e.key === 'ArrowDown' ? Math.min(sugs.length - 1, i + 1) : Math.max(-1, i - 1)); return
+    }
+    if (sugs.length && e.key === 'Escape') { e.preventDefault(); setSugOff(true); setSugIdx(-1); return }
+    const chosen = sugs.length && sugIdx >= 0 ? sugs[sugIdx] : editValue
     if (e.key === 'Enter') {
-      e.preventDefault(); commitEdit()
+      e.preventDefault(); commitEdit(chosen)
       if (r + 1 < vis.length) { setSelectedCell({ row: r + 1, col: c }); scrollCellIntoView(r + 1, c) }
       else if (canAddRows) { const nr = blankRow(); setRows(prev => [...prev, nr]); focusRowKey(nr._k, c, false) }
     } else if (e.key === 'Escape') { setEditingCell(null); setLabPop(null) }
     else if (e.key === 'Tab') {
       e.preventDefault()
-      const cur = commitEdit()
+      const cur = commitEdit(chosen)
       const nc = e.shiftKey ? c - 1 : c + 1
       if (nc >= 0 && nc < cols.length) {
         setSelectedCell({ row: r, col: nc }); scrollCellIntoView(r, nc)
@@ -579,13 +587,39 @@ export default function SheetPageContent() {
       .then(j => setLabFor(p => ({ ...p, [k]: j.ok ? j.data || [] : [] }))).catch(() => setLabFor(p => ({ ...p, [k]: [] })))
   }, [sheetId, labFor])
   useEffect(() => {
-    if (!editingCell) return
+    setSugIdx(-1); setSugOff(false)
+    if (!editingCell) { setCellBox(null); return }
+    const cell = gridRef.current?.querySelector(`tbody tr:nth-child(${editingCell.row + 1}) td[data-c="${editingCell.col}"]`) as HTMLElement | null
+    if (cell) { const b = cell.getBoundingClientRect(); setCellBox({ left: b.left, top: b.top, bottom: b.bottom, width: b.width }) }
     const col = cols[editingCell.col]; const row = rowAt(editingCell.row)
     if (col?.pick !== 'lab' || !row) { setLabPop(null); return }
     loadLab(String(row.subParty || ''))
     const td = gridRef.current?.querySelector(`tbody tr:nth-child(${editingCell.row + 1}) td[data-c="${editingCell.col}"]`) as HTMLElement | null
     if (td) { const b = td.getBoundingClientRect(); const up = b.bottom + 330 > window.innerHeight; setLabPop({ left: Math.max(8, Math.min(b.left, window.innerWidth - 460)), top: up ? b.top - 6 : b.bottom + 4, up }) }
   }, [editingCell])   // eslint-disable-line react-hooks/exhaustive-deps
+  // suggestions while typing (like a search box): shown only after something is
+  // typed, names that START with the words first, then names that contain them
+  const sugCol = editingCell ? cols[editingCell.col] : undefined
+  const sugs: string[] = useMemo(() => {
+    if (!editingCell || !sugCol?.pick || sugCol.pick === 'lab' || sugOff) return []
+    const q = editValue.trim().toLowerCase(); if (!q) return []
+    const words = q.split(/\s+/).filter(Boolean)
+    const all: string[] = (lists as any)[sugCol.pick] || []
+    const scored: [number, string][] = []
+    for (const v of all) {
+      const lv = v.toLowerCase(); if (lv === q) continue
+      if (!words.every(w => lv.includes(w))) continue
+      const score = lv.startsWith(q) ? 0 : lv.split(/[\s(.,/-]+/).some(t => t.startsWith(words[0])) ? 1 : 2
+      scored.push([score, v])
+    }
+    return scored.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1])).slice(0, 8).map(x => x[1])
+  }, [editingCell, sugCol, editValue, lists, sugOff])
+  useEffect(() => { setSugIdx(-1) }, [editValue])
+  const hiMatch = (v: string) => {
+    const q = editValue.trim(); const i = v.toLowerCase().indexOf(q.toLowerCase())
+    return i < 0 || !q ? <span>{v}</span> : <span>{v.slice(0, i)}<b>{v.slice(i, i + q.length)}</b>{v.slice(i + q.length)}</span>
+  }
+
   const pickLab = (no: string, shade?: string) => {
     if (!editingCell) return
     const entry = vis[editingCell.row]; const col = cols[editingCell.col]
@@ -811,7 +845,7 @@ export default function SheetPageContent() {
                         title={!editing && String(val).length > 18 ? String(val) : undefined}
                         onMouseDown={e => onCellDown(r, ci, e)} onMouseEnter={() => onCellEnter(r, ci)} onDoubleClick={() => startEdit(r, ci)}>
                         {editing ? (<>
-                          <input ref={inputRef} value={editValue} list={c.pick && c.pick !== 'lab' ? `os-list-${c.pick}` : undefined}
+                          <input ref={inputRef} value={editValue} autoComplete="off"
                             onChange={e => setEditValue(e.target.value)} onBlur={() => commitEdit()} onKeyDown={onEditKey}
                             style={{ width: '100%', border: 0, outline: 0, padding: 0, background: 'transparent', font: 'inherit', color: 'inherit', textAlign: c.num ? 'right' : 'left' }} />
                         </>) : c.key === '_batches' && row.orderNumber ? (
@@ -840,10 +874,21 @@ export default function SheetPageContent() {
         </table>
       </div>
 
-      {/* pick lists (typing suggestions) */}
-      {(['customer', 'article', 'finish', 'packing', 'sales', 'colour', 'party'] as const).map(p => (
-        <datalist key={p} id={`os-list-${p}`}>{(lists as any)[p].map((v: string) => <option key={v} value={v} />)}</datalist>
-      ))}
+      {/* suggestions while typing (Customer, Article, Finish, Packing, Colour…) */}
+      {sugs.length > 0 && cellBox && (() => {
+        const up = cellBox.bottom + 8 + sugs.length * 34 > window.innerHeight
+        return (
+          <div className="lab-menu" onMouseDown={e => e.preventDefault()}
+            style={{ position: 'fixed', left: Math.max(8, Math.min(cellBox.left, window.innerWidth - 380)), width: Math.max(cellBox.width, 300), maxWidth: 420,
+              ...(up ? { bottom: window.innerHeight - cellBox.top + 4 } : { top: cellBox.bottom + 4 }) }}>
+            {sugs.map((v, i) => (
+              <button key={v} className="lab-menu-item" style={i === sugIdx ? { background: 'var(--accent-light)' } : undefined}
+                onMouseEnter={() => setSugIdx(i)} onClick={() => commitEdit(v)}>{hiMatch(v)}</button>
+            ))}
+            <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', padding: '4px 9px 2px' }}>↑ ↓ to choose · Enter to take · Esc to keep what you typed</div>
+          </div>
+        )
+      })()}
 
       {/* Lab No picker */}
       {labPop && editingCell && editRow && (
