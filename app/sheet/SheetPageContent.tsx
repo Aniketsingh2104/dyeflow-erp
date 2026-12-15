@@ -141,7 +141,7 @@ export default function SheetPageContent() {
   const [undoStack, setUndoStack] = useState<any[]>([])
   const [redoStack, setRedoStack] = useState<any[]>([])
   const [copiedData, setCopiedData] = useState<any[][]>([])
-  const [wrapText,   setWrapText]   = useState(false)
+  const [wrapText,   setWrapText]   = useState(true)            // long text wraps inside the cell (follows the column width)
   const [showFilter, setShowFilter] = useState(false)
   const [colFilters, setColFilters] = useState<Record<string, ColFilter | undefined>>({})
   const [sortBy,     setSortBy]     = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null)
@@ -218,7 +218,7 @@ export default function SheetPageContent() {
     try {
       const c = JSON.parse(localStorage.getItem(lsKey('cols')) || 'null'); if (Array.isArray(c)) setShownOpt(c)
       const w = JSON.parse(localStorage.getItem(lsKey('w')) || 'null'); if (w && typeof w === 'object') setWidths(w)
-      setWrapText(localStorage.getItem(lsKey('wrap')) === '1')
+      setWrapText(localStorage.getItem(lsKey('wrap')) !== '0')
     } catch {}
   }, [sheetId])   // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -841,8 +841,8 @@ export default function SheetPageContent() {
                     const was = !c.virtual && (row.requestEdit || statusOf(row) === 'edit-request') && row.editHistory && String(DI(c.key)) in row.editHistory ? String(row.editHistory[String(DI(c.key))] ?? '') : null
                     return (
                       <td key={c.key} data-c={ci} className={`${groupStart.has(ci) ? 'gs' : ''}${warn ? ' os-warn' : ''}${was !== null ? ' os-was' : ''}${sel || rng ? ' os-sel' : ''}${lockedCell ? ' os-ro' : ''}`}
-                        style={{ textAlign: c.num ? 'right' : 'left', whiteSpace: wrapText && !c.num ? 'normal' : 'nowrap' }}
-                        title={!editing && String(val).length > 18 ? String(val) : undefined}
+                        style={{ textAlign: c.num ? 'right' : 'left', whiteSpace: wrapText && !c.num ? 'normal' : 'nowrap', overflowWrap: wrapText ? 'anywhere' : undefined, textOverflow: wrapText ? 'clip' : undefined }}
+                        title={!editing && !wrapText && String(val).length > 18 ? String(val) : undefined}
                         onMouseDown={e => onCellDown(r, ci, e)} onMouseEnter={() => onCellEnter(r, ci)} onDoubleClick={() => startEdit(r, ci)}>
                         {editing ? (<>
                           <input ref={inputRef} value={editValue} autoComplete="off"
