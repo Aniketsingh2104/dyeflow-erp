@@ -16,11 +16,18 @@ const fmtDate = (d?: string) => {
   catch { return d }
 }
 const v = (x: any) => (x == null || x === '') ? '-' : String(x)
+// how long a row has been waiting with the office ("2 h", "3 days")
+const waiting = (d?: string) => {
+  if (!d) return ''
+  const ms = Date.now() - new Date(d).getTime(); if (isNaN(ms) || ms < 0) return ''
+  const h = Math.floor(ms / 3600000)
+  return h < 1 ? `${Math.max(1, Math.floor(ms / 60000))} min` : h < 24 ? `${h} h` : `${Math.floor(h / 24)} day${h >= 48 ? 's' : ''}`
+}
 
 // col index → {label, orderField} — mirrors SHEET_ALL_KEYS positions 2-18
 const COL_KEY_MAP: Record<number, { label: string; orderField: string; camelKey: string }> = {
-  2:  { label: 'Party',           orderField: 'party',           camelKey: 'party'         },
-  3:  { label: 'Sub Party',       orderField: 'sub_party',       camelKey: 'subParty'      },
+  2:  { label: 'Party (unit)',    orderField: 'party',           camelKey: 'party'         },
+  3:  { label: 'Customer',        orderField: 'sub_party',       camelKey: 'subParty'      },
   4:  { label: 'Sales Person',    orderField: 'sales_person',    camelKey: 'salesPerson'   },
   5:  { label: 'Article',         orderField: 'article',         camelKey: 'article'       },
   6:  { label: 'Blend',           orderField: 'blend',           camelKey: 'blend'         },
@@ -289,7 +296,8 @@ export default function PendingApprovalsPage() {
                       </td>
                       <td style={{...TD,position:'sticky',left:40,zIndex:2,background:bg,fontWeight:700,color:'var(--accent)',whiteSpace:'nowrap',boxShadow:'2px 0 4px rgba(0,0,0,.04)'}} onClick={e=>e.stopPropagation()}>{item.sheet.title}</td>
                       <td style={{...TD,textAlign:'center',color:'var(--text-tertiary)',fontWeight:600}}>{item.rowIndex+1}</td>
-                      <td style={{...TD,fontSize:11,color:'var(--text-secondary)',whiteSpace:'nowrap'}}>{fmtDate(item.row.submittedOn)}</td>
+                      <td style={{...TD,fontSize:11,color:'var(--text-secondary)',whiteSpace:'nowrap'}}>{fmtDate(item.row.submittedOn)}
+                        {waiting(item.row.submittedOn) && <div style={{fontWeight:700,color:(Date.now()-new Date(item.row.submittedOn).getTime())>86400000?'#B91C1C':'#92400E'}}>waiting {waiting(item.row.submittedOn)}</div>}</td>
                       {ORDER_COLS.map(c=>(
                         <td key={c.camelKey} style={{...TD,whiteSpace:'nowrap'}}>{v(item.row[c.camelKey])}</td>
                       ))}
@@ -338,7 +346,7 @@ export default function PendingApprovalsPage() {
                   <span style={{fontSize:12,color:'var(--text-secondary)'}}>
                     Order: <strong style={{color:'#185FA5'}}>{item.row.orderNumber||'—'}</strong>
                   </span>
-                  <span style={{fontSize:11,color:'var(--text-tertiary)'}}>Submitted: {fmtDate(item.row.submittedOn)}</span>
+                  <span style={{fontSize:11,color:'var(--text-tertiary)'}}>Submitted: {fmtDate(item.row.submittedOn)}{waiting(item.row.submittedOn) ? ` · waiting ${waiting(item.row.submittedOn)}` : ''}</span>
                   <div style={{flex:1}}/>
                   {/* Per-card Accept / Reject — independent for each card */}
                   <button
@@ -480,7 +488,7 @@ export default function PendingApprovalsPage() {
               <div><strong>Sheet:</strong> {rejectModal.sheet.title} · Row {rejectModal.rowIndex+1}</div>
               {rejectModal.isEdit && <div style={{marginTop:4}}><strong>Order:</strong> {rejectModal.row.orderNumber}</div>}
               <div style={{marginTop:4}}>
-                <strong>Party:</strong> {rejectModal.row.party} · <strong>Article:</strong> {rejectModal.row.article} · <strong>Color:</strong> {rejectModal.row.color}
+                <strong>Customer:</strong> {rejectModal.row.subParty || rejectModal.row.party} · <strong>Article:</strong> {rejectModal.row.article} · <strong>Color:</strong> {rejectModal.row.color}
               </div>
               {rejectModal.isEdit && (
                 <div style={{marginTop:8,padding:'8px',background:'#FEF3C7',borderRadius:6,fontSize:11}}>
@@ -491,7 +499,7 @@ export default function PendingApprovalsPage() {
             <div className="form-group" style={{marginBottom:14}}>
               <label>{rejectModal.isEdit?'Reason for rejecting edit *':'Rejection reason *'}</label>
               <textarea value={rejectReason} rows={4} autoFocus onChange={e=>setRejectReason(e.target.value)}
-                placeholder={rejectModal.isEdit?'e.g. Width change not authorised by production':'Enter rejection reason…'}/>
+                placeholder={rejectModal.isEdit?'e.g. Width change not authorised by production':'e.g. Lab No is wrong — use the approved one. The unit sees this on its sheet.'}/>
             </div>
             <div style={{display:'flex',gap:8}}>
               <button style={{background:'#DC2626',color:'#fff',border:'none',padding:'9px 18px',borderRadius:6,fontWeight:700,cursor:'pointer',flex:1}}

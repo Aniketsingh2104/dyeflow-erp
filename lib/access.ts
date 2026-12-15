@@ -135,6 +135,8 @@ export const POLICY: Record<string, Record<string, Rule>> = {
   'ai-seed': { GET: 'admin', POST: 'admin' },
   audit:   { GET: 'staff', clear: 'admin' },   // GET narrowed in the route (admin or one entity)
   changes: { GET: 'any' },
+  // the bell: a party login gets only its order-sheet notices (decided in the route)
+  notices: { GET: 'any' },
   // order sheets — party users allowed, the route also checks the sheet
   'order-sheets': { GET: 'any', create: 'admin', update_rows: 'admin', toggle_status: 'admin', delete: 'admin' },
   'sheet-rows': { GET: 'any', upsert_row: 'any', add_row: 'any', delete_row: 'any', bulk_upsert: 'any',

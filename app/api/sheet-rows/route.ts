@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { dbSelect, dbUpdate, dbDelete, sb, auditLog } from '@/lib/supabase'
+import { dbSelect, dbSelectAll, dbUpdate, dbDelete, sb, auditLog } from '@/lib/supabase'
 import { guard, canUseSheet, isSheetOffice } from '@/lib/access'
 import { createOrder, nextOrderNumber } from '@/lib/orderCreate'
 
@@ -94,6 +94,20 @@ export async function GET(req: NextRequest) {
   if (!sheet_id) return NextResponse.json({ ok: false, error: 'sheet_id required' }, { status: 400 })
   if (!canUseSheet(g.user!, sheet_id)) return NextResponse.json({ ok: false, error: NO_SHEET }, { status: 403 })
 
+  // ?lists=1 → Customer Master names for the Customer pick list, and
+  // ?lab_party=NAME → that customer's lab dips from the Lab — both only on a
+  // sheet of one of our own units (its "assigned to" is a Lab unit), and the
+  // lab dips only of that unit.
+  if (searchParams.get('lists') === '1' || searchParams.get('lab_party') !== null) {
+    const unit = await sheetUnit(sheet_id)
+    if (searchParams.get('lists') === '1') {
+      if (!unit) return NextResponse.json({ ok: true, customers: [], unit: null })
+      const { data: cs } = await dbSelectAll<any>('customers', { is_active: 'not.is.false', order: 'name.asc' }, 'name')
+      return NextResponse.json({ ok: true, unit, customers: [...new Set((cs || []).map((c: any) => String(c.name || '').trim()).filter(Boolean))] })
+    }
+    return NextResponse.json({ ok: true, data: unit ? await labDipsFor(unit, searchParams.get('lab_party') || '') : [] })
+  }
+
   const query: Record<string, string> = { sheet_id: `eq.${sheet_id}`, order: 'row_index.asc', limit: '5000' }
   // "pending" also lists rows whose approval was interrupted half-way
   // ('approving' for over 2 minutes) so they can be approved again.
@@ -117,20 +131,81 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, ...(await orderBatches(orderNo.trim())) })
   }
 
-  // batch count per order number, for the Batches column
+  // per order number: batch count (Batches column) and where the order is
+  // (Orders tab: status, route, processes its batches are at, planned dispatch)
   const counts: Record<string, number> = {}
+  const orderInfo: Record<string, any> = {}
   const nos = [...new Set(data.map((r: any) => String(r.order_number || '').trim()).filter(Boolean))]
   if (nos.length) {
-    const { data: ords } = await dbSelect('orders', { order_number: `in.(${nos.map(n => `"${n}"`).join(',')})`, limit: '5000' }, 'id,order_number')
+    const { data: ords } = await dbSelect('orders', { order_number: `in.(${nos.map(n => `"${n}"`).join(',')})`, limit: '5000' },
+      'id,order_number,status,process_route,planned_dates,delivery_date')
     const byId: Record<string, string> = {}
-    for (const o of (ords || []) as any[]) byId[o.id] = o.order_number
+    for (const o of (ords || []) as any[]) {
+      byId[o.id] = o.order_number
+      const pd = o.planned_dates || {}
+      orderInfo[o.order_number] = { status: o.status || '', route: Array.isArray(o.process_route) ? o.process_route : [],
+        dispatch: o.delivery_date || pd.FinalDispatch || pd.Dispatch || null, at: [] as string[] }
+    }
     const ids = Object.keys(byId)
     if (ids.length) {
-      const { data: bs } = await dbSelect('batches', { order_id: `in.(${ids.join(',')})`, limit: '20000' }, 'order_id')
-      for (const b of (bs || []) as any[]) { const n = byId[b.order_id]; if (n) counts[n] = (counts[n] || 0) + 1 }
+      const { data: bs } = await dbSelect('batches', { order_id: `in.(${ids.join(',')})`, limit: '20000' }, 'order_id,status,current_process')
+      for (const b of (bs || []) as any[]) {
+        const n = byId[b.order_id]; if (!n) continue
+        counts[n] = (counts[n] || 0) + 1
+        const at = String(b.current_process || '').trim()
+        if (at && !['done', 'written-off', 'reprocessed'].includes(b.status) && !orderInfo[n].at.includes(at)) orderInfo[n].at.push(at)
+      }
     }
   }
-  return NextResponse.json({ ok: true, data: data.map(toClient), batchCounts: counts })
+  return NextResponse.json({ ok: true, data: data.map(toClient), batchCounts: counts, orderInfo })
+}
+
+/** The Lab unit a sheet belongs to (its "assigned to" is one of our units), else null. */
+async function sheetUnit(sheetId: string): Promise<string | null> {
+  const [{ data: sh }, { data: units }] = await Promise.all([
+    dbSelect<any>('order_sheets', { id: `eq.${sheetId}`, limit: '1' }, 'id,assigned_to'),
+    dbSelect<any>('lab_units', { limit: '200' }, 'name'),
+  ])
+  const a = String(sh?.[0]?.assigned_to || '').trim().toLowerCase()
+  const u = (units || []).find((x: any) => String(x.name || '').trim().toLowerCase() === a)
+  return u ? String(u.name) : null
+}
+
+// "B.K. ENTERPRISES (DELHI)" and "B.K. Enterprises" name the same customer
+const partyKey = (s: any) => String(s || '').toUpperCase().replace(/\(.*?\)/g, ' ').replace(/[^A-Z0-9]/g, '')
+
+/** Lab dips of a customer (this unit only): approved first, then the ones still waiting. */
+async function labDipsFor(unit: string, party: string) {
+  const want = partyKey(party)
+  if (want.length < 3) return []
+  const since = new Date(Date.now() - 400 * 86400000).toISOString()
+  const { data } = await dbSelectAll<any>('lab_requests', { unit: `eq.${unit}`, cancelled: 'not.is.true', created_at: `gte.${since}`, order: 'created_at.desc' },
+    'id,party,shade_pantone,fms_data,created_at')
+  const out = (data || []).filter((r: any) => {
+    const k = partyKey(r.party)
+    return k.length >= 3 && (k === want || k.startsWith(want) || want.startsWith(k))
+  }).map((r: any) => {
+    const fd = r.fms_data || {}
+    return { id: r.id, party: r.party, shade: r.shade_pantone || '', labNumbers: Array.isArray(fd.labNumbers) ? fd.labNumbers.map(String) : [],
+      approved: fd.labDecision === 'approved' ? (fd.approvedLabNumber || null) : null, decision: fd.labDecision || null, at: r.created_at }
+  }).filter((x: any) => x.decision !== 'rejected' && (x.approved || x.labNumbers.length))
+  out.sort((a: any, b: any) => (b.approved ? 1 : 0) - (a.approved ? 1 : 0) || String(b.at).localeCompare(String(a.at)))
+  return out.slice(0, 40)
+}
+
+/** What a row still needs before it can be sent to the office (none = ready). */
+function missingForSend(r: Record<string, any>): string[] {
+  const has = (v: any) => v !== null && v !== undefined && String(v).trim() !== ''
+  const pos = (v: any) => has(v) && !isNaN(Number(v)) && Number(v) > 0
+  const miss: string[] = []
+  if (!has(r.sub_party)) miss.push('Customer')
+  if (!has(r.article)) miss.push('Article')
+  if (!has(r.color) && !has(r.lab_no)) miss.push('Colour or Lab No')
+  if (!has(r.lot_no)) miss.push('Lot No')
+  if (!has(r.challan_no)) miss.push('Challan No')
+  if (!pos(r.qty_kg)) miss.push('Qty (kg)')
+  if (!pos(r.no_of_taka)) miss.push('Taka')
+  return miss
 }
 
 // Order + its batches for the sheet's batch panel (read-only view for the party)
@@ -227,6 +302,11 @@ async function saveOne(sheetId: string, row: any, fromSheet: boolean) {
           return { status: 409, error: `This row was updated by the office (now "${was}"). Reload the sheet to see the latest.` }
         }
         if (was === 'rejected' && now === 'pending') dbRow.rejection_reason = null   // resubmitted after fixing
+        if (now === 'edit-request' && was !== 'edit-request') dbRow.rejection_reason = null   // a new change: the last "not accepted" note goes
+        if (now === 'pending' && was !== 'pending') {
+          const miss = missingForSend(dbRow)
+          if (miss.length) return { status: 400, error: `Fill in ${miss.join(', ')} before sending.` }
+        }
         const isOrder = ['approved', 'edit-accepted', 'edit-request'].includes(was)
         // content may change only after "Request Edit" was saved (or when an
         // edit request is withdrawn and the old values are put back)
@@ -291,6 +371,10 @@ async function saveOne(sheetId: string, row: any, fromSheet: boolean) {
     for (const f of OFFICE_FIELDS) delete dbRow[f]
     // a party's new row starts as a draft or is submitted — nothing else
     if (dbRow.approval_status !== 'pending') { dbRow.approval_status = 'draft'; dbRow.submit_for_approval = false }
+    else {
+      const miss = missingForSend(dbRow)
+      if (miss.length) return { status: 400, error: `Fill in ${miss.join(', ')} before sending.` }
+    }
   }
   const ins = await insertRow(sheetId, dbRow)
   return ins.error ? { status: 500, error: ins.error } : { status: 200, id: ins.id, row_index: ins.row_index }

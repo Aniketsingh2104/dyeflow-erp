@@ -85,6 +85,7 @@ export const isRowLocked = (row: any): boolean => {
 
   // Waiting for admin decision → locked
   if (status === 'pending')       return true
+  if (status === 'approving')     return true   // the office is approving it right now
   if (status === 'edit-request')  return true   // FIX: was missing, left edit-request rows unlocked
 
   // Finalized states → locked (party must tick Request Edit to change)

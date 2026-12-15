@@ -2,7 +2,7 @@
 // need attention, worked out from the database (the bell used to read an old
 // browser copy that is no longer filled, so it always said "All clear").
 import { NextRequest, NextResponse } from 'next/server'
-import { guard, hasPage } from '@/lib/access'
+import { guard, hasPage, isSheetOffice } from '@/lib/access'
 import { LEAVE_APPROVE_PAGE } from '@/lib/leaveCover'
 import { dbSelect, dbSelectAll } from '@/lib/supabase'
 import { todayIST } from '@/lib/istDate'
@@ -13,6 +13,8 @@ interface Notice { id: string; type: string; title: string; body: string; link: 
 export async function GET(req: NextRequest) {
   const g = await guard(req, 'notices', 'GET'); if (g.deny) return g.deny
   const me = g.user
+  // a party login (order sheet only): what the office did with its rows in the last 3 days
+  if (me?.isParty) return NextResponse.json({ ok: true, data: await sheetNotices(me.allowedSheets) })
   // a restricted login (unit / party / branch) gets no factory-wide items —
   // only its own Lab items and its leave
   const factory = !me?.scope
@@ -127,7 +129,36 @@ export async function GET(req: NextRequest) {
     try { notes.push(...await unitLabNotices(me.scope, list)) } catch { /* the bell must still open */ }
   }
 
+  // order-sheet rows sent by the units, waiting for the office (Pending Approvals)
+  if (me && isSheetOffice(me)) {
+    const { data: wait } = await dbSelect<any>('order_sheet_rows', { approval_status: 'in.(pending,edit-request)', limit: '500' }, 'id,approval_status')
+    const n = (wait || []).filter((r: any) => r.approval_status === 'pending').length, e = (wait || []).length - n
+    if (n || e) notes.push({ id: 'sheet-pending', type: 'inbox', urgent: false,
+      title: [n ? `${n} order row${n > 1 ? 's' : ''} to approve` : '', e ? `${e} change${e > 1 ? 's' : ''} to check` : ''].filter(Boolean).join(' · '),
+      body: 'Sent from the order sheets', link: '/pending-approvals' })
+  }
   return NextResponse.json({ ok: true, data: notes })
+}
+
+/** A party's bell: rows of its sheets the office approved / returned / decided a change on (last 3 days). */
+async function sheetNotices(sheets: string[]): Promise<Notice[]> {
+  if (!sheets.length) return []
+  const since = new Date(Date.now() - 3 * 86400000).toISOString()
+  const { data } = await dbSelect<any>('order_sheet_rows', {
+    sheet_id: `in.(${sheets.map(s => `"${s.replace(/"/g, '')}"`).join(',')})`, received_at: `gte.${since}`,
+    approval_status: 'in.(approved,edit-accepted,rejected)', order: 'received_at.desc', limit: '50' },
+    'id,sheet_id,row_index,approval_status,order_number,rejection_reason,sub_party,article,received_at')
+  return (data || []).map((r: any) => {
+    const what = [r.sub_party, r.article].filter(Boolean).join(' · ')
+    const link = `/sheet?id=${encodeURIComponent(r.sheet_id)}`
+    if (r.approval_status === 'rejected')
+      return { id: `sheet-${r.id}`, type: 'hold', urgent: true, title: `Row ${r.row_index + 1} returned by the office`, body: [r.rejection_reason, what].filter(Boolean).join(' — '), link }
+    if (r.approval_status === 'edit-accepted')
+      return { id: `sheet-${r.id}`, type: 'inbox', urgent: false, title: `Change on ${r.order_number} accepted`, body: what, link }
+    if (r.rejection_reason)
+      return { id: `sheet-${r.id}`, type: 'hold', urgent: false, title: `Change on ${r.order_number} not accepted`, body: [r.rejection_reason, what].filter(Boolean).join(' — '), link }
+    return { id: `sheet-${r.id}`, type: 'inbox', urgent: false, title: `Order ${r.order_number} made (row ${r.row_index + 1})`, body: what, link }
+  })
 }
 
 async function unitLabNotices(sc: any, list: (xs: string[], n?: number) => string): Promise<Notice[]> {
