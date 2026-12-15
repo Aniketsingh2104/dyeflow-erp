@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { dbSelect, dbSelectAll, dbUpdate, dbDelete, sb, auditLog } from '@/lib/supabase'
 import { guard, canUseSheet, isSheetOffice } from '@/lib/access'
-import { createOrder, nextOrderNumber } from '@/lib/orderCreate'
+import { createOrder, nextOrderNumber, lookupSupervisor } from '@/lib/orderCreate'
 
 const NO_SHEET = "You don't have access to this sheet."
 
@@ -500,6 +500,10 @@ export async function POST(req: NextRequest) {
       params: { id: `eq.${id}`, order_number: 'is.null', ...extra },
       body: JSON.stringify({ approval_status: 'approving', updated_at: now.toISOString() }),
     })
+    // Normal case first: claim the pending row (one call). Only when that
+    // does not work, look for an approval that broke off half-way.
+    let claim = await claimWhere({ approval_status: 'eq.pending' })
+    if (!claim.error && !(Array.isArray(claim.data) && claim.data.length)) {
     // An approval that broke off half-way over 2 minutes ago: if its order
     // exists, finish the row; if not, put the row back so it can be approved
     {
@@ -517,10 +521,11 @@ export async function POST(req: NextRequest) {
         })
       }
     }
-    let claim = await claimWhere({ approval_status: 'eq.pending' })
-    if (!claim.error && !(Array.isArray(claim.data) && claim.data.length)) {
-      // an approval that broke off half-way over 2 minutes ago may be retried
-      claim = await claimWhere({ approval_status: 'eq.approving', updated_at: `lt.${staleBefore}` })
+      claim = await claimWhere({ approval_status: 'eq.pending' })
+      if (!claim.error && !(Array.isArray(claim.data) && claim.data.length)) {
+        // an approval that broke off half-way over 2 minutes ago may be retried
+        claim = await claimWhere({ approval_status: 'eq.approving', updated_at: `lt.${staleBefore}` })
+      }
     }
     if (claim.error) return NextResponse.json({ ok: false, error: claim.error }, { status: 500 })
     const row = Array.isArray(claim.data) ? claim.data[0] : null
@@ -542,6 +547,8 @@ export async function POST(req: NextRequest) {
 
     // Take the order number and write it on the row FIRST: if anything fails
     // later the row can never be approved into a second order.
+    // (the article's supervisor is looked up at the same time)
+    const supP = row.article ? lookupSupervisor(String(row.article)).catch(() => null) : Promise.resolve(null)
     const no = await nextOrderNumber()
     if (no.error || !no.number) { await release(); return NextResponse.json({ ok: false, error: no.error }, { status: 500 }) }
     const tag = await sb<any[]>('/order_sheet_rows', {
@@ -554,8 +561,9 @@ export async function POST(req: NextRequest) {
     }
 
     const num = (v: any) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? 0 : Number(v))
+    const supervisorId = await supP
     const { data: order, error } = await createOrder({
-      status: 'new', process_route: [],
+      status: 'new', process_route: [], ...(supervisorId ? { supervisor_id: supervisorId } : {}),
       party: row.party || '', article: row.article || '', blend: row.blend || '', color: row.color || '',
       challan_no: row.challan_no || '', qty_kg: num(row.qty_kg), qty_mtr: num(row.qty_mtr),
       no_of_taka: Math.round(num(row.no_of_taka)), width: row.width || '', gsm: row.gsm || '',
@@ -575,13 +583,14 @@ export async function POST(req: NextRequest) {
       })
       return NextResponse.json({ ok: false, error: error || 'Order was not created' }, { status: 500 })
     }
-    const fin = await finishRow(id, no.number)
+    const [fin] = await Promise.all([
+      finishRow(id, no.number),
+      auditLog({ action: 'sheet_approve', entity_type: 'order_sheet_row', entity_id: id, new_value: no.number }).catch(() => {}),
+    ])
     if (fin.error) {
       return NextResponse.json({ ok: false,
         error: `Order ${no.number} was created, but the sheet row still shows "approving" (${fin.error}). Click Approve again in a few minutes to finish it — no second order is made.` }, { status: 500 })
     }
-    await auditLog({ action: 'sheet_approve', entity_type: 'order_sheet_row', entity_id: id,
-      new_value: no.number })
     return NextResponse.json({ ok: true, order_number: no.number })
   }
 
