@@ -130,11 +130,13 @@ export default function LabSubmittedPage() {
   }
 
   const confirmApproval = async () => {
-    if (!approveModal || !approveChoice) { alert('Select a Lab Number.'); return }
+    if (!approveModal || !approveChoice.trim()) { alert('Select or type a Lab Number.'); return }
     setSaving(true)
     try {
+      const typed = !(approveModal.fms_data?.labNumbers || []).length   // no Lab Number entered (e.g. brought from the Google Sheet)
       const res = await patchFmsData(approveModal, {
-        approvedLabNumber: approveChoice,
+        approvedLabNumber: approveChoice.trim(),
+        ...(typed ? { labNumbers: [approveChoice.trim()] } : {}),
         labDecision: 'approved',
         labApprovalAt: new Date().toISOString(),
       })
@@ -408,8 +410,9 @@ export default function LabSubmittedPage() {
               {approveModal.party} · {approveModal.shade_pantone}
             </div>
             {(approveModal.fms_data?.labNumbers || []).length === 0 ? (
-              <div style={{ fontSize: 13, color: 'var(--text-tertiary)', marginBottom: 14 }}>
-                No Lab Numbers were entered for this request.
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 13, color: 'var(--text-tertiary)', marginBottom: 6 }}>No Lab Numbers were entered for this request — type the approved one.</div>
+                <input autoFocus value={approveChoice} onChange={e => setApproveChoice(e.target.value.toUpperCase())} placeholder="Approved Lab Number, e.g. N-54126" style={{ width: '100%' }} />
               </div>
             ) : (
               <div style={{ marginBottom: 14 }}>
