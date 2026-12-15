@@ -923,7 +923,7 @@ a.danger {
 .os-grid tbody tr:hover > td { background: #f7faff; }
 .os-grid tbody tr.os-chg > td { background: #fffbeb; }
 .os-grid tbody tr.os-ret > td { background: #fff5f5; }
-.os-grid td.os-ro { color: var(--text-secondary); cursor: default; }
+.os-grid td.os-ro { color: var(--text-primary); cursor: default; }
 .os-grid td.os-warn { background: #fff5f5; box-shadow: inset 0 0 0 1px #fca5a5; }
 .os-grid td.os-sel { box-shadow: inset 0 0 0 2px var(--accent); background: #eef5fd !important; }
 .os-wl { font-size: 10.5px; color: var(--danger); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -946,3 +946,17 @@ a.danger {
 .os-grid td.os-was { background: #fef3c7 !important; }
 [data-theme="dark"] .os-grid thead th.stkR { background: var(--bg-secondary); }
 [data-theme="dark"] .os-grid td.os-was { background: var(--bg-tertiary) !important; }
+
+/* Order Sheet: cells changed after the order was made (1 · 2 · 3+ changes), On hold rows */
+.os-grid tbody tr.os-hold > td { background: #FEF2F2; }
+.os-grid tbody tr.os-hold > td:first-child { box-shadow: inset 4px 0 0 #DC2626; }
+.os-grid tbody tr > td.os-c1 { background: #FEF9C3; }
+.os-grid tbody tr > td.os-c2 { background: #FFEDD5; }
+.os-grid tbody tr > td.os-c3 { background: #FCE7F3; }
+.os-key { display: inline-block; padding: 1px 7px; border-radius: 4px; color: var(--text-primary); border: 1px solid var(--border-light); }
+.os-key.os-c1 { background: #FEF9C3; } .os-key.os-c2 { background: #FFEDD5; } .os-key.os-c3 { background: #FCE7F3; }
+.os-key.os-hold-key { background: #FEF2F2; border-color: #FCA5A5; color: #B91C1C; }
+[data-theme="dark"] .os-grid tbody tr.os-hold > td { background: rgba(220,38,38,0.14); }
+[data-theme="dark"] .os-grid tbody tr > td.os-c1 { background: rgba(250,204,21,0.16); }
+[data-theme="dark"] .os-grid tbody tr > td.os-c2 { background: rgba(249,115,22,0.16); }
+[data-theme="dark"] .os-grid tbody tr > td.os-c3 { background: rgba(236,72,153,0.16); }

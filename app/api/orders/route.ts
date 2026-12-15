@@ -10,6 +10,22 @@ import { canonicalCode } from '@/lib/processCodes'
 import { deriveMachineMap } from '@/lib/machineMap'
 import { rpc, rpcFail } from '@/lib/rpc'
 import { ensureTail } from '@/lib/routeTail'
+import { SHEET_FIELDS, diffFields, holdText, logOrderChanges, syncSheetRow, normVal, type ChangeLine } from '@/lib/orderChanges'
+
+const BEFORE_COLS = 'id,order_number,status,hold_reason,' + SHEET_FIELDS.join(',')
+/** office change lines for one order: the sheet fields that changed, and Hold */
+function officeLines(before: any, patch: Record<string, any>, who: { username?: string; id?: string } | null): ChangeLine[] {
+  const by = { source: 'office' as const, changed_by: who?.username || null, changed_by_id: who?.id || null, order_id: before.id, order_number: before.order_number }
+  const lines: ChangeLine[] = diffFields(before, patch).map(d => ({ ...by, field: d.field, old_value: d.old, new_value: d.now }))
+  const st = patch.status ?? before.status
+  const reason = 'hold_reason' in patch ? patch.hold_reason : before.hold_reason
+  const oldH = holdText(before.status, before.hold_reason), newH = holdText(st, st === 'hold' ? reason : null)
+  if (before.order_number && oldH !== newH) lines.push({ ...by, field: 'hold', old_value: oldH, new_value: newH })
+  return before.order_number ? lines : []
+}
+/** the sheet fields of a patch that really changed (to copy onto the order-sheet row) */
+const changedSheetValues = (before: any, patch: Record<string, any>) =>
+  Object.fromEntries(diffFields(before, patch).map(d => [d.field, patch[d.field]]))
 
 const sameJson = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
@@ -36,6 +52,15 @@ export async function GET(req: NextRequest) {
   if (party)        query['party']         = `ilike.*${party}*`
   if (orderId)      query['id']            = `eq.${orderId}`
   if (orderNumber)  query['order_number']  = `eq.${orderNumber}`
+
+  // ?changes=DYE26-0002 → what was changed on that order, oldest first (Order Changes)
+  const changesOf = searchParams.get('changes')
+  if (changesOf) {
+    const { data, error } = await dbSelect('order_changes', { order_number: `eq.${changesOf}`, order: 'created_at.asc', limit: '500' },
+      'id,field,label,old_value,new_value,changed_by,source,approved_by,created_at')
+    if (error) return NextResponse.json({ ok: true, data: [] })   // table not made yet (section38)
+    return NextResponse.json({ ok: true, data })
+  }
 
   // fields=lab_nos → just id + lab_no (Lab Recipe page suggestion list)
   if (searchParams.get('fields') === 'lab_nos') {
@@ -86,7 +111,7 @@ export async function POST(req: NextRequest) {
     }
     if (!Object.keys(patch).length) return NextResponse.json({ ok: false, error: 'Nothing to update' }, { status: 400 })
     const { data: cur } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' },
-      'id,status,supervisor_id,hold_approval,process_route,process_machines')
+      BEFORE_COLS + ',supervisor_id,hold_approval,process_route,process_machines')
     const before = cur?.[0]
     if (!before) return NextResponse.json({ ok: false, error: 'Order not found' }, { status: 404 })
 
@@ -142,6 +167,8 @@ export async function POST(req: NextRequest) {
     if (Object.keys(patch).length) {
       const { error } = await dbUpdate('orders', { id }, patch)
       if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+      // Order Changes + the order-sheet row shows the same values
+      await Promise.all([logOrderChanges(officeLines(before, patch, g.user)), syncSheetRow(before.order_number, changedSheetValues(before, patch))])
     }
 
     await auditLog({ username: _user, action: 'edit', entity_type: 'order', entity_id: id,
@@ -191,13 +218,24 @@ export async function POST(req: NextRequest) {
     // 10 at a time (was one after another — slow for hundreds of orders)
     const errors: string[] = []
     const now = new Date().toISOString()
+    const finalOf = (pd: any) => String(pd?.FinalDispatch || pd?.Dispatch || '').slice(0, 10)
+    const lines: ChangeLine[] = []
     for (let i = 0; i < updates.length; i += 10) {
-      await Promise.all(updates.slice(i, i + 10).map(async ({ id, planned_dates }: any) => {
+      const part = updates.slice(i, i + 10)
+      const ids10 = part.map((u: any) => u?.id).filter((x: any) => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x))
+      const { data: prev } = ids10.length ? await dbSelect<any>('orders', { id: `in.(${ids10.join(',')})` }, 'id,order_number,planned_dates') : { data: [] as any[] }
+      const prevById = new Map((prev || []).map((o: any) => [o.id, o]))
+      await Promise.all(part.map(async ({ id, planned_dates }: any) => {
         if (!id || !planned_dates || typeof planned_dates !== 'object' || Array.isArray(planned_dates)) { errors.push(`${id}: bad row`); return }
         const { error } = await dbUpdate('orders', { id }, { planned_dates, updated_at: now })
-        if (error) errors.push(`${id}: ${error}`)
+        if (error) { errors.push(`${id}: ${error}`); return }
+        const o: any = prevById.get(id)
+        if (o?.order_number && normVal(finalOf(o.planned_dates)) !== normVal(finalOf(planned_dates)))
+          lines.push({ order_id: id, order_number: o.order_number, field: 'delivery', old_value: finalOf(o.planned_dates) || null, new_value: finalOf(planned_dates) || null,
+            source: 'office', changed_by: g.user?.username || null, changed_by_id: g.user?.id || null, note: 'Date Calculator' })
       }))
     }
+    await logOrderChanges(lines)
     if (errors.length) return NextResponse.json({ ok: false, error: `${errors.length} of ${updates.length} not saved — ${errors.slice(0, 3).join('; ')}` }, { status: 500 })
     await auditLog({ username: _user, action: 'edit', entity_type: 'order',
       note: `Planned dates updated for ${updates.length} orders` })
@@ -242,7 +280,7 @@ export async function POST(req: NextRequest) {
     // read as a release, for older callers).
     const { id, status, hold_reason } = payload
     if (!id || !status) return NextResponse.json({ ok: false, error: 'id and status required' }, { status: 400 })
-    const { data: cur } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, 'id,status,hold_approval,supervisor_id')
+    const { data: cur } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, BEFORE_COLS + ',hold_approval,supervisor_id')
     const before = cur?.[0]
     if (!before) return NextResponse.json({ ok: false, error: 'Order not found' }, { status: 404 })
     const wasHold = before.status === 'hold'
@@ -259,6 +297,7 @@ export async function POST(req: NextRequest) {
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     await auditLog({ username: _user, action: 'status_change', entity_type: 'order',
       entity_id: id, old_value: before.status, new_value: patch.status })
+    await logOrderChanges(officeLines(before, patch, g.user))
     // After a release the order goes straight to where its batches really are
     if (wasHold && patch.status !== 'hold') await refreshOrderStatus(id)
     return NextResponse.json({ ok: true })
@@ -281,13 +320,13 @@ export async function POST(req: NextRequest) {
     if (patch?.status === 'hold') patch.hold_approval = 'Hold'
     for (const id of ids) {
       const p: Record<string, any> = { ...patch }
-      if (patch?.status && patch.status !== 'hold') {
-        // Moving an order OFF hold also clears its hold mark
-        const { data: cur } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, 'status,hold_approval')
-        if (cur?.[0]?.status === 'hold' && cur?.[0]?.hold_approval === 'Hold') p.hold_approval = null
-      }
+      const { data: cur } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, BEFORE_COLS + ',hold_approval')
+      const before = cur?.[0]
+      // Moving an order OFF hold also clears its hold mark
+      if (patch?.status && patch.status !== 'hold' && before?.status === 'hold' && before?.hold_approval === 'Hold') p.hold_approval = null
       const { error } = await dbUpdate('orders', { id }, p)
-      if (error) errors.push(error)
+      if (error) { errors.push(error); continue }
+      if (before) await Promise.all([logOrderChanges(officeLines(before, p, g.user)), syncSheetRow(before.order_number, changedSheetValues(before, p))])
     }
     if (errors.length) return NextResponse.json({ ok: false, error: errors.join(', ') }, { status: 500 })
     return NextResponse.json({ ok: true })

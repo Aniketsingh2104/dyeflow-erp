@@ -140,7 +140,7 @@ export const POLICY: Record<string, Record<string, Rule>> = {
   // order sheets — party users allowed, the route also checks the sheet
   'order-sheets': { GET: 'any', create: 'admin', update_rows: 'admin', toggle_status: 'admin', delete: 'admin' },
   'sheet-rows': { GET: 'any', upsert_row: 'any', add_row: 'any', delete_row: 'any', bulk_upsert: 'any',
-                  approve_row: { edit: ['/pending-approvals'] } },
+                  approve_row: { edit: ['/pending-approvals'] }, accept_edit: { edit: ['/pending-approvals'] } },
 }
 
 // ── User lookup (30 s cache) ───────────────────────────────────────────────

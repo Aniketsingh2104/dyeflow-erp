@@ -181,29 +181,13 @@ export default function PendingApprovalsPage() {
     if (!confirm(`Accept ${diff.length} change(s) to ${item.row.orderNumber}?`)) return
     setSaving(item.row.id, true)
     try {
-      // Find the order by order_number
-      const ordersRes = await api('/api/orders')
-      const order = (ordersRes.data||[]).find((o:any)=>o.order_number===item.row.orderNumber)
-      if (!order) { alert(`Order ${item.row.orderNumber} not found in orders table.`); return }
-
-      // Patch only changed fields
-      const patch: Record<string,any> = { action:'update', id:order.id }
-      diff.forEach(ch => { patch[ch.orderField] = ch.newVal })
-      const result = await api('/api/orders', patch)
-      if (!result.ok) { alert('Error updating order: '+result.error); return }
-
-      // BUG FIX: set 'edit-accepted' not 'approved' — shows green in sheet, not grey
-      await updateSheetRow(item, {
-        approvalStatus:    'edit-accepted',
-        requestEdit:       false,
-        submitForApproval: false,
-        editHistory:       {},
-        editRequestedOn:   '',
-        receivedAt:        new Date().toISOString(),
-      })
-
+      // one step on the server: the order gets the new values, each change is
+      // recorded in Order Changes as the unit's change (accepted by you), and
+      // the row becomes "change accepted" on the sheet
+      const result = await api('/api/sheet-rows', { action: 'accept_edit', id: item.row.id })
+      if (!result.ok) { alert('Error: ' + result.error); if (result.stale) await load(); return }
       showToast(`✓ ${item.row.orderNumber} updated — ${diff.length} field(s) accepted`)
-      await load()  // removes from Edit Requests tab since status is now 'edit-accepted'
+      await load()
     } catch(e:any) { alert(e.message) }
     finally { setSaving(item.row.id, false) }
   }

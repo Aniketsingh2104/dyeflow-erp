@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { dbSelect, dbSelectAll, dbUpdate, dbDelete, sb, auditLog } from '@/lib/supabase'
 import { guard, canUseSheet, isSheetOffice } from '@/lib/access'
 import { createOrder, nextOrderNumber, lookupSupervisor } from '@/lib/orderCreate'
+import { logOrderChanges, normVal, SHEET_FIELDS } from '@/lib/orderChanges'
 
 const NO_SHEET = "You don't have access to this sheet."
 
@@ -135,16 +136,23 @@ export async function GET(req: NextRequest) {
   // (Orders tab: status, route, processes its batches are at, planned dispatch)
   const counts: Record<string, number> = {}
   const orderInfo: Record<string, any> = {}
+  const changes: Record<string, any[]> = {}
   const nos = [...new Set(data.map((r: any) => String(r.order_number || '').trim()).filter(Boolean))]
   if (nos.length) {
-    const { data: ords } = await dbSelect('orders', { order_number: `in.(${nos.map(n => `"${n}"`).join(',')})`, limit: '5000' },
-      'id,order_number,status,process_route,planned_dates,delivery_date')
+    const inList = `in.(${nos.map(n => `"${n}"`).join(',')})`
+    const [{ data: ords }, { data: chg }] = await Promise.all([
+      dbSelect('orders', { order_number: inList, limit: '5000' }, 'id,order_number,status,hold_reason,process_route,planned_dates,delivery_date'),
+      dbSelect('order_changes', { order_number: inList, order: 'created_at.asc', limit: '5000' },
+        'order_number,field,label,old_value,new_value,changed_by,source,approved_by,created_at'),
+    ])
+    for (const c of (chg || []) as any[]) (changes[c.order_number] = changes[c.order_number] || []).push(c)
     const byId: Record<string, string> = {}
     for (const o of (ords || []) as any[]) {
       byId[o.id] = o.order_number
       const pd = o.planned_dates || {}
+      // Delivery date = the Final Dispatch date of the factory plan (Date Calculator)
       orderInfo[o.order_number] = { status: o.status || '', route: Array.isArray(o.process_route) ? o.process_route : [],
-        dispatch: o.delivery_date || pd.FinalDispatch || pd.Dispatch || null, at: [] as string[] }
+        delivery: pd.FinalDispatch || o.delivery_date || pd.Dispatch || null, hold: o.status === 'hold', holdReason: o.hold_reason || '', at: [] as string[] }
     }
     const ids = Object.keys(byId)
     if (ids.length) {
@@ -157,7 +165,7 @@ export async function GET(req: NextRequest) {
       }
     }
   }
-  return NextResponse.json({ ok: true, data: data.map(toClient), batchCounts: counts, orderInfo })
+  return NextResponse.json({ ok: true, data: data.map(toClient), batchCounts: counts, orderInfo, changes })
 }
 
 /** The Lab unit a sheet belongs to (its "assigned to" is one of our units), else null. */
@@ -274,7 +282,7 @@ function dbValue(f: string, v: any) {
 }
 
 /** Save one row. Existing rows are patched by id; rows without an id are inserted. */
-async function saveOne(sheetId: string, row: any, fromSheet: boolean) {
+async function saveOne(sheetId: string, row: any, fromSheet: boolean, who?: string | null) {
   const dbRow: Record<string, any> = toDB(row, sheetId)
   delete dbRow.sheet_id
   delete dbRow.row_index
@@ -302,7 +310,10 @@ async function saveOne(sheetId: string, row: any, fromSheet: boolean) {
           return { status: 409, error: `This row was updated by the office (now "${was}"). Reload the sheet to see the latest.` }
         }
         if (was === 'rejected' && now === 'pending') dbRow.rejection_reason = null   // resubmitted after fixing
-        if (now === 'edit-request' && was !== 'edit-request') dbRow.rejection_reason = null   // a new change: the last "not accepted" note goes
+        if (now === 'edit-request' && was !== 'edit-request') {
+          dbRow.rejection_reason = null                 // a new change: the last "not accepted" note goes
+          dbRow.edit_requested_by = who || null         // who asked (Order Changes)
+        }
         if (now === 'pending' && was !== 'pending') {
           const miss = missingForSend(dbRow)
           if (miss.length) return { status: 400, error: `Fill in ${miss.join(', ')} before sending.` }
@@ -411,7 +422,7 @@ export async function POST(req: NextRequest) {
     const { sheet_id, row } = body
     if (!sheet_id || !row) return NextResponse.json({ ok: false, error: 'sheet_id and row required' }, { status: 400 })
     if (!canUseSheet(user, sheet_id)) return noSheet()
-    const r = await saveOne(sheet_id, row, fromSheet)
+    const r = await saveOne(sheet_id, row, fromSheet, user.username)
     if (r.error) return NextResponse.json({ ok: false, error: r.error }, { status: r.status })
     return NextResponse.json({ ok: true, id: r.id, row_index: (r as any).row_index ?? null })
   }
@@ -448,7 +459,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, upserted: all.length })
     }
     for (const r of rows) {
-      const res = await saveOne(sheet_id, r, fromSheet)
+      const res = await saveOne(sheet_id, r, fromSheet, user.username)
       if (res.error) return NextResponse.json({ ok: false, error: res.error }, { status: res.status })
     }
     return NextResponse.json({ ok: true, upserted: rows.length })
@@ -481,6 +492,46 @@ export async function POST(req: NextRequest) {
     const { error } = await dbDelete('order_sheet_rows', { id })
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     return NextResponse.json({ ok: true })
+  }
+
+  // ── Accept a unit's change of an order (office only) ───────────────────────
+  // The changed cells (the row's edit history) are written to the order, each
+  // one recorded in Order Changes as a UNIT change (who asked + who accepted),
+  // and the row becomes "edit-accepted".
+  if (action === 'accept_edit') {
+    const { id } = body
+    if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    const { data: cur } = await dbSelect<any>('order_sheet_rows', { id: `eq.${id}`, limit: '1' }, '*')
+    const row = cur?.[0]
+    if (!row) return NextResponse.json({ ok: false, error: 'This row no longer exists.' }, { status: 404 })
+    if (!canUseSheet(user, row.sheet_id)) return noSheet()
+    if (row.approval_status !== 'edit-request' || !row.order_number)
+      return NextResponse.json({ ok: false, stale: true, error: `This row is now "${row.approval_status}" — refresh the page.` }, { status: 409 })
+    const hist: Record<string, any> = row.edit_history && typeof row.edit_history === 'object' ? row.edit_history : {}
+    const fields = CONTENT_FIELDS.filter((f, i) => String(i + 2) in hist)
+    const { data: ords } = await dbSelect<any>('orders', { order_number: `eq.${row.order_number}`, limit: '1' }, 'id,order_number,' + SHEET_FIELDS.join(','))
+    const order = ords?.[0]
+    if (!order) return NextResponse.json({ ok: false, error: `Order ${row.order_number} not found.` }, { status: 404 })
+    const patch: Record<string, any> = {}
+    for (const f of fields) if (normVal(row[f]) !== normVal(order[f])) patch[f] = dbValue(f, row[f])
+    if (Object.keys(patch).length) {
+      const { error } = await dbUpdate('orders', { id: order.id }, patch)
+      if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    }
+    const now = new Date().toISOString()
+    const { data: upd, error: e2 } = await sb<any[]>('/order_sheet_rows', {
+      method: 'PATCH', params: { id: `eq.${id}`, approval_status: 'eq.edit-request' },
+      body: JSON.stringify({ approval_status: 'edit-accepted', request_edit: false, submit_for_approval: false, edit_history: {},
+        edit_requested_on: null, rejection_reason: null, received_at: now, updated_at: now }),
+    })
+    if (e2) return NextResponse.json({ ok: false, error: e2 }, { status: 500 })
+    if (!Array.isArray(upd) || !upd.length) return NextResponse.json({ ok: false, stale: true, error: 'The row changed meanwhile — refresh the page.' }, { status: 409 })
+    await Promise.all([
+      logOrderChanges(Object.keys(patch).map(f => ({ order_id: order.id, order_number: order.order_number, field: f, old_value: order[f], new_value: row[f],
+        source: 'unit' as const, changed_by: row.edit_requested_by || null, approved_by: user.username, sheet_row_id: id }))),
+      auditLog({ action: 'sheet_accept_edit', entity_type: 'order', entity_id: order.order_number, note: Object.keys(patch).join(', ') }).catch(() => {}),
+    ])
+    return NextResponse.json({ ok: true, changed: Object.keys(patch).length, order_number: order.order_number })
   }
 
   // ── Approve a row → create its order (office only) ────────────────────────

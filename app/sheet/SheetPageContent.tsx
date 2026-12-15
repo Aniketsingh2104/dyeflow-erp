@@ -40,8 +40,9 @@ const COLS: ColDef[] = [
   { key: 'typeOfFinish',  label: 'Finish',        group: 'Finish & Packing', w: 160, pick: 'finish' },
   { key: 'typeOfPacking', label: 'Packing',       group: 'Finish & Packing', w: 100, pick: 'packing' },
   { key: 'remarks',       label: 'Remarks',       group: 'Remarks',          w: 180 },
-  { key: 'deliveryDate',  label: 'Delivery date', group: 'Office',           w: 110, ro: true, optional: true },
-  { key: 'holdReason',    label: 'Hold reason',   group: 'Office',           w: 160, ro: true, optional: true },
+  // from the order (read live): Delivery date = its Final Dispatch date · Hold reason when it is on hold
+  { key: '_delivery',     label: 'Delivery date', group: 'Order',            w: 120, virtual: true },
+  { key: '_hold',         label: 'Hold reason',   group: 'Order',            w: 170, virtual: true },
 ]
 // Orders tab: the order's main details + where it is in the factory
 const ORDER_KEYS = ['subParty', 'article', 'color', 'labNo', 'lotNo', 'challanNo', 'qtyKg', 'noOfTa']
@@ -49,9 +50,17 @@ const ORDER_EXTRA: ColDef[] = [
   { key: '_where',    label: 'Where it is',      group: 'Factory', w: 190, virtual: true },
   { key: '_route',    label: 'Route',            group: 'Factory', w: 250, virtual: true },
   { key: '_batches',  label: 'Batches',          group: 'Factory', w: 96,  virtual: true },
-  { key: '_dispatch', label: 'Planned dispatch', group: 'Factory', w: 140, virtual: true },
 ]
 const DI = (key: string) => SHEET_ALL_KEYS.indexOf(key)      // data index (edit history uses it)
+// Order Changes field → sheet column
+const FIELD_KEY: Record<string, string> = { party: 'party', sub_party: 'subParty', sales_person: 'salesPerson', article: 'article', blend: 'blend',
+  width: 'width', gsm: 'gsm', color: 'color', lab_no: 'labNo', lot_no: 'lotNo', challan_no: 'challanNo', qty_kg: 'qtyKg', qty_mtr: 'qtyMtr',
+  no_of_taka: 'noOfTa', type_of_finish: 'typeOfFinish', type_of_packing: 'typeOfPacking', remarks: 'remarks', hold: '_hold', delivery: '_delivery' }
+const showVal = (v: any, field?: string) => (v === null || v === undefined || String(v).trim() === '' ? '(empty)' : field === 'delivery' ? dmy(String(v)) : String(v))
+const whoText = (c: any) => c.source === 'unit'
+  ? `${c.changed_by || 'unit'} (unit)${c.approved_by ? ` · accepted by ${c.approved_by}` : ''}`
+  : `${c.changed_by || 'office'} (office)`
+const changeLine = (c: any) => `${fmtWhen(c.created_at)} · ${showVal(c.old_value, c.field)} → ${showVal(c.new_value, c.field)} · ${whoText(c)}`
 const COPY_DOWN = ['party', 'subParty', 'salesPerson', 'article', 'blend', 'width', 'gsm', 'color', 'labNo', 'typeOfFinish', 'typeOfPacking', 'remarks']
 const CONTENT = ['subParty', 'article', 'blend', 'width', 'gsm', 'color', 'labNo', 'lotNo', 'challanNo', 'qtyKg', 'qtyMtr', 'noOfTa', 'typeOfFinish', 'typeOfPacking', 'remarks']
 
@@ -125,6 +134,8 @@ export default function SheetPageContent() {
   const [sheet,      setSheet]      = useState<any>(null)
   const [rows,       setRows]       = useState<any[]>([])
   const [orderInfo,  setOrderInfo]  = useState<Record<string, any>>({})
+  const [changes,    setChanges]    = useState<Record<string, any[]>>({})    // Order Changes per order number
+  const [chgModal,   setChgModal]   = useState<string | null>(null)
   const [notFound,   setNotFound]   = useState(false)
   const [tab,        setTab]        = useState<Tab>('all')
   const [search,     setSearch]     = useState('')
@@ -200,6 +211,7 @@ export default function SheetPageContent() {
         list = list.filter(r => !empty.includes(r))
         setRows(list)
         setOrderInfo(rowsRes.orderInfo || {})
+        setChanges(rowsRes.changes || {})
         ;(async () => { for (const r of empty) await fetch('/api/sheet-rows', { method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'delete_row', id: r.id }) }).catch(() => {}) })()
         // defaults for new rows: party = the sheet's unit, sales person = last used (or what the user set)
@@ -273,7 +285,7 @@ export default function SheetPageContent() {
 
   // ── what is on screen ────────────────────────────────────────────────────
   const cols: ColDef[] = useMemo(() => tab === 'orders'
-    ? [...ORDER_KEYS.map(k => COLS.find(c => c.key === k)!), ...ORDER_EXTRA]
+    ? [...ORDER_KEYS.map(k => COLS.find(c => c.key === k)!), ...ORDER_EXTRA, ...COLS.filter(c => c.key === '_delivery' || c.key === '_hold')]
     : COLS.filter(c => !c.optional || shownOpt.includes(c.key)), [tab, shownOpt])
   const W = (c: ColDef) => widths[c.key] || c.w
 
@@ -284,7 +296,8 @@ export default function SheetPageContent() {
     if (c.key === '_where') return (WHERE[o.status] || o.status || '') + (o.at?.length ? ` · at ${o.at.join(', ')}` : '')
     if (c.key === '_route') return (o.route || []).join(' › ')
     if (c.key === '_batches') return row.batches || ''
-    if (c.key === '_dispatch') return dmy(o.dispatch)
+    if (c.key === '_delivery') return dmy(o.delivery)
+    if (c.key === '_hold') return o.hold ? (o.holdReason || 'On hold') : ''
     return ''
   }, [orderInfo])
 
@@ -346,6 +359,14 @@ export default function SheetPageContent() {
     }
     if (c.num && isNaN(Number(v))) return 'not a number'
     return ''
+  }
+
+  // Order Changes → per sheet column (for the cell colours: 1 · 2 · 3+ changes)
+  const cellChanges = (row: any): Record<string, any[]> => {
+    const list = changes[String(row.orderNumber || '').trim()]; if (!list?.length) return {}
+    const out: Record<string, any[]> = {}
+    for (const c of list) { const k = FIELD_KEY[c.field]; if (k) (out[k] = out[k] || []).push(c) }
+    return out
   }
 
   // ── undo / write helpers ─────────────────────────────────────────────────
@@ -821,7 +842,10 @@ export default function SheetPageContent() {
           <tbody>
             {vis.map(([row, ri], r) => {
               const st = statusOf(row); const k = keyOf(row)
-              const cls = row.requestEdit ? 'os-chg' : st === 'rejected' ? 'os-ret' : ''
+              const oi = row.orderNumber ? orderInfo[String(row.orderNumber).trim()] : null
+              const cls = oi?.hold ? 'os-hold' : row.requestEdit ? 'os-chg' : st === 'rejected' ? 'os-ret' : ''
+              const chg = cellChanges(row)
+              const nChg = (changes[String(row.orderNumber || '').trim()] || []).length
               return (
                 <tr key={k || ri} data-k={k} data-i={r} className={cls}>
                   <td className="stk" style={{ left: 0, textAlign: 'center' }}>
@@ -829,7 +853,7 @@ export default function SheetPageContent() {
                       onChange={() => setPicked(p => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n })} />}
                   </td>
                   <td className="stk os-rn" style={{ left: 34 }}>{ri + 1}</td>
-                  <td className="stk" style={{ left: 74, boxShadow: '1px 0 0 var(--border-light)' }}><StatusCell row={row} onOrder={() => setBatchOrder(String(row.orderNumber))} /></td>
+                  <td className="stk" style={{ left: 74, boxShadow: '1px 0 0 var(--border-light)' }}><StatusCell row={row} hold={oi?.hold ? (oi.holdReason || 'no reason given') : null} nChanges={nChg} onChanges={() => setChgModal(String(row.orderNumber))} onOrder={() => setBatchOrder(String(row.orderNumber))} /></td>
                   {cols.map((c, ci) => {
                     const editing = editingCell?.row === r && editingCell?.col === ci
                     const sel = selectedCell?.row === r && selectedCell?.col === ci
@@ -838,11 +862,12 @@ export default function SheetPageContent() {
                     const warn = editing ? '' : warnOf(row, ri, c)
                     const lockedCell = c.virtual || c.ro || isRowLocked(row)
                     const lab = c.key === 'labNo' && ['PENDING', 'RFD'].includes(String(val).trim().toUpperCase())
+                    const cc = chg[c.key] || []
                     const was = !c.virtual && (row.requestEdit || statusOf(row) === 'edit-request') && row.editHistory && String(DI(c.key)) in row.editHistory ? String(row.editHistory[String(DI(c.key))] ?? '') : null
                     return (
-                      <td key={c.key} data-c={ci} className={`${groupStart.has(ci) ? 'gs' : ''}${warn ? ' os-warn' : ''}${was !== null ? ' os-was' : ''}${sel || rng ? ' os-sel' : ''}${lockedCell ? ' os-ro' : ''}`}
+                      <td key={c.key} data-c={ci} className={`${groupStart.has(ci) ? 'gs' : ''}${warn ? ' os-warn' : ''}${was !== null ? ' os-was' : cc.length ? ` os-c${Math.min(cc.length, 3)}` : ''}${sel || rng ? ' os-sel' : ''}${lockedCell ? ' os-ro' : ''}`}
                         style={{ textAlign: c.num ? 'right' : 'left', whiteSpace: wrapText && !c.num ? 'normal' : 'nowrap', overflowWrap: wrapText ? 'anywhere' : undefined, textOverflow: wrapText ? 'clip' : undefined }}
-                        title={!editing && !wrapText && String(val).length > 18 ? String(val) : undefined}
+                        title={!editing && cc.length ? `Changed ${cc.length} time${cc.length > 1 ? 's' : ''}:\n` + cc.map(changeLine).join('\n') : !editing && !wrapText && String(val).length > 18 ? String(val) : undefined}
                         onMouseDown={e => onCellDown(r, ci, e)} onMouseEnter={() => onCellEnter(r, ci)} onDoubleClick={() => startEdit(r, ci)}>
                         {editing ? (<>
                           <input ref={inputRef} value={editValue} autoComplete="off"
@@ -850,8 +875,10 @@ export default function SheetPageContent() {
                             style={{ width: '100%', border: 0, outline: 0, padding: 0, background: 'transparent', font: 'inherit', color: 'inherit', textAlign: c.num ? 'right' : 'left' }} />
                         </>) : c.key === '_batches' && row.orderNumber ? (
                           <button className="lab-btn sm" onMouseDown={e => e.stopPropagation()} onClick={() => setBatchOrder(String(row.orderNumber))}>{val ? `${val} batch${Number(val) > 1 ? 'es' : ''}` : 'no batch'} ▸</button>
-                        ) : c.key === '_dispatch' && val ? (
-                          <span>{val}{orderInfo[row.orderNumber]?.status !== 'done' && String(orderInfo[row.orderNumber]?.dispatch || '').slice(0, 10) < new Date().toISOString().slice(0, 10) && <span className="lab-chip bad" style={{ marginLeft: 6 }}>late</span>}</span>
+                        ) : c.key === '_delivery' && val ? (
+                          <span>{val}{oi?.status !== 'done' && String(oi?.delivery || '').slice(0, 10) < new Date().toISOString().slice(0, 10) && <span className="lab-chip bad" style={{ marginLeft: 6 }}>late</span>}</span>
+                        ) : c.key === '_hold' && val ? (
+                          <span style={{ color: 'var(--danger)', fontWeight: 600 }}>⏸ {val}</span>
                         ) : c.key === '_where' && val ? (
                           <span className={`lab-chip ${orderInfo[row.orderNumber]?.status === 'done' ? 'ok' : orderInfo[row.orderNumber]?.status === 'in-process' ? 'info' : 'warn'}`}>{val}</span>
                         ) : lab ? <span className="lab-chip neutral">{String(val).trim().toUpperCase() === 'RFD' ? 'RFD' : 'Pending'}</span>
@@ -959,6 +986,27 @@ export default function SheetPageContent() {
         )
       })()}
 
+      {chgModal && (
+        <div className="modal-overlay" onClick={() => setChgModal(null)}>
+          <div className="modal" style={{ maxWidth: 760 }} onClick={e => e.stopPropagation()}>
+            <div className="modal-header"><span className="modal-title">✎ Changes on {chgModal}</span><button className="small" onClick={() => setChgModal(null)}>✕</button></div>
+            <div style={{ maxHeight: '60vh', overflow: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+                <thead><tr>{['When', 'What', 'Was', 'Now', 'Who'].map(h => <th key={h} style={{ textAlign: 'left', padding: '7px 8px', borderBottom: '1px solid var(--border-light)', fontSize: 12, color: 'var(--text-secondary)' }}>{h}</th>)}</tr></thead>
+                <tbody>{(changes[chgModal] || []).map((c: any, i: number) => (
+                  <tr key={i} style={{ borderBottom: '1px solid var(--border-light)' }}>
+                    <td style={{ padding: '7px 8px', whiteSpace: 'nowrap' }}>{fmtWhen(c.created_at)}</td>
+                    <td style={{ padding: '7px 8px', fontWeight: 600 }}>{c.label || c.field}</td>
+                    <td style={{ padding: '7px 8px', color: '#991B1B', textDecoration: 'line-through' }}>{showVal(c.old_value, c.field)}</td>
+                    <td style={{ padding: '7px 8px', color: '#065F46', fontWeight: 700 }}>{showVal(c.new_value, c.field)}</td>
+                    <td style={{ padding: '7px 8px' }}><span className={`lab-chip ${c.source === 'unit' ? 'info' : 'neutral'}`}>{c.source === 'unit' ? 'Unit' : 'Office'}</span> {c.changed_by || '—'}{c.approved_by ? <span style={{ color: 'var(--text-tertiary)' }}> · accepted by {c.approved_by}</span> : null}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {batchOrder && sheetId && <OrderBatchesPanel sheetId={sheetId} orderNumber={batchOrder} onClose={() => setBatchOrder(null)} />}
       {menuCol && (
         <ColumnFilterMenu title={menuCol.label} anchor={{ left: menuCol.left, top: menuCol.top }}
@@ -977,6 +1025,7 @@ export default function SheetPageContent() {
           <span className="lab-chip ok">✓ Order</span> approved (Ask to change) ·{' '}
           <span className="lab-chip bad">↩ Returned</span> fix it and Send again
         </span>
+        <span>Changed after the order was made: <span className="os-key os-c1">1 change</span> <span className="os-key os-c2">2 changes</span> <span className="os-key os-c3">3 or more</span> · <span className="os-key os-hold-key">⏸ On hold</span> · hover a coloured cell to see who changed it</span>
       </div>
     </div>
   )
@@ -990,7 +1039,14 @@ function statusText(r: any): string {
   return ({ draft: 'Draft', pending: 'Sent to office', approving: 'Being approved', rejected: 'Returned' } as Record<string, string>)[s] || s
 }
 
-function StatusCell({ row, onOrder }: { row: any; onOrder: () => void }) {
+function StatusCell({ row, onOrder, hold, nChanges, onChanges }: { row: any; onOrder: () => void; hold: string | null; nChanges: number; onChanges: () => void }) {
+  const extra = <>
+    {hold !== null && <div style={{ marginTop: 3 }}><span className="lab-chip bad" title={hold}>⏸ On hold</span></div>}
+    {nChanges > 0 && <div style={{ marginTop: 3 }}><button className="lab-chip violet" style={{ border: 0, cursor: 'pointer' }} onMouseDown={e => e.stopPropagation()} onClick={onChanges} title="What was changed, by whom">✎ {nChanges} change{nChanges > 1 ? 's' : ''}</button></div>}
+  </>
+  return <>{statusMain(row, onOrder)}{extra}</>
+}
+function statusMain(row: any, onOrder: () => void) {
   const s = statusOf(row)
   const sub = (t: string, c?: string) => <div className="os-sub" style={c ? { color: c } : undefined} title={t}>{t}</div>
   if (row.requestEdit) return <><span className="lab-chip warn">✎ Changing {row.orderNumber}</span>{sub('Send the change when done')}</>

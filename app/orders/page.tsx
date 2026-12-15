@@ -12,6 +12,7 @@ import {
 } from '@/lib/db'
 import { cleanSubProd, subProdFromRemarks } from '@/lib/subProd'
 import AutoSplitModal from '@/components/AutoSplitModal'
+import OrderChangesBox from '@/components/OrderChangesBox'
 import LabRecipeBox from '@/components/LabRecipeBox'
 import LabNoCell from '@/components/LabNoCell'
 import { getProcessList } from '@/lib/db'
@@ -1116,6 +1117,7 @@ export default function OrdersPage() {
               ))}
             </div>
             <LabRecipeBox labNo={selectedOrder.lab_no} />
+            <OrderChangesBox orderNumber={selectedOrder.order_number} />
             {(selectedOrder.process_route || []).length > 0 && (
               <div style={{ marginTop: 8 }}>
                 <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-tertiary)',
