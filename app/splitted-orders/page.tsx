@@ -47,12 +47,12 @@ const FILTER_ROW_KEY = 'splitted.filterRow'
 // optional = hidden until ticked in "▦ Columns". Same order as the Orders page.
 type Col = { id: string; label: string; w: number; optional?: boolean; num?: boolean; noFilter?: boolean }
 const COLS: Col[] = [
-  { id: 'order_number',    label: 'ORDER # · DATE',  w: 105 },
+  { id: 'order_number',    label: 'ORDER #',         w: 105 },
   { id: 'created_at',      label: 'TIMESTAMP',       w: 140, optional: true },
-  { id: 'batch_id',        label: 'BATCH ID',        w: 130 },
+  { id: 'batch_id',        label: 'BATCH ID',        w: 138 },
   { id: 'sub_prod_no',     label: 'PROD. NO.',       w: 88 },
   { id: 'party',           label: 'PARTY',           w: 58 },
-  { id: 'sub_party',       label: 'SUB PARTY',       w: 140 },
+  { id: 'sub_party',       label: 'SUB PARTY',       w: 132 },
   { id: 'sales_person',    label: 'SALES PERSON',    w: 120, optional: true },
   { id: 'article',         label: 'ARTICLE',         w: 100 },
   { id: 'blend',           label: 'BLEND',           w: 80,  optional: true },
