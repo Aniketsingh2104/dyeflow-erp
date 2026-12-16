@@ -64,10 +64,18 @@ const TABS: { key: string; label: string; dot?: boolean }[] = [
   { key: 'route',     label: 'Route to confirm' },
   { key: 'ready',     label: 'Ready to split' },
   { key: 'process',   label: 'In process' },
+  { key: 'first',     label: '1st batch approval', dot: true },
   { key: 'hold',      label: 'On hold', dot: true },
   { key: 'done',      label: 'Done' },
   { key: 'cancelled', label: 'Cancelled' },
 ]
+
+// most used reasons in the Main Order sheet
+const HOLD_REASONS = ['Lab pending', 'Hold by party', 'Hold by unit', 'Chemical not available', 'Greige missing',
+  'Daggi problem', 'Line issue', 'Wait for black programme']
+const NOT_OK_REASONS = ['Shade dull', 'Shade off', 'Handfeel', 'Patches', 'Party rejected']
+/** 1st Batch Approval: gate = only one batch may be split until it is approved */
+const firstGate = (o: any) => !!o.needs_first_batch && o.first_batch_state !== 'approved'
 
 /** Delivery date = the Final Dispatch date of the factory plan (Date Calculator) */
 const deliveryOf = (o: any): string | null => {
@@ -169,6 +177,12 @@ export default function OrdersPage() {
   const [menuFor, setMenuFor] = useState<{ order: any; x: number; y: number } | null>(null)
   // where each order's batches are now (current process of batches not finished) · changes per order
   const [atNow,        setAtNow]        = useState<Record<string, string[]>>({})
+  // batches per order (not counting reprocessed originals) and when the first one was made
+  const [batchCount,   setBatchCount]   = useState<Record<string, number>>({})
+  const [firstSplitAt, setFirstSplitAt] = useState<Record<string, string>>({})
+  // ⏸ Hold popup (ids) · ✓ / ✕ 1st batch popup
+  const [holdIds,  setHoldIds]  = useState<string[] | null>(null)
+  const [fbModal,  setFbModal]  = useState<{ order: any; decision: 'approved' | 'not_ok' } | null>(null)
   const [changeCounts, setChangeCounts] = useState<Record<string, number>>({})
 
   // Column widths & resize
@@ -235,8 +249,12 @@ export default function OrdersPage() {
       if (batchRes?.data) {
         const batchMap: Record<string, number> = {}
         const at: Record<string, string[]> = {}
+        const cnt: Record<string, number> = {}
+        const first: Record<string, string> = {}
         for (const b of (batchRes.data || [])) {
           if (b.status === 'reprocessed') continue   // its kg is counted on the -R batch
+          cnt[b.order_id] = (cnt[b.order_id] || 0) + 1
+          if (b.created_at && (!first[b.order_id] || b.created_at < first[b.order_id])) first[b.order_id] = b.created_at
           batchMap[b.order_id] = (batchMap[b.order_id] || 0) + (parseFloat(b.kg) || 0)
           const p = String(b.current_process || '').trim()
           if (p && !['done', 'written-off'].includes(b.status)) {
@@ -246,6 +264,8 @@ export default function OrdersPage() {
         }
         setAllocations(batchMap)
         setAtNow(at)
+        setBatchCount(cnt)
+        setFirstSplitAt(first)
       }
       if (chgRes?.data) setChangeCounts(chgRes.data)
     }
@@ -330,6 +350,7 @@ export default function OrdersPage() {
       case 'route':     return !!o.supervisor_id && !hasRoute && OPEN(o)
       case 'ready':     return !!o.supervisor_id && hasRoute && OPEN(o) && remainingKg(o) >= 0.5
       case 'process':   return ['splitting', 'in-process'].includes(o.status)
+      case 'first':     return firstGate(o) && !['done', 'cancelled', 'hold'].includes(o.status)
       case 'hold':      return o.status === 'hold'
       case 'done':      return o.status === 'done'
       case 'cancelled': return o.status === 'cancelled'
@@ -409,11 +430,37 @@ export default function OrdersPage() {
   }
 
   // one order from the ⋯ menu: Put on hold uses the same Hold popup as the bulk bar
-  const fromMenu = useRef(false)
-  const holdOne = (o: any) => { fromMenu.current = true; setSelectedIds(new Set([o.id])); setBulkAction('hold'); setShowBulkModal(true) }
-  const closeBulk = () => {
-    setShowBulkModal(false)
-    if (fromMenu.current) { fromMenu.current = false; deselectAll(); setBulkAction(''); setBulkHoldReason('') }
+  const holdOne = (o: any) => setHoldIds([o.id])
+  const closeBulk = () => setShowBulkModal(false)
+  // ⏸ the Hold popup saves here (one order or the ticked ones)
+  const saveHold = async (ids: string[], reason: string, note: string, until: string) => {
+    setSaving(true)
+    try {
+      const r = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'put_on_hold', ids, reason, note, until }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+      if (!r.ok) { alert(`Hold: ${r.done || 0} done${r.error ? '\n\n' + r.error : ''}`); if (!r.done) return }
+      else showToast(`⏸ ${ids.length} order${ids.length !== 1 ? 's' : ''} put on hold — ${reason}`)
+      setHoldIds(null); deselectAll()
+    } finally { setSaving(false); loadAll(true) }
+  }
+  // ☑ Needs 1st batch approval (⋯ menu)
+  const setFirstNeeded = async (o: any, value: boolean) => {
+    const r = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'set_first_batch_needed', id: o.id, value }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!r.ok) { alert('Not saved: ' + (r.error || 'Unknown error')); return }
+    showToast(value ? `${o.order_number}: needs 1st batch approval` : `${o.order_number}: 1st batch approval removed`)
+    loadAll(true)
+  }
+  // ✓ Approve 1st batch / ✕ Not OK
+  const saveFirstDecision = async (o: any, decision: 'approved' | 'not_ok', reason: string, note: string) => {
+    setSaving(true)
+    try {
+      const r = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'first_batch_decision', id: o.id, decision, reason, note }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+      if (!r.ok) { alert('Not saved: ' + (r.error || 'Unknown error')); return }
+      showToast(decision === 'approved' ? `✓ 1st batch of ${o.order_number} approved — the rest can be split` : `✕ 1st batch of ${o.order_number} marked not OK`)
+      setFbModal(null)
+    } finally { setSaving(false); loadAll(true) }
   }
   const releaseOne = async (o: any) => {
     setSaving(true)
@@ -435,7 +482,12 @@ export default function OrdersPage() {
       'Qty (Kg)': parseFloat(o.qty_kg) || 0, 'Qty (Mtr)': parseFloat(o.qty_mtr) || 0, 'Taka': parseInt(o.no_of_taka) || 0,
       'Split (Kg)': Math.round((allocations[o.id] || 0) * 10) / 10,
       'Finish': o.type_of_finish || '', 'Packing': o.type_of_packing || '', 'Remarks': o.remarks || '',
-      'Hold/Approval': o.hold_approval || '', 'Hold Remark': o.hold_reason || '',
+      'Hold/Approval': o.hold_approval || '', 'Hold Remark': o.hold_reason || '', 'Hold note': o.hold_note || '',
+      'Hold since': o.hold_since ? new Date(o.hold_since).toLocaleDateString('en-GB') : '',
+      'Unhold on': o.hold_until ? o.hold_until.split('-').reverse().join('/') : '',
+      'Needs 1st batch approval': o.needs_first_batch ? 'Yes' : '',
+      '1st batch': !o.needs_first_batch ? '' : o.first_batch_state === 'approved' ? `Approved ${o.first_batch_at ? new Date(o.first_batch_at).toLocaleDateString('en-GB') : ''}`
+        : o.first_batch_state === 'not_ok' ? `Not OK — ${o.first_batch_note || ''}` : (batchCount[o.id] ? 'Waiting approval' : 'Not split yet'),
       'Supervisor': getColumnText(o, 'supervisor'), 'Process Route': (o.process_route || []).join(' → '),
       'At now': atText(o), 'Machine': getColumnText(o, 'machine'),
       'Delivery date': deliveryOf(o) ? new Date(deliveryOf(o) as string).toLocaleDateString('en-GB') : '',
@@ -523,7 +575,6 @@ export default function OrdersPage() {
     } finally {
       setSaving(false)
       setShowBulkModal(false)
-      fromMenu.current = false
       deselectAll()
       setBulkAction('')
       setBulkSupervisor('')
@@ -599,7 +650,8 @@ export default function OrdersPage() {
       const remainingMtr = Math.round(totalMtr  * ratio)
       const remainingTaka= Math.round(totalTaka * ratio)
       // Tell the modal how much is already split so "Remaining after save" is right
-      setSelectedOrder({ ...enriched, _allocatedKg: allocatedKg, _existingBatchCount: existingBatches.length })
+      setSelectedOrder({ ...enriched, _allocatedKg: allocatedKg, _existingBatchCount: existingBatches.length,
+        _firstOnly: firstGate(o) && existingBatches.filter((b: any) => b.status !== 'reprocessed').length === 0 })
       const pm: Record<string, string[]> = o.process_machines || {}
       const primaryMachineId = (() => {
         // Get first machine from process_machines
@@ -695,14 +747,16 @@ export default function OrdersPage() {
 
   // ── Bulk Full Split — full split all selected orders at once ──────────────
   const doBulkFullSplit = async () => {
-    const toProcess = filtered.filter(o => selectedIds.has(o.id) && (o.process_route || []).length > 0)
+    const gated     = filtered.filter(o => selectedIds.has(o.id) && (o.process_route || []).length > 0 && firstGate(o))
+    const toProcess = filtered.filter(o => selectedIds.has(o.id) && (o.process_route || []).length > 0 && !firstGate(o))
     const skipped   = filtered.filter(o => selectedIds.has(o.id) && !(o.process_route || []).length)
+    const gatedTxt = gated.length ? ' (' + gated.length + ' skipped — need 1st batch approval: ' + gated.map(o => o.order_number).join(', ') + ')' : ''
     if (toProcess.length === 0) {
-      alert('No selected orders have a route assigned. Assign routes first.')
+      alert(gated.length ? 'Nothing to Full Split.' + gatedTxt : 'No selected orders have a route assigned. Assign routes first.')
       return
     }
     const msg = 'Full Split ' + toProcess.length + ' order(s) as single batches?' +
-      (skipped.length > 0 ? ' (' + skipped.length + ' skipped — no route assigned)' : '')
+      (skipped.length > 0 ? ' (' + skipped.length + ' skipped — no route assigned)' : '') + gatedTxt
     if (!confirm(msg)) return
     setSaving(true)
     let done = 0, failed = 0
@@ -741,6 +795,7 @@ export default function OrdersPage() {
   // ── Full Split — one click creates single batch with full order qty ────────
   const doFullSplit = async (order: any) => {
     if (!order.process_route?.length) { alert('Route not assigned yet.'); return }
+    if (firstGate(order)) { alert(`${order.order_number} needs the 1st batch approved first — use Split or Auto Split to make only the 1st batch.`); return }
     const allocatedKg = allocations[order.id] || 0
     const remaining   = (parseFloat(order.qty_kg) || 0) - allocatedKg
     if (remaining < 0.5) {
@@ -920,7 +975,7 @@ export default function OrdersPage() {
       )}
 
       {/* ── Bulk action bar ── */}
-      {someSelected && !showBulkModal && (
+      {someSelected && !showBulkModal && !holdIds && (
         <div className="edit-only" style={{ flexShrink: 0, background: 'var(--accent-light)',
           border: '1px solid var(--accent)', borderRadius: 8, padding: '8px 14px',
           marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -936,7 +991,7 @@ export default function OrdersPage() {
             onClick={() => { setBulkAction('assign'); setShowBulkModal(true) }}>
             👤 Assign Supervisor
           </button>
-          <button className="small danger" onClick={() => { setBulkAction('hold'); setShowBulkModal(true) }}>
+          <button className="small danger" onClick={() => setHoldIds(Array.from(selectedIds))}>
             ⏸ Put on Hold
           </button>
           <button className="small success"
@@ -1030,6 +1085,10 @@ export default function OrdersPage() {
                 const late = deliv && order.status !== 'done' ? (daysSince(deliv) || 0) : 0
                 const age = daysSince(order.created_at)
                 const nChg = changeCounts[order.order_number] || 0
+                const nBatches = batchCount[order.id] || 0
+                const waitDays = daysSince(firstSplitAt[order.id])
+                const gate = firstGate(order)
+                const holdDue = isHold && !!order.hold_until && (daysSince(order.hold_until) || 0) > 0
                 const cls = [selected ? 'ord-sel' : '', isHold ? 'ord-hold' : '',
                   dragOver === idx && dragIdx !== idx ? 'ord-over' : '', idx % 2 ? 'odd' : ''].filter(Boolean).join(' ')
                 const cell = (key: string): React.ReactNode => {
@@ -1049,11 +1108,26 @@ export default function OrdersPage() {
                         )}
                       </div>
                       <div className="ord-tiny">{ddmm(order.created_at)}{age !== null ? ` · ${age} d` : ''}</div>
-                      {isHold && (
-                        <div className="ord-holdline">⏸ On hold{order.hold_reason ? ` · ${order.hold_reason}` : ''}</div>
-                      )}
-                      {order.hold_approval === '1st Batch Approval' && (
-                        <span className="ord-chip warn" style={{ marginTop: 3 }}>1st batch approval</span>
+                      {isHold && (<>
+                        <div className="ord-holdline">
+                          ⏸ On hold{order.hold_reason ? ` · ${order.hold_reason}` : ''}
+                          {order.hold_since ? ` · since ${ddmm(order.hold_since)}` : ''}
+                          {order.hold_until && (holdDue
+                            ? <> · <span className="ord-chip bad">unhold was {ddmm(order.hold_until)}</span></>
+                            : ` · unhold on ${ddmm(order.hold_until)}`)}
+                        </div>
+                        {order.hold_note && <div className="ord-tiny" style={{ whiteSpace: 'normal' }}>{order.hold_note}</div>}
+                      </>)}
+                      {order.needs_first_batch && (
+                        <div style={{ marginTop: 3 }} className="ord-wrapchip">
+                          {order.first_batch_state === 'approved'
+                            ? <span className="ord-chip ok" title={order.first_batch_note || ''}>1st batch approved {ddmm(order.first_batch_at)}</span>
+                            : order.first_batch_state === 'not_ok'
+                            ? <span className="ord-chip bad" title={order.first_batch_note || ''}>1st batch not OK{order.first_batch_note ? ` · ${String(order.first_batch_note).split(' — ')[0]}` : ''}</span>
+                            : nBatches > 0
+                            ? <span className="ord-chip warn">1st batch waiting{waitDays !== null ? ` · ${waitDays} d` : ''}</span>
+                            : <span className="ord-chip warn">1st batch approval</span>}
+                        </div>
                       )}
                     </>)
                     case 'created_at': return <span className="ord-tiny">{fmtDate(order.created_at)}</span>
@@ -1113,7 +1187,13 @@ export default function OrdersPage() {
                           {!order.supervisor_id && (
                             <button className="xs primary edit-only" onClick={() => openAssignModal(order)}>👤 Assign</button>
                           )}
-                          {order.supervisor_id && hasRoute && (isFull ? (
+                          {gate && nBatches > 0 && order.supervisor_id && hasRoute && !isHold && (<>
+                            <button className="xs success edit-only" style={{ fontWeight: 700 }}
+                              onClick={() => setFbModal({ order, decision: 'approved' })}>✓ Approve 1st batch</button>
+                            <button className="xs danger edit-only" onClick={() => setFbModal({ order, decision: 'not_ok' })}>✕ Not OK</button>
+                            {!isFull && <span className="ord-lock">🔒 {Math.round((qtyKg - (allocations[order.id] || 0)) * 10) / 10} kg locked</span>}
+                          </>)}
+                          {order.supervisor_id && hasRoute && !(gate && nBatches > 0) && (isFull ? (
                             <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px',
                               background: 'var(--success-light)', color: 'var(--success)',
                               borderRadius: 4, border: '1px solid var(--success)', whiteSpace: 'nowrap' }}>
@@ -1123,13 +1203,14 @@ export default function OrdersPage() {
                             <button className="xs primary edit-only" onClick={() => openSplitModal(order)}>Split</button>
                             <button className="xs edit-only" title="Equal batches sized for the Dyeing machine (Machine calculation sheet)"
                               style={{ background: '#0F766E', color: '#fff', border: 'none', cursor: 'pointer', fontWeight: 600 }}
-                              onClick={() => setAutoSplitOrder(order)}>
+                              onClick={() => setAutoSplitOrder({ ...order, _firstOnly: gate && nBatches === 0 })}>
                               🧮 Auto Split
                             </button>
                             <button className="xs edit-only"
-                              style={{ background: '#7C3AED', color: '#fff', border: 'none', cursor: 'pointer', fontWeight: 600 }}
+                              style={{ background: '#7C3AED', color: '#fff', border: 'none', cursor: gate ? 'not-allowed' : 'pointer', fontWeight: 600 }}
+                              title={gate ? '1st batch approval: Split or Auto Split makes only the 1st batch — Full Split would put the whole order in one batch' : undefined}
                               onClick={() => doFullSplit(order)}
-                              disabled={saving}>
+                              disabled={saving || gate}>
                               ⚡ Full Split
                             </button>
                           </>))}
@@ -1193,6 +1274,13 @@ export default function OrdersPage() {
             <button className="edit-only" onClick={go(() => setHighPriority([o.id], !o.high_priority))}>
               {o.high_priority ? '⚐ Remove high priority' : '⚑ Mark high priority'}
             </button>
+            {firstGate(o) && (batchCount[o.id] || 0) > 0 && o.status !== 'hold' && (<>
+              <button className="edit-only ok" onClick={go(() => setFbModal({ order: o, decision: 'approved' }))}>✓ Approve 1st batch</button>
+              <button className="edit-only bad" onClick={go(() => setFbModal({ order: o, decision: 'not_ok' }))}>✕ 1st batch not OK</button>
+            </>)}
+            <button className="edit-only" onClick={go(() => setFirstNeeded(o, !o.needs_first_batch))}>
+              {o.needs_first_batch ? '☑' : '☐'} Needs 1st batch approval
+            </button>
             <hr />
             {o.status === 'hold'
               ? <button className="edit-only ok" onClick={go(() => releaseOne(o))}>✅ Release hold</button>
@@ -1253,8 +1341,18 @@ export default function OrdersPage() {
                   onChange={e => setFormData((p: any) => ({ ...p, hold_approval: e.target.value }))}>
                   <option value="">None</option>
                   <option value="Hold">Hold</option>
-                  <option value="1st Batch Approval">1st Batch Approval</option>
+                  {formData.hold_approval === '1st Batch Approval' && <option value="1st Batch Approval">1st Batch Approval</option>}
                 </select>
+              </div>
+
+              <div className="form-group">
+                <label>1st Batch Approval</label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 400, fontSize: 13, padding: '7px 0', textTransform: 'none', letterSpacing: 0 }}>
+                  <input type="checkbox" checked={!!formData.needs_first_batch || formData.hold_approval === '1st Batch Approval'}
+                    onChange={e => setFormData((p: any) => ({ ...p, needs_first_batch: e.target.checked,
+                      ...(p.hold_approval === '1st Batch Approval' ? { hold_approval: '' } : {}) }))} />
+                  Split only the 1st batch until it is approved
+                </label>
               </div>
 
               {formData.hold_approval === 'Hold' && (
@@ -1322,6 +1420,15 @@ export default function OrdersPage() {
                 ['Machine',     machines.find(m => m.id === selectedOrder.machine_id)?.name || '-'],
                 ['Hold',        selectedOrder.hold_approval || '-'],
                 ['Hold Reason', selectedOrder.hold_reason   || '-'],
+                ...(selectedOrder.status === 'hold' ? [
+                  ['Hold since', selectedOrder.hold_since ? new Date(selectedOrder.hold_since).toLocaleDateString('en-GB') : '-'],
+                  ['Unhold on', selectedOrder.hold_until ? selectedOrder.hold_until.split('-').reverse().join('/') : '-'],
+                  ['Hold note', selectedOrder.hold_note || '-'],
+                ] : []),
+                ...(selectedOrder.needs_first_batch ? [
+                  ['1st batch', selectedOrder.first_batch_state === 'approved' ? `Approved ${selectedOrder.first_batch_at ? new Date(selectedOrder.first_batch_at).toLocaleDateString('en-GB') : ''} by ${selectedOrder.first_batch_by || '-'}`
+                    : selectedOrder.first_batch_state === 'not_ok' ? `Not OK — ${selectedOrder.first_batch_note || ''}` : (batchCount[selectedOrder.id] ? 'Waiting for approval' : 'Not split yet')],
+                ] : []),
                 ['Delivery date', deliveryOf(selectedOrder) ? new Date(deliveryOf(selectedOrder) as string).toLocaleDateString('en-GB') : '-'],
                 ['High priority', selectedOrder.high_priority ? '⚑ Yes' : '-'],
               ] as [string, any][]).map(([label, value]) => (
@@ -1368,8 +1475,21 @@ export default function OrdersPage() {
 
       {/* ── Auto Split (machine loading) ── */}
       {autoSplitOrder && (
-        <AutoSplitModal order={autoSplitOrder} onClose={() => setAutoSplitOrder(null)}
+        <AutoSplitModal order={autoSplitOrder} firstOnly={!!autoSplitOrder._firstOnly} onClose={() => setAutoSplitOrder(null)}
           onSaved={msg => { setAutoSplitOrder(null); showToast(msg); loadAll() }} />
+      )}
+
+      {/* ── ⏸ Hold popup ── */}
+      {holdIds && (
+        <HoldModal orders={orders.filter(o => holdIds.includes(o.id))} supervisors={supervisors}
+          saving={saving} onClose={() => setHoldIds(null)} onSave={(r, n, u) => saveHold(holdIds, r, n, u)} />
+      )}
+
+      {/* ── ✓ / ✕ 1st batch ── */}
+      {fbModal && (
+        <FirstBatchModal order={fbModal.order} decision={fbModal.decision} saving={saving}
+          splitKg={allocations[fbModal.order.id] || 0} firstAt={firstSplitAt[fbModal.order.id]} at={atText(fbModal.order)}
+          onClose={() => setFbModal(null)} onSave={(r, n) => saveFirstDecision(fbModal.order, fbModal.decision, r, n)} />
       )}
 
       {/* ── Split modal ── */}
@@ -1631,7 +1751,8 @@ function SplitModal({ order, splitParts, setSplitParts, onSave, onClose, saving 
     return () => { cancelled = true }
   }, [order.article, order.color])
 
-  const add    = () => setSplitParts(p => [...p, { kg: 0, mtr: 0, taka: 0, machine_id: allMachineOptions[0]?.id || '', sub_prod_no: '' }])
+  const firstOnly = !!order._firstOnly
+  const add    = () => { if (!firstOnly) setSplitParts(p => [...p, { kg: 0, mtr: 0, taka: 0, machine_id: allMachineOptions[0]?.id || '', sub_prod_no: '' }]) }
   const remove = (i: number) => setSplitParts(p => p.filter((_, j) => j !== i))
   const upd    = (i: number, field: string, val: string) =>
     setSplitParts(p => p.map((b, j) => j === i ? { ...b, [field]: val } : b))
@@ -1645,7 +1766,7 @@ function SplitModal({ order, splitParts, setSplitParts, onSave, onClose, saving 
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal" style={{ maxWidth: 700 }} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
-          <span className="modal-title">Split Order — {order.order_number}</span>
+          <span className="modal-title">Split Order — {order.order_number}{firstOnly && <span style={{ color: '#b45309' }}> · 1st Batch Approval</span>}</span>
           <button className="small" onClick={onClose}>✕</button>
         </div>
         <div style={{ background: 'var(--bg-secondary)', padding: '8px 14px', borderRadius: 8,
@@ -1662,11 +1783,19 @@ function SplitModal({ order, splitParts, setSplitParts, onSave, onClose, saving 
             </span>
           )}
         </div>
+        {firstOnly ? (
+          <div style={{ background: '#FFF8EC', border: '1px solid #F5C98A', color: '#7c4a03',
+            borderRadius: 8, padding: '8px 14px', marginBottom: 10, fontSize: 13 }}>
+            This order needs the <b>1st batch approved</b> first. Split <b>one batch</b> now — the other <b>{Math.max(0, remaining).toFixed(1)} kg</b> stays
+            locked until <b>✓ Approve 1st batch</b> on the Orders page.
+          </div>
+        ) : (
         <div style={{ background: ok ? 'var(--success-light)' : 'var(--danger-light)',
           color: ok ? 'var(--success)' : 'var(--danger)',
           borderRadius: 8, padding: '7px 14px', marginBottom: 10, fontSize: 13, fontWeight: 500 }}>
           This split: {totalKg.toFixed(1)} Kg · Remaining after save: {remaining.toFixed(1)} Kg {ok ? '✓' : '⚠ (partial split)'}
         </div>
+        )}
 
         {recMachine?.recommendedMachine && (
           <div style={{ background: 'var(--accent-light)', border: '1px solid var(--accent)',
@@ -1714,7 +1843,7 @@ function SplitModal({ order, splitParts, setSplitParts, onSave, onClose, saving 
           <tbody>
             {splitParts.map((part, i) => (
               <tr key={i} style={{ borderBottom: '1px solid var(--border-light)' }}>
-                <td style={{ padding: '6px 8px', fontSize: 12, fontWeight: 600 }}>New #{i + 1}</td>
+                <td style={{ padding: '6px 8px', fontSize: 12, fontWeight: 600 }}>{firstOnly ? '1st batch' : `New #${i + 1}`}</td>
                 {(['kg', 'mtr', 'taka'] as const).map(f => (
                   <td key={f} style={{ padding: '6px 8px' }}>
                     <input type="number" value={part[f]}
@@ -1757,15 +1886,143 @@ function SplitModal({ order, splitParts, setSplitParts, onSave, onClose, saving 
             ))}
           </tbody>
         </table>
+        {firstOnly && remaining > 0.05 && (
+          <div style={{ fontSize: 12, color: '#9a5b00', fontWeight: 600, margin: '-4px 0 10px 8px' }}>
+            🔒 {remaining.toFixed(1)} kg — split after approval
+          </div>
+        )}
         <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-          <button className="small" onClick={add}>➕ Add Batch</button>
-          <button className="small" onClick={balance}>Auto-Balance</button>
+          <button className="small" onClick={add} disabled={firstOnly}>➕ Add Batch</button>
+          <button className="small" onClick={balance} disabled={firstOnly}>Auto-Balance</button>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button className="primary" onClick={onSave} disabled={saving}>
-            {saving ? 'Saving…' : '✓ Save Splits'}
+            {saving ? 'Saving…' : firstOnly ? '✓ Split 1st batch' : '✓ Save Splits'}
           </button>
           <button onClick={onClose}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ⏸ Put on hold: why (required), note, unhold-on date — one order or the ticked ones
+function HoldModal({ orders, supervisors, saving, onClose, onSave }: {
+  orders: any[]; supervisors: any[]; saving: boolean; onClose: () => void
+  onSave: (reason: string, note: string, until: string) => void
+}) {
+  const [pick, setPick] = useState('')
+  const [other, setOther] = useState('')
+  const [note, setNote] = useState('')
+  const [until, setUntil] = useState('')
+  const reason = pick === 'Other' ? other.trim() : pick
+  const one = orders.length === 1 ? orders[0] : null
+  const supNames = [...new Set(orders.map(o => supervisors.find(s => s.id === o.supervisor_id)?.name).filter(Boolean))] as string[]
+  const units = [...new Set(orders.map(o => o.party).filter(Boolean))] as string[]
+  const today = new Date(); today.setMinutes(today.getMinutes() - today.getTimezoneOffset())
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={{ maxWidth: 620 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <span className="modal-title">⏸ Put on Hold — {one ? one.order_number : `${orders.length} orders`}</span>
+          <button className="small" onClick={onClose}>✕</button>
+        </div>
+        <div style={{ background: 'var(--bg-secondary)', borderRadius: 8, padding: '9px 14px', marginBottom: 12, fontSize: 13 }}>
+          {one ? [one.sub_party || one.party, one.article, one.color, `${one.qty_kg} kg`, supNames[0]].filter(Boolean).join(' · ')
+            : orders.map(o => o.order_number).join(', ')}
+        </div>
+        <div className="form-group" style={{ marginBottom: 12 }}>
+          <label>Why? * (pick one)</label>
+          <div className="ord-pills">
+            {[...HOLD_REASONS, 'Other'].map(r => (
+              <button key={r} type="button" className={'ord-pill' + (pick === r ? ' on' : '')} onClick={() => setPick(r)}>
+                {r === 'Other' ? 'Other…' : r}
+              </button>
+            ))}
+          </div>
+          {pick === 'Other' && (
+            <input autoFocus value={other} maxLength={200} placeholder="Write the reason" style={{ marginTop: 8 }}
+              onChange={e => setOther(e.target.value)} />
+          )}
+        </div>
+        <div className="form-group" style={{ marginBottom: 12 }}>
+          <label>Note (optional)</label>
+          <input value={note} maxLength={500} placeholder="e.g. Lab number not approved by party yet" onChange={e => setNote(e.target.value)} />
+        </div>
+        <div style={{ display: 'flex', gap: 14, marginBottom: 10, flexWrap: 'wrap' }}>
+          <div className="form-group" style={{ flex: '1 1 220px' }}>
+            <label>Unhold on (optional) — bell reminder that day</label>
+            <input type="date" value={until} min={today.toISOString().slice(0, 10)} onChange={e => setUntil(e.target.value)} style={{ maxWidth: 190 }} />
+          </div>
+          <div style={{ flex: '1 1 220px', fontSize: 12.5, lineHeight: 1.8 }}>
+            <b style={{ fontSize: 11, color: 'var(--text-secondary)', letterSpacing: '0.04em' }}>WHO IS TOLD (bell)</b><br />
+            ☑ {units.length ? `Unit ${units.join(', ')}` : 'The unit'} — Order Sheet row goes red<br />
+            ☑ {supNames.length ? `Supervisor ${supNames.join(', ')}` : 'The supervisor'}
+          </div>
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
+          Running batches are not stopped; batches not started wait. Release hold works as now. Saved in Order Changes.
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={onClose}>Cancel</button>
+          <button disabled={saving || !reason} onClick={() => onSave(reason, note.trim(), until)}
+            style={{ background: 'var(--danger)', color: '#fff', border: 'none', padding: '8px 14px', borderRadius: 6, fontWeight: 700, cursor: 'pointer', opacity: saving || !reason ? 0.5 : 1 }}>
+            {saving ? 'Saving…' : `⏸ Put on hold${orders.length > 1 ? ` (${orders.length})` : ''}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ✓ Approve 1st batch / ✕ 1st batch not OK
+function FirstBatchModal({ order, decision, saving, splitKg, firstAt, at, onClose, onSave }: {
+  order: any; decision: 'approved' | 'not_ok'; saving: boolean; splitKg: number; firstAt?: string; at: string
+  onClose: () => void; onSave: (reason: string, note: string) => void
+}) {
+  const [pick, setPick] = useState('')
+  const [other, setOther] = useState('')
+  const [note, setNote] = useState('')
+  const reason = pick === 'Other' ? other.trim() : pick
+  const left = Math.max(0, Math.round(((parseFloat(order.qty_kg) || 0) - splitKg) * 10) / 10)
+  const ok = decision === 'approved'
+  const days = firstAt ? Math.max(0, Math.round((Date.now() - Date.parse(firstAt)) / 86400000)) : null
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <span className="modal-title">{ok ? '✓ Approve 1st batch' : '✕ 1st batch not OK'} — {order.order_number}</span>
+          <button className="small" onClick={onClose}>✕</button>
+        </div>
+        <div style={{ background: 'var(--bg-secondary)', borderRadius: 8, padding: '9px 14px', fontSize: 13, marginBottom: 12, lineHeight: 1.6 }}>
+          1st batch <b>{Math.round(splitKg * 10) / 10} kg</b>{at ? ` · at ${at}` : ''}{firstAt ? ` · split ${new Date(firstAt).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' })}${days !== null ? ` (${days} d)` : ''}` : ''}<br />
+          Left to split: <b>{left} kg</b>
+          {order.first_batch_state === 'not_ok' && order.first_batch_note && <><br /><span style={{ color: '#B91C1C' }}>Last time not OK: {order.first_batch_note}</span></>}
+        </div>
+        {!ok && (
+          <div className="form-group" style={{ marginBottom: 10 }}>
+            <label>Why? *</label>
+            <div className="ord-pills">
+              {[...NOT_OK_REASONS, 'Other'].map(r => (
+                <button key={r} type="button" className={'ord-pill' + (pick === r ? ' on' : '')} onClick={() => setPick(r)}>{r === 'Other' ? 'Other…' : r}</button>
+              ))}
+            </div>
+            {pick === 'Other' && <input autoFocus value={other} maxLength={200} placeholder="Write the reason" style={{ marginTop: 8 }} onChange={e => setOther(e.target.value)} />}
+          </div>
+        )}
+        <div className="form-group" style={{ marginBottom: 12 }}>
+          <label>Note (optional)</label>
+          <input value={note} maxLength={500} placeholder={ok ? 'e.g. Party OK on shade by WhatsApp' : 'e.g. Need brighter — redo'} onChange={e => setNote(e.target.value)} />
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
+          {ok ? 'Saved in Order Changes (who / when). Split, Auto Split and Full Split work normally after this; the unit sees it on its bell and in the change list.'
+              : `The rest (${left} kg) stays locked. Repair / reprocess the batch the usual way, then press ✓ Approve 1st batch.`}
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={onClose}>Cancel</button>
+          {ok
+            ? <button className="success" style={{ fontWeight: 700 }} disabled={saving} onClick={() => onSave('', note.trim())}>{saving ? 'Saving…' : `✓ Approve — unlock ${left} kg`}</button>
+            : <button className="danger" style={{ fontWeight: 700 }} disabled={saving || !reason} onClick={() => onSave(reason, note.trim())}>{saving ? 'Saving…' : '✕ Save Not OK'}</button>}
         </div>
       </div>
     </div>

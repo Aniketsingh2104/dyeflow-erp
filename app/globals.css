@@ -1032,3 +1032,12 @@ a.danger {
 [data-theme="dark"] .ord-chip.warn { background: rgba(217,119,6,0.2); color: #FCD34D; }
 [data-theme="dark"] .ord-chg { background: rgba(147,51,234,0.25); color: #D8B4FE; }
 [data-theme="dark"] .ord-holdline { color: #FCA5A5; }
+.ord-chip.ok { background: #DCFCE7; color: #137E43; }
+.ord-lock { font-size: 11px; color: #9A5B00; font-weight: 600; white-space: nowrap; }
+.ord-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.ord-pill { border: 1px solid var(--border-medium); border-radius: 999px; padding: 4px 11px; font-size: 12.5px; background: var(--bg-primary); color: var(--text-primary); cursor: pointer; }
+.ord-pill:hover { border-color: var(--accent); }
+.ord-pill.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+[data-theme="dark"] .ord-chip.ok { background: rgba(19,126,67,0.25); color: #6EE7B7; }
+[data-theme="dark"] .ord-lock { color: #FCD34D; }
+.ord-wrapchip .ord-chip { white-space: normal; }

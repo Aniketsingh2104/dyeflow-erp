@@ -12,6 +12,7 @@ export const CHANGE_LABELS: Record<string, string> = {
   width: 'Width', gsm: 'GSM', color: 'Colour', lab_no: 'Lab No', lot_no: 'Lot No', challan_no: 'Challan No',
   qty_kg: 'Qty (kg)', qty_mtr: 'Qty (Mtr)', no_of_taka: 'Taka', type_of_finish: 'Finish',
   type_of_packing: 'Packing', remarks: 'Remarks', hold: 'Hold', delivery: 'Delivery date',
+  first_batch: '1st batch', first_batch_needed: 'Needs 1st batch approval',
 }
 /** the order columns that are also columns of the order sheet (kept the same on both) */
 export const SHEET_FIELDS = ['party', 'sub_party', 'sales_person', 'article', 'blend', 'width', 'gsm', 'color', 'lab_no',

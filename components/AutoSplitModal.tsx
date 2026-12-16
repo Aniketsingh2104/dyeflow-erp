@@ -16,10 +16,12 @@ interface Row { kg: string; mtr: string; taka: string; sub: string; machineId: s
 interface Mach { id: string; name: string; capacity: number | null; nozzles: number | null; reel_speed: number | null; ok: boolean; error: string | null
   stdLoad: number | null; minPerBatch: number | null; maxPerBatch: number | null; note: string | null }
 
-export default function AutoSplitModal({ order, onClose, onSaved }: {
+export default function AutoSplitModal({ order, onClose, onSaved, firstOnly = false }: {
   order: { id: string; order_number?: string }
   onClose: () => void
   onSaved: (msg: string) => void
+  /** 1st Batch Approval: only the first worked-out batch is made, the rest waits for the approval */
+  firstOnly?: boolean
 }) {
   const [data, setData] = useState<any>(null)
   const [error, setError] = useState('')
@@ -36,9 +38,9 @@ export default function AutoSplitModal({ order, onClose, onSaved }: {
     if (!j.ok) { setError(j.error || 'Could not work out the batches'); setData(null); return }
     setData(j)
     // an imported order's "Sub Prod: P-xxxx-A" goes into batch 1 of its first split
-    setRows(j.batches.map((b: any, i: number) => ({ kg: String(b.kg), mtr: b.mtr != null ? String(b.mtr) : '', taka: b.taka != null ? String(b.taka) : '',
+    setRows(j.batches.slice(0, firstOnly ? 1 : undefined).map((b: any, i: number) => ({ kg: String(b.kg), mtr: b.mtr != null ? String(b.mtr) : '', taka: b.taka != null ? String(b.taka) : '',
       machineId: b.machine_id, sub: i === 0 && !(j.order.allocated_kg > 0) ? (subProdFromRemarks(j.order.remarks) || '') : '' })))
-  }, [order.id])
+  }, [order.id, firstOnly])
 
   useEffect(() => { load() }, [load])
 
@@ -200,7 +202,9 @@ export default function AutoSplitModal({ order, onClose, onSaved }: {
             </tbody>
           </table>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, marginBottom: 12 }}>
-            <button className="small" onClick={addRow}>➕ Add batch</button>
+            {firstOnly
+              ? <span style={{ fontSize: 12, color: '#9a5b00', fontWeight: 600 }}>🔒 1st Batch Approval — only the 1st batch now · {Math.max(0, Math.round((remaining - total) * 10) / 10)} kg waits for the approval</span>
+              : <button className="small" onClick={addRow}>➕ Add batch</button>}
             <span style={{ fontWeight: 700, color: over ? 'var(--danger)' : 'var(--text-secondary)' }}>
               Total {Math.round(total * 100) / 100} Kg of {remaining} Kg left{over ? ' — too much' : remaining - total > 0.5 ? ` · ${Math.round((remaining - total) * 100) / 100} Kg stays unsplit` : ''}
             </span>

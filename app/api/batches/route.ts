@@ -60,7 +60,7 @@ export async function GET(req: NextRequest) {
     // fields=light → just what counts / badges need (no nested process rows)
     if (searchParams.get('fields') === 'light') {
       const { data, error } = await dbSelect('batches', query,
-        'id,batch_id,sub_prod_no,order_id,machine_id,supervisor_id,kg,status,current_process,is_done,is_faulty')
+        'id,batch_id,sub_prod_no,order_id,machine_id,supervisor_id,kg,status,current_process,is_done,is_faulty,created_at')
       if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
       return NextResponse.json({ ok: true, data: mine ? (data || []).filter((b: any) => mine.has(b.order_id)) : data })
     }
@@ -123,6 +123,20 @@ function duplicateMessage(d: { sub_prod_no: string; batch_id: string }[]): strin
   const seen = new Map<string, string[]>()
   for (const x of d) seen.set(x.sub_prod_no, [...(seen.get(x.sub_prod_no) || []), x.batch_id])
   return [...seen].map(([sp, ids]) => `${sp} is already on ${ids.slice(0, 3).join(', ')}${ids.length > 3 ? ` +${ids.length - 3} more` : ''}`).join('\n')
+}
+
+/** 1st Batch Approval (Orders page): until the 1st batch is approved only ONE
+ *  batch may be split, and nothing after it. null = allowed. Before section40
+ *  adds the columns there is no such order, so nothing is blocked. */
+async function firstBatchBlock(orderId: string, newCount: number, full = false): Promise<string | null> {
+  const { data, error } = await dbSelect('orders', { id: `eq.${orderId}`, limit: '1' }, 'order_number,needs_first_batch,first_batch_state')
+  const o = data?.[0]
+  if (error || !o || !o.needs_first_batch || o.first_batch_state === 'approved') return null
+  if (full) return `${o.order_number} needs the 1st batch approved first — use Split or Auto Split to make only the 1st batch (Full Split would put the whole order in one batch).`
+  const { data: bs } = await dbSelect('batches', { order_id: `eq.${orderId}`, limit: '1' }, 'id')
+  if (bs?.length) return `${o.order_number}: the 1st batch is waiting for approval — press ✓ Approve 1st batch on the Orders page before splitting the rest.`
+  if (newCount > 1) return `${o.order_number} needs the 1st batch approved first — split only ONE batch now.`
+  return null
 }
 
 async function getSplitContext(order_id: string) {
@@ -281,6 +295,8 @@ export async function POST(req: NextRequest) {
       if (ctx.order.status === 'hold') {
         return NextResponse.json({ ok: false, error: `${ctx.order.order_number} is on hold — release the hold before splitting.` }, { status: 409 })
       }
+      const fbBlock = await firstBatchBlock(order_id, parts.length)
+      if (fbBlock) return NextResponse.json({ ok: false, error: fbBlock }, { status: 409 })
       const newKg = parts.reduce((t: number, b: any) => t + (parseFloat(b.kg) || 0), 0)
       const orderKg = parseFloat(ctx.order.qty_kg) || 0
       if (orderKg > 0 && ctx.allocatedKg + newKg > orderKg + SPLIT_TOLERANCE_KG) {
@@ -538,6 +554,8 @@ export async function POST(req: NextRequest) {
       if (ctx.order.status === 'hold') {
         return NextResponse.json({ ok: false, error: `${ctx.order.order_number} is on hold — release the hold before splitting.` }, { status: 409 })
       }
+      const fbFull = await firstBatchBlock(order_id, 1, true)
+      if (fbFull) return NextResponse.json({ ok: false, error: fbFull }, { status: 409 })
 
       const totalKg   = parseFloat(ctx.order.qty_kg)     || 0
       const totalMtr  = parseFloat(ctx.order.qty_mtr)    || 0

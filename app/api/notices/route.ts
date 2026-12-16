@@ -79,6 +79,32 @@ export async function GET(req: NextRequest) {
   if (held.length) notes.push({ id: 'hold', type: 'hold', urgent: false,
     title: `${held.length} Order${held.length > 1 ? 's' : ''} on Hold`, body: list(held.map((o: any) => o.order_number)), link: '/orders' })
 
+  // ⑤b hold: due to come off hold (unhold-on date reached) · put on hold in the last day ·
+  //     1st batch waiting for approval (section40 columns — before the SQL nothing shows)
+  if (factory) {
+    try {
+      const [{ data: hx }, { data: fx }] = await Promise.all([
+        dbSelect<any>('orders', { status: 'eq.hold', limit: '500' }, 'id,order_number,hold_reason,hold_since,hold_until,supervisors(name)'),
+        dbSelect<any>('orders', { needs_first_batch: 'is.true', status: 'not.in.(done,hold)', limit: '500' }, 'id,order_number,first_batch_state'),
+      ])
+      const due = (hx || []).filter((o: any) => o.hold_until && o.hold_until <= today)
+      if (due.length) notes.push({ id: `unhold-${today}-${due.map((o: any) => o.order_number).join('-').slice(0, 60)}`, type: 'hold', urgent: true,
+        title: due.length === 1 ? `${due[0].order_number} is due to come off hold` : `${due.length} orders due to come off hold`,
+        body: list(due.map((o: any) => `${o.order_number} (${o.hold_reason || '—'})`)) + ' — Release hold or change the date', link: '/orders' })
+      for (const o of (hx || []).filter((o: any) => o.hold_since && Date.now() - Date.parse(o.hold_since) < 86400000).slice(0, 5))
+        notes.push({ id: `held-${o.id}-${o.hold_since}`, type: 'hold', urgent: false, title: `${o.order_number} put on hold`,
+          body: [o.hold_reason, o.supervisors?.name, o.hold_until ? `unhold on ${o.hold_until.split('-').reverse().join('/')}` : ''].filter(Boolean).join(' · '), link: '/orders' })
+      const waitIds = (fx || []).filter((o: any) => o.first_batch_state !== 'approved')
+      if (waitIds.length) {
+        const { data: fb } = await dbSelect<any>('batches', { order_id: `in.(${waitIds.map((o: any) => o.id).join(',')})`, limit: '2000' }, 'order_id')
+        const split = new Set((fb || []).map((b: any) => b.order_id))
+        const waiting = waitIds.filter((o: any) => split.has(o.id))
+        if (waiting.length) notes.push({ id: `first-${waiting.map((o: any) => o.order_number).join('-').slice(0, 60)}`, type: 'inbox', urgent: false,
+          title: `${waiting.length} order${waiting.length > 1 ? 's' : ''}: 1st batch waiting for approval`, body: list(waiting.map((o: any) => o.order_number)), link: '/orders' })
+      }
+    } catch { /* the bell must still open */ }
+  }
+
   // ⑥ repairs waiting to be split
   const repairs = rRes.data || []
   if (repairs.length) notes.push({ id: 'repair', type: 'repair', urgent: false,
@@ -144,6 +170,34 @@ export async function GET(req: NextRequest) {
 async function sheetNotices(sheets: string[]): Promise<Notice[]> {
   if (!sheets.length) return []
   const since = new Date(Date.now() - 3 * 86400000).toISOString()
+  // the office put one of their orders on hold / took it off / decided its 1st batch (Order Changes, last 3 days)
+  const orderNotes: Notice[] = []
+  try {
+    const { data: mine } = await dbSelect<any>('order_sheet_rows', { sheet_id: `in.(${sheets.map(s => `"${s.replace(/"/g, '')}"`).join(',')})`,
+      order_number: 'not.is.null', order: 'received_at.desc', limit: '400' }, 'sheet_id,order_number')
+    const sheetOf: Record<string, string> = {}
+    for (const r of mine || []) if (r.order_number && !sheetOf[r.order_number]) sheetOf[r.order_number] = r.sheet_id
+    const nos = Object.keys(sheetOf)
+    if (nos.length) {
+      const { data: ch } = await dbSelect<any>('order_changes', { order_number: `in.(${nos.map(n => `"${n.replace(/"/g, '')}"`).join(',')})`,
+        field: 'in.(hold,first_batch)', source: 'eq.office', created_at: `gte.${since}`, order: 'created_at.desc', limit: '30' },
+        'id,order_number,field,new_value,note,created_at')
+      for (const c of ch || []) {
+        const link = `/sheet?id=${encodeURIComponent(sheetOf[c.order_number])}`
+        const nv = String(c.new_value || '')
+        if (c.field === 'hold') {
+          const on = nv.startsWith('On hold')
+          orderNotes.push({ id: `och-${c.id}`, type: 'hold', urgent: on, title: on ? `Order ${c.order_number} put on hold` : `Order ${c.order_number} taken off hold`,
+            body: [on ? nv.replace(/^On hold( — )?/, '') : '', c.note].filter(Boolean).join(' — '), link })
+        } else {
+          const ok = nv === 'Approved'
+          orderNotes.push({ id: `och-${c.id}`, type: ok ? 'inbox' : 'hold', urgent: !ok,
+            title: ok ? `1st batch of ${c.order_number} approved` : `1st batch of ${c.order_number} not OK`,
+            body: [ok ? '' : nv.replace(/^Not OK( — )?/, ''), c.note].filter(Boolean).join(' — '), link })
+        }
+      }
+    }
+  } catch { /* the bell must still open */ }
   const { data } = await dbSelect<any>('order_sheet_rows', {
     sheet_id: `in.(${sheets.map(s => `"${s.replace(/"/g, '')}"`).join(',')})`, received_at: `gte.${since}`,
     approval_status: 'in.(approved,edit-accepted,rejected)', order: 'received_at.desc', limit: '50' },
@@ -158,7 +212,7 @@ async function sheetNotices(sheets: string[]): Promise<Notice[]> {
     if (r.rejection_reason)
       return { id: `sheet-${r.id}`, type: 'hold', urgent: false, title: `Change on ${r.order_number} not accepted`, body: [r.rejection_reason, what].filter(Boolean).join(' — '), link }
     return { id: `sheet-${r.id}`, type: 'inbox', urgent: false, title: `Order ${r.order_number} made (row ${r.row_index + 1})`, body: what, link }
-  })
+  }).concat(orderNotes)
 }
 
 async function unitLabNotices(sc: any, list: (xs: string[], n?: number) => string): Promise<Notice[]> {

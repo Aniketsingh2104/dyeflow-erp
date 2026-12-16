@@ -16,6 +16,7 @@ export const ORDER_FIELDS = [
   'delivery_date', 'supervisor_confirmed', 'supervisor_confirmed_at', 'imported_at',
   'lab_recheck', 'lab_recheck_at', 'lab_receive', 'lab_receive_at',
   'greige_check', 'greige_check_at', 'greige_recheck_fail_reason',
+  'needs_first_batch',   // section40
 ] as const
 
 export const ORDER_STATUSES = ['new', 'assigned', 'splitting', 'in-process', 'done', 'hold']
@@ -44,6 +45,9 @@ export async function nextOrderNumber(): Promise<{ number: string | null; error:
 export async function createOrder(input: Record<string, any>, label?: string,
   opts: { orderNumber?: string } = {}): Promise<{ data: any; error: string | null }> {
   const payload = cleanOrderFields(input)
+  // "1st Batch Approval" (old Hold/Approval value, Import Excel) → the needs_first_batch flag
+  if (payload.hold_approval === '1st Batch Approval') { payload.needs_first_batch = true; payload.hold_approval = null }
+  if (!payload.needs_first_batch) delete payload.needs_first_batch
   // a route always ends (Qa →) Packing → Dispatch — lib/routeTail.ts
   if (Array.isArray(payload.process_route)) payload.process_route = ensureTail(payload.process_route)
   if (!String(payload.party || '').trim()) return { data: null, error: 'Party is required' }

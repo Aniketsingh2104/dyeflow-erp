@@ -29,6 +29,17 @@ const changedSheetValues = (before: any, patch: Record<string, any>) =>
 
 const sameJson = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
+// Hold since / unhold on / note (section40). Written on their own so Hold and
+// Release still work before the SQL is run (then this just does nothing).
+const HOLD_CLEAR = { hold_since: null, hold_until: null, hold_note: null }
+async function holdMarks(id: string, marks: Record<string, any>) {
+  if (Object.keys(marks).length) await dbUpdate('orders', { id }, marks)
+}
+const dmy = (ymd: string) => ymd.split('-').reverse().join('/')
+const firstText = (s: any) => (s === 'approved' ? 'Approved' : s === 'not_ok' ? 'Not OK' : 'Waiting')
+// columns of sections 39 / 40, read apart from the main list so it still loads before the SQL is run
+const EXTRA_COLS = 'id,high_priority,needs_first_batch,first_batch_state,first_batch_at,first_batch_by,first_batch_note,hold_since,hold_until,hold_note'
+
 
 // GET /api/orders
 export async function GET(req: NextRequest) {
@@ -90,10 +101,17 @@ export async function GET(req: NextRequest) {
     'created_at,updated_at,supervisors(id,name),machines(id,name,capacity)'
   )
   if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-  // ⚑ high priority: read on its own, so the list still loads before section39 adds the column
-  const { data: hp } = await dbSelect('orders', { high_priority: 'is.true', limit: '5000' }, 'id')
-  const hi = new Set(((hp as any[]) || []).map(o => o.id))
-  const rows = (data || []).map((o: any) => ({ ...o, high_priority: hi.has(o.id) }))
+  // ⚑ high priority, 1st batch approval, hold since / unhold on / note
+  let ex = await dbSelect('orders', { or: '(high_priority.is.true,needs_first_batch.is.true,first_batch_state.not.is.null,hold_since.not.is.null,hold_until.not.is.null,hold_note.not.is.null)', limit: '5000' }, EXTRA_COLS)
+  if (ex.error) ex = await dbSelect('orders', { high_priority: 'is.true', limit: '5000' }, 'id,high_priority')
+  const xm = new Map(((ex.data as any[]) || []).map(o => [o.id, o]))
+  const rows = (data || []).map((o: any) => {
+    const x: any = xm.get(o.id) || {}
+    return { ...o, high_priority: !!x.high_priority, needs_first_batch: !!x.needs_first_batch,
+      first_batch_state: x.first_batch_state || null, first_batch_at: x.first_batch_at || null,
+      first_batch_by: x.first_batch_by || null, first_batch_note: x.first_batch_note || null,
+      hold_since: x.hold_since || null, hold_until: x.hold_until || null, hold_note: x.hold_note || null }
+  })
   // Data access (User Management): a restricted login gets only its units / parties
   return NextResponse.json({ ok: true, data: sc ? rows.filter((o: any) => orderVisible(sc, o)) : rows })
 }
@@ -177,11 +195,25 @@ export async function POST(req: NextRequest) {
     } else if (before.status === 'hold' && patch.status !== undefined) {
       patch.status = 'hold'   // anything else keeps a held order on hold
     }
+    // old "1st Batch Approval" value → the needs_first_batch flag
+    if (patch.hold_approval === '1st Batch Approval') { patch.needs_first_batch = true; patch.hold_approval = null }
+    let needsOld: boolean | null = null
+    if ('needs_first_batch' in patch) {
+      patch.needs_first_batch = patch.needs_first_batch === true
+      const { data: nf } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, 'needs_first_batch')
+      needsOld = !!nf?.[0]?.needs_first_batch
+      if (needsOld === patch.needs_first_batch) delete patch.needs_first_batch
+    }
     if (Object.keys(patch).length) {
       const { error } = await dbUpdate('orders', { id }, patch)
-      if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+      if (error) return NextResponse.json({ ok: false, error: /needs_first_batch/.test(error) ? 'Run dyeflow-section40-first-batch-hold.sql in the Supabase SQL Editor first.' : error }, { status: 500 })
       // Order Changes + the order-sheet row shows the same values
-      await Promise.all([logOrderChanges(officeLines(before, patch, g.user)), syncSheetRow(before.order_number, changedSheetValues(before, patch))])
+      const lines = officeLines(before, patch, g.user)
+      if ('needs_first_batch' in patch && before.order_number) lines.push({ source: 'office', changed_by: g.user?.username || null, changed_by_id: g.user?.id || null,
+        order_id: id, order_number: before.order_number, field: 'first_batch_needed', old_value: needsOld ? 'Yes' : 'No', new_value: patch.needs_first_batch ? 'Yes' : 'No' })
+      await Promise.all([logOrderChanges(lines), syncSheetRow(before.order_number, changedSheetValues(before, patch))])
+      if (patch.status === 'hold' && before.status !== 'hold') await holdMarks(id, { hold_since: new Date().toISOString() })
+      if (releasing) await holdMarks(id, HOLD_CLEAR)
     }
 
     await auditLog({ username: _user, action: 'edit', entity_type: 'order', entity_id: id,
@@ -242,6 +274,84 @@ export async function POST(req: NextRequest) {
     }
     await auditLog({ username: _user, action: 'edit', entity_type: 'order', field: 'high_priority',
       note: `${value ? 'Marked' : 'Removed'} high priority on ${ids.length} order(s)` })
+    return NextResponse.json({ ok: true })
+  }
+
+  // ⏸ Put on hold (Orders page popup): reason (required), note, unhold-on date, for one or more orders
+  if (action === 'put_on_hold') {
+    const ids: string[] = Array.isArray(payload.ids) ? [...new Set<string>(payload.ids.filter((x: any) => typeof x === 'string'))] : []
+    const reason = String(payload.reason || '').trim().slice(0, 200)
+    const note = String(payload.note || '').trim().slice(0, 500) || null
+    const until = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.until || '')) ? String(payload.until) : null
+    if (!ids.length) return NextResponse.json({ ok: false, error: 'ids required' }, { status: 400 })
+    if (!reason) return NextResponse.json({ ok: false, error: 'Pick why the order is put on hold' }, { status: 400 })
+    const now = new Date().toISOString()
+    const errors: string[] = []
+    for (const id of ids) {
+      const { data: cur } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, BEFORE_COLS + ',hold_approval')
+      const before = cur?.[0]
+      if (!before) { errors.push(`${id}: order not found`); continue }
+      if (['done', 'cancelled'].includes(before.status)) { errors.push(`${before.order_number}: order is ${before.status}`); continue }
+      const p = { status: 'hold', hold_approval: 'Hold', hold_reason: reason }
+      const { error } = await dbUpdate('orders', { id }, p)
+      if (error) { errors.push(`${before.order_number}: ${error}`); continue }
+      await holdMarks(id, { ...(before.status === 'hold' ? {} : { hold_since: now }), hold_until: until, hold_note: note })
+      const lines = officeLines(before, p, g.user)
+      const extra = [note, until ? `unhold on ${dmy(until)}` : ''].filter(Boolean).join(' · ')
+      if (extra) {
+        const h = lines.find(l => l.field === 'hold')
+        if (h) h.note = extra
+        else if (before.order_number) lines.push({ source: 'office', changed_by: g.user?.username || null, changed_by_id: g.user?.id || null,
+          order_id: id, order_number: before.order_number, field: 'hold', old_value: holdText(before.status, before.hold_reason), new_value: holdText('hold', reason), note: extra })
+      }
+      await Promise.all([logOrderChanges(lines), syncSheetRow(before.order_number, changedSheetValues(before, p))])
+    }
+    const done = ids.length - errors.length
+    if (errors.length) return NextResponse.json({ ok: false, done, error: errors.join('\n') }, { status: done ? 207 : 500 })
+    return NextResponse.json({ ok: true, done })
+  }
+
+  // ☑ Needs 1st batch approval on / off (⋯ menu)
+  if (action === 'set_first_batch_needed') {
+    const { id } = payload
+    const value = payload.value === true
+    if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    const { data: cur, error: e1 } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, 'id,order_number,needs_first_batch')
+    if (e1) return NextResponse.json({ ok: false, error: 'Run dyeflow-section40-first-batch-hold.sql in the Supabase SQL Editor first.' }, { status: 500 })
+    const before = cur?.[0]
+    if (!before) return NextResponse.json({ ok: false, error: 'Order not found' }, { status: 404 })
+    if (!!before.needs_first_batch === value) return NextResponse.json({ ok: true })
+    const { error } = await dbUpdate('orders', { id }, { needs_first_batch: value })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    await logOrderChanges([{ source: 'office', changed_by: g.user?.username || null, changed_by_id: g.user?.id || null,
+      order_id: id, order_number: before.order_number, field: 'first_batch_needed', old_value: value ? 'No' : 'Yes', new_value: value ? 'Yes' : 'No' }])
+    return NextResponse.json({ ok: true })
+  }
+
+  // ✓ Approve 1st batch / ✕ Not OK — date, who and why go into Order Changes
+  if (action === 'first_batch_decision') {
+    const { id } = payload
+    const decision = payload.decision
+    const reason = String(payload.reason || '').trim().slice(0, 200)
+    const note = String(payload.note || '').trim().slice(0, 500)
+    if (!id || !['approved', 'not_ok'].includes(decision)) return NextResponse.json({ ok: false, error: 'id and decision required' }, { status: 400 })
+    if (decision === 'not_ok' && !reason) return NextResponse.json({ ok: false, error: 'Pick why the 1st batch is not OK' }, { status: 400 })
+    const { data: cur, error: e1 } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, 'id,order_number,status,needs_first_batch,first_batch_state')
+    if (e1) return NextResponse.json({ ok: false, error: 'Run dyeflow-section40-first-batch-hold.sql in the Supabase SQL Editor first.' }, { status: 500 })
+    const o = cur?.[0]
+    if (!o) return NextResponse.json({ ok: false, error: 'Order not found' }, { status: 404 })
+    if (!o.needs_first_batch) return NextResponse.json({ ok: false, error: `${o.order_number} does not need 1st batch approval.` }, { status: 400 })
+    if (o.first_batch_state === 'approved') return NextResponse.json({ ok: false, error: `The 1st batch of ${o.order_number} is already approved.` }, { status: 409 })
+    const { data: bs } = await dbSelect('batches', { order_id: `eq.${id}`, limit: '1' }, 'id')
+    if (!bs?.length) return NextResponse.json({ ok: false, error: `Split the 1st batch of ${o.order_number} first.` }, { status: 400 })
+    const p = { first_batch_state: decision, first_batch_at: new Date().toISOString(), first_batch_by: g.user?.username || null,
+      first_batch_note: [reason, note].filter(Boolean).join(' — ') || null }
+    const { error } = await dbUpdate('orders', { id }, p)
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    await logOrderChanges([{ source: 'office', changed_by: g.user?.username || null, changed_by_id: g.user?.id || null,
+      order_id: id, order_number: o.order_number, field: 'first_batch', old_value: firstText(o.first_batch_state),
+      new_value: decision === 'approved' ? 'Approved' : `Not OK — ${reason}`, note: note || null }])
+    await auditLog({ username: _user, action: 'first_batch', entity_type: 'order', entity_id: o.order_number, new_value: p.first_batch_note || decision })
     return NextResponse.json({ ok: true })
   }
 
@@ -329,6 +439,8 @@ export async function POST(req: NextRequest) {
     }
     const { error } = await dbUpdate('orders', { id }, patch)
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    if (patch.status === 'hold') { if (!wasHold) await holdMarks(id, { hold_since: new Date().toISOString() }) }
+    else await holdMarks(id, HOLD_CLEAR)
     await auditLog({ username: _user, action: 'status_change', entity_type: 'order',
       entity_id: id, old_value: before.status, new_value: patch.status })
     await logOrderChanges(officeLines(before, patch, g.user))
@@ -360,6 +472,7 @@ export async function POST(req: NextRequest) {
       if (patch?.status && patch.status !== 'hold' && before?.status === 'hold' && before?.hold_approval === 'Hold') p.hold_approval = null
       const { error } = await dbUpdate('orders', { id }, p)
       if (error) { errors.push(error); continue }
+      if (p.status === 'hold' && before && before.status !== 'hold') await holdMarks(id, { hold_since: new Date().toISOString() })
       if (before) await Promise.all([logOrderChanges(officeLines(before, p, g.user)), syncSheetRow(before.order_number, changedSheetValues(before, p))])
     }
     if (errors.length) return NextResponse.json({ ok: false, error: errors.join(', ') }, { status: 500 })
