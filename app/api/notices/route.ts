@@ -94,6 +94,11 @@ export async function GET(req: NextRequest) {
       for (const o of (hx || []).filter((o: any) => o.hold_since && Date.now() - Date.parse(o.hold_since) < 86400000).slice(0, 5))
         notes.push({ id: `held-${o.id}-${o.hold_since}`, type: 'hold', urgent: false, title: `${o.order_number} put on hold`,
           body: [o.hold_reason, o.supervisors?.name, o.hold_until ? `unhold on ${o.hold_until.split('-').reverse().join('/')}` : ''].filter(Boolean).join(' · '), link: '/orders' })
+      // supervisor re-assigned in the last day (both supervisors see it on the factory bell)
+      const { data: ra } = await dbSelect<any>('order_changes', { field: 'eq.supervisor', created_at: `gte.${new Date(Date.now() - 86400000).toISOString()}`,
+        order: 'created_at.desc', limit: '5' }, 'id,order_number,old_value,new_value,note')
+      for (const c of ra || []) notes.push({ id: `reassign-${c.id}`, type: 'inbox', urgent: false,
+        title: `${c.order_number} re-assigned: ${c.old_value} → ${c.new_value}`, body: c.note || '', link: '/orders' })
       const waitIds = (fx || []).filter((o: any) => o.first_batch_state !== 'approved')
       if (waitIds.length) {
         const { data: fb } = await dbSelect<any>('batches', { order_id: `in.(${waitIds.map((o: any) => o.id).join(',')})`, limit: '2000' }, 'order_id')

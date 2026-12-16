@@ -182,6 +182,9 @@ export async function POST(req: NextRequest) {
   if (action === 'delete') {
     // admin only (POLICY in lib/access.ts)
     if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    const { data: ro } = await dbSelect('repairing_orders', { id: `eq.${id}`, limit: '1' }, 'source_type')
+    if (ro?.[0]?.source_type === 'reassign') return NextResponse.json({ ok: false,
+      error: 'This batch was started again when its supervisor was re-assigned — it can\'t be rolled back. Split it here.' }, { status: 409 })
     const r = await rpc<any>('df_repair_rollback', { p_repair: id })
     if (r.error) return rpcFail(r)
     await refreshOrderStatus(r.data?.order_id)   // keep orders.status in step

@@ -396,7 +396,7 @@ export default function RepairingOrderPage() {
             big: String(r.repair_kg ?? ''), bigUnit: 'Kg repair', small: fmtDateTime(r.created_at),
             chip: r.batch_status === 'repairing' ? { text: 'Waiting to split', bg: '#FEF3C7', fg: '#92400E' } : { text: '✓ Split done', bg: '#DCFCE7', fg: '#166534' },
             edge: r.batch_status === 'repairing' ? '#D97706' : '#16A34A',
-            tags: [{ text: r.source_type === 'fob' ? 'FOB' : 'Faulty', bg: '#FEE2E2', fg: '#991B1B' }, { text: r.reprocess_type || '', bg: 'var(--bg-secondary)', fg: 'var(--text-secondary)' },
+            tags: [{ text: r.source_type === 'fob' ? 'FOB' : r.source_type === 'reassign' ? 'Re-assign' : 'Faulty', bg: '#FEE2E2', fg: '#991B1B' }, { text: r.reprocess_type || '', bg: 'var(--bg-secondary)', fg: 'var(--text-secondary)' },
                    { text: `👷 ${r.supervisor || 'unassigned'}`, bg: '#E0E7FF', fg: '#3730A3' }].filter(t => t.text) })}
           details={r => [['Repair mtr', r.repair_mtr], ['Repair taka', r.repair_taka], ['Batch kg', r.batch_kg], ['Machine', r.machine], ['Route', (r.process_route || r.batch_route || []).join(' → ')], ['Lab No.', r.lab_no], ['Challan', r.challan_no], ['GSM', r.gsm], ['Finish', r.type_of_finish], ['Notes', r.notes]]}
           actions={r => (<>
@@ -568,9 +568,9 @@ export default function RepairingOrderPage() {
                           <td key={col.key} style={s}>
                             <span style={{ fontSize:11, fontWeight:700, padding:'2px 7px',
                               borderRadius:4,
-                              background: r.source_type==='fob' ? 'var(--purple-light)' : 'var(--danger-light)',
-                              color: r.source_type==='fob' ? 'var(--purple)' : 'var(--danger)' }}>
-                              {r.source_type || 'faulty'}
+                              background: r.source_type==='fob' ? 'var(--purple-light)' : r.source_type==='reassign' ? 'var(--accent-light)' : 'var(--danger-light)',
+                              color: r.source_type==='fob' ? 'var(--purple)' : r.source_type==='reassign' ? 'var(--accent)' : 'var(--danger)' }}>
+                              {r.source_type === 'reassign' ? 're-assign' : (r.source_type || 'faulty')}
                             </span>
                           </td>
                         )

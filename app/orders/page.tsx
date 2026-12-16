@@ -16,6 +16,8 @@ import OrderChangesBox from '@/components/OrderChangesBox'
 import LabRecipeBox from '@/components/LabRecipeBox'
 import LabNoCell from '@/components/LabNoCell'
 import { getProcessList } from '@/lib/db'
+import { MACHINE_REQUIRED } from '@/lib/machineMap'
+import { canonicalCode } from '@/lib/processCodes'
 
 // ── Column definitions ──────────────────────────────────────────────────────
 
@@ -187,6 +189,7 @@ export default function OrdersPage() {
   const [holdIds,  setHoldIds]  = useState<string[] | null>(null)
   const [fbModal,  setFbModal]  = useState<{ order: any; decision: 'approved' | 'not_ok' } | null>(null)
   const [cancelFor, setCancelFor] = useState<any>(null)
+  const [reassignFor, setReassignFor] = useState<any>(null)
   const [changeCounts, setChangeCounts] = useState<Record<string, number>>({})
 
   // Column widths & resize
@@ -454,6 +457,21 @@ export default function OrdersPage() {
     if (!r.ok) { alert('Not saved: ' + (r.error || 'Unknown error')); return }
     showToast(value ? `${o.order_number}: needs 1st batch approval` : `${o.order_number}: 1st batch approval removed`)
     loadAll(true)
+  }
+  // 👤 Re-assign an order that is already split (name / steps still to come / start again)
+  const saveReassign = async (o: any, body: Record<string, any>) => {
+    setSaving(true)
+    try {
+      const r = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reassign', id: o.id, ...body }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+      if (!r.ok) { alert('Not re-assigned: ' + (r.error || 'Unknown error')); return }
+      const d = r.data || {}
+      const sup = supervisors.find(s => s.id === body.supervisor_id)?.name || ''
+      showToast(body.mode === 'steps' ? `👤 ${o.order_number} → ${sup} · steps changed on ${(d.rerouted || []).length} batch(es)`
+        : body.mode === 'restart' ? `👤 ${o.order_number} → ${sup} · ${(d.restarted || []).map((x: any) => x.repair_batch_id).join(', ')} in Repairing`
+        : `👤 ${o.order_number} → ${sup}`)
+      setReassignFor(null)
+    } finally { setSaving(false); loadAll(true) }
   }
   // ✕ Cancel order
   const saveCancel = async (o: any, reason: string, note: string) => {
@@ -1295,7 +1313,7 @@ export default function OrdersPage() {
             <button onClick={go(() => openViewModal(o))}>👁 View details · changes</button>
             {o.status !== 'cancelled' && (<>
             <button className="edit-only" onClick={go(() => openEditModal(o))}>✎ Edit order</button>
-            <button className="edit-only" onClick={go(() => openAssignModal(o))}>👤 {o.supervisor_id ? 'Re-assign supervisor' : 'Assign supervisor'}</button>
+            <button className="edit-only" onClick={go(() => (batchCount[o.id] || 0) > 0 ? setReassignFor(o) : openAssignModal(o))}>👤 {o.supervisor_id ? 'Re-assign supervisor' : 'Assign supervisor'}</button>
             <button className="edit-only" onClick={go(() => setHighPriority([o.id], !o.high_priority))}>
               {o.high_priority ? '⚐ Remove high priority' : '⚑ Mark high priority'}
             </button>
@@ -1514,6 +1532,12 @@ export default function OrdersPage() {
       {holdIds && (
         <HoldModal orders={orders.filter(o => holdIds.includes(o.id))} supervisors={supervisors}
           saving={saving} onClose={() => setHoldIds(null)} onSave={(r, n, u) => saveHold(holdIds, r, n, u)} />
+      )}
+
+      {/* ── 👤 Re-assign a split order ── */}
+      {reassignFor && (
+        <ReassignModal order={reassignFor} supervisors={supervisors} machines={machines} processList={processList}
+          saving={saving} onClose={() => setReassignFor(null)} onSave={body => saveReassign(reassignFor, body)} />
       )}
 
       {/* ── ✕ Cancel order ── */}
@@ -2154,6 +2178,238 @@ function CancelModal({ order, saving, onClose, onSave }: {
               {saving ? 'Saving…' : `✕ Cancel ${r1(cancelKg)} kg`}
             </button>
           )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// 👤 Re-assign the supervisor of an order that is already split:
+//   Only the name · Change the steps still to come (done steps locked) · Start again as a new batch
+const REASSIGN_REASONS = ['Wrong supervisor', 'Supervisor on leave', 'Workload', 'Process change']
+const RA_TAIL = ['Qa', 'Packing', 'Dispatch']
+type RaStep = { code: string; machine: string }
+function ReassignModal({ order, supervisors, machines, processList, saving, onClose, onSave }: {
+  order: any; supervisors: any[]; machines: any[]; processList: any[]; saving: boolean
+  onClose: () => void; onSave: (body: Record<string, any>) => void
+}) {
+  const [sup, setSup] = useState('')
+  const [mode, setMode] = useState<'name' | 'steps' | 'restart'>('name')
+  const [info, setInfo] = useState<any[] | null>(null)
+  const [edit, setEdit] = useState<Record<string, { work: RaStep[]; qa: boolean }>>({})
+  const [restartSel, setRestartSel] = useState<Set<string>>(new Set())
+  const [pick, setPick] = useState('')
+  const [other, setOther] = useState('')
+  const [note, setNote] = useState('')
+  const [addSel, setAddSel] = useState<Record<string, string>>({})
+  const reason = pick === 'Other' ? other.trim() : pick
+  const pName = (c: string) => processList.find((p: any) => p.code === c)?.name || c
+  const mName = (id: string) => machines.find((m: any) => m.id === id)?.name || ''
+  const cc = (c: any) => canonicalCode(String(c || ''))
+
+  useEffect(() => {
+    let off = false
+    fetch(`/api/batches?order_id=${order.id}`, { cache: 'no-store' }).then(r => r.json()).then(d => {
+      if (off) return
+      const pm: Record<string, string[]> = order.process_machines || {}
+      const list = ((d.data || []) as any[]).filter(b => b.status !== 'reprocessed').map(b => {
+        const route: string[] = ((b.process_route?.length ? b.process_route : order.process_route) || []).map(cc).filter(Boolean)
+        const cur = b.current_process ? cc(b.current_process) : ''
+        const finished = b.status === 'done' || b.status === 'written-off' || !!b.is_done
+        const blocked = b.status === 'repairing' ? 'in Repairing — its route is set there'
+          : (b.status === 'faulty' || b.is_faulty) ? 'faulty — handle it on the Faulty page' : ''
+        const started = !!cur || !!b.sent_at || b.status !== 'pending'
+        const idx = cur ? Math.max(0, route.indexOf(cur)) : 0
+        const done = cur ? route.slice(0, idx) : []
+        const tail = route.slice(idx)
+        const map: Record<string, string> = b.process_machine_map || {}
+        const doneAt: Record<string, string> = {}
+        for (const bp of (b.batch_processes || []) as any[]) if (bp.done_at) doneAt[cc(bp.process_code)] = bp.done_at
+        return { id: b.id, batch_id: b.batch_id, kg: b.kg, cur, finished, blocked, started, done, map, doneAt,
+          atTail: !!cur && RA_TAIL.includes(cur),
+          work: tail.filter(c => !RA_TAIL.includes(c)).map(code => ({ code, machine: map[code] || (pm[code] || [])[0] || '' })),
+          qa: tail.includes('Qa') || (!cur && route.includes('Qa')) }
+      })
+      setInfo(list)
+      setEdit(Object.fromEntries(list.map(x => [x.id, { work: x.work, qa: x.qa }])))
+      setRestartSel(new Set(list.filter(x => x.started && !x.finished && !x.blocked).map(x => x.id)))
+    }).catch(() => { if (!off) setInfo([]) })
+    return () => { off = true }
+  }, [order.id])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const editable = (info || []).filter(x => !x.finished && !x.blocked && !x.atTail)
+  const restartable = (info || []).filter(x => x.started && !x.finished && !x.blocked)
+  const setWork = (id: string, fn: (w: RaStep[]) => RaStep[]) => setEdit(p => ({ ...p, [id]: { ...p[id], work: fn(p[id].work) } }))
+  const copyToOthers = (from: any) => setEdit(p => {
+    const n = { ...p }
+    for (const x of editable) if (x.id !== from.id)
+      n[x.id] = { qa: p[from.id].qa, work: p[from.id].work.filter(s => !x.done.includes(s.code)).map(s => ({ ...s })) }
+    return n
+  })
+  const missing = mode === 'steps' ? editable.flatMap(x => (edit[x.id]?.work || []).filter(s => MACHINE_REQUIRED.includes(s.code) && !s.machine).map(s => `${x.batch_id}: ${s.code}`)) : []
+  const canSave = !!sup && sup !== order.supervisor_id && info !== null && !saving
+    && (mode === 'name' || (!!reason && (mode === 'steps' ? editable.length > 0 && !missing.length : restartSel.size > 0)))
+  const save = () => onSave({
+    supervisor_id: sup, mode, reason, note: note.trim(),
+    ...(mode === 'steps' ? { batches: editable.map(x => ({ id: x.id, tail: edit[x.id].work.map(s => s.code), qa: edit[x.id].qa,
+      map: Object.fromEntries(edit[x.id].work.filter(s => s.machine).map(s => [s.code, s.machine])) })) } : {}),
+    ...(mode === 'restart' ? { restart: [...restartSel] } : {}),
+  })
+  const machOpts = (code: string) => {
+    const pref: string[] = (order.process_machines || {})[code] || []
+    const act = machines.filter((m: any) => m.is_active !== false)
+    return [...act.filter((m: any) => pref.includes(m.id)), ...act.filter((m: any) => !pref.includes(m.id)).sort((a: any, b: any) => String(a.name).localeCompare(String(b.name)))]
+  }
+  const curSup = supervisors.find(s => s.id === order.supervisor_id)?.name || '—'
+  const opt = (k: 'name' | 'steps' | 'restart', t: string, d: string, off?: string) => (
+    <div className={'ra-opt' + (mode === k ? ' on' : '') + (off ? ' off' : '')} onClick={() => !off && setMode(k)}>
+      <div className="ra-dot" /><div><b>{t}</b><span>{off || d}</span></div>
+    </div>
+  )
+  const stepRow = (x: any, s: RaStep, i: number, n: number) => {
+    const isHere = !!x.cur && i === 0 && s.code === x.cur
+    const was = x.map[s.code]
+    return (
+      <div key={s.code} className={'ra-st' + (isHere ? ' now' : '')}>
+        <div className="ra-mv">
+          {!isHere && <>
+            <button className="xs" disabled={i === 0 || (i === 1 && !!x.cur && edit[x.id].work[0]?.code === x.cur)} onClick={() => setWork(x.id, w => { const a = [...w]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; return a })}>↑</button>
+            <button className="xs" disabled={i === n - 1} onClick={() => setWork(x.id, w => { const a = [...w]; [a[i], a[i + 1]] = [a[i + 1], a[i]]; return a })}>↓</button>
+          </>}
+          {isHere && <span style={{ fontSize: 13 }}>▶</span>}
+        </div>
+        <div><span className="ra-code">{s.code}</span> {pName(s.code)}</div>
+        <div>
+          {MACHINE_REQUIRED.includes(s.code) ? (<>
+            <select value={s.machine} onChange={e => setWork(x.id, w => w.map((y, j) => j === i ? { ...y, machine: e.target.value } : y))}>
+              <option value="">— pick machine —</option>
+              {machOpts(s.code).map((m: any) => <option key={m.id} value={m.id}>{m.name}{m.capacity && !/kg/i.test(m.name) ? ` (${m.capacity}kg)` : ''}</option>)}
+            </select>
+            {was && was !== s.machine && <div className="ra-mini">was: {mName(was)} · its plan no. there is cleared</div>}
+          </>) : <span className="ra-mini">no machine</span>}
+        </div>
+        <div style={{ textAlign: 'right' }}>
+          {isHere ? <span className="ra-mini" style={{ color: '#185FA5', fontWeight: 700 }}>batch is here</span> : null}
+          <button className="xs" title="Remove this step" onClick={() => setWork(x.id, w => w.filter((_, j) => j !== i))}>✕</button>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={{ maxWidth: 720 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <span className="modal-title">👤 Re-assign supervisor — {order.order_number}</span>
+          <button className="small" onClick={onClose}>✕</button>
+        </div>
+        <div style={{ background: 'var(--bg-secondary)', borderRadius: 8, padding: '9px 14px', marginBottom: 12, fontSize: 13 }}>
+          {[order.sub_party || order.party, order.article, order.color, `${order.qty_kg} kg`, info ? `${info.length} batch${info.length === 1 ? '' : 'es'}` : ''].filter(Boolean).join(' · ')}
+        </div>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', marginBottom: 12 }}>
+          <div className="form-group" style={{ flex: 1 }}><label>Now</label><input value={curSup} disabled /></div>
+          <div style={{ paddingBottom: 8 }}>→</div>
+          <div className="form-group" style={{ flex: 1 }}><label>New supervisor *</label>
+            <select value={sup} onChange={e => setSup(e.target.value)}>
+              <option value="">— pick —</option>
+              {supervisors.filter(s => s.id !== order.supervisor_id).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </div>
+        </div>
+        <div className="ra-h">What changes?</div>
+        {opt('name', 'Only the name', 'Route, machines, plan numbers, dates and where the batch is stay the same.')}
+        {opt('steps', 'Change the steps still to come', 'Done steps stay. Pick the route and machines from the step it is at now.',
+          info && !editable.length ? 'No batch whose steps can change (finished, at Packing / Dispatch, faulty or in Repairing).' : undefined)}
+        {opt('restart', 'Start again as a new batch', 'Batch stops (kept as ⟳ Reprocessed). Fabric goes to the Repairing list to split again.',
+          info && !restartable.length ? 'No running batch — not-started batches just change their steps.' : undefined)}
+
+        {info === null && <div className="ra-mini" style={{ padding: 10 }}>Loading batches…</div>}
+
+        {mode === 'steps' && editable.map((x, bi) => {
+          const e = edit[x.id]; if (!e) return null
+          const addable = processList.map((p: any) => p.code).filter((c: string) => !RA_TAIL.includes(c) && !x.done.includes(c) && !e.work.some(s => s.code === c))
+          const atMachine = !!x.cur && MACHINE_REQUIRED.includes(x.cur) && e.work[0]?.code === x.cur
+          return (
+            <div key={x.id} style={{ marginTop: 10 }}>
+              <div className="ra-h" style={{ display: 'flex', alignItems: 'center' }}>
+                <span style={{ flex: 1 }}>{x.batch_id} · {parseFloat(x.kg) || 0} kg — {x.cur ? `at ${x.cur}` : 'not started'}</span>
+                {bi === 0 && editable.length > 1 && <button className="xs" onClick={() => copyToOthers(x)}>Copy these steps to the other batches</button>}
+              </div>
+              <div className="ra-steps">
+                {x.done.map((c: string) => (
+                  <div key={c} className="ra-st done">
+                    <div className="ra-mv">✓</div>
+                    <div><span className="ra-code">{c}</span> {pName(c)}</div>
+                    <div>{mName(x.map[c])}{x.doneAt[c] ? `${mName(x.map[c]) ? ' · ' : ''}done ${new Date(x.doneAt[c]).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' })}` : ''}</div>
+                    <div style={{ textAlign: 'right' }} className="ra-mini">🔒 locked</div>
+                  </div>
+                ))}
+                {e.work.map((s, i) => stepRow(x, s, i, e.work.length))}
+                <div className="ra-st add">
+                  <div />
+                  <div style={{ gridColumn: 'span 3', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <select value={addSel[x.id] || ''} onChange={ev => setAddSel(p => ({ ...p, [x.id]: ev.target.value }))} style={{ maxWidth: 220 }}>
+                      <option value="">➕ Add step…</option>
+                      {addable.map((c: string) => <option key={c} value={c}>{c} — {pName(c)}</option>)}
+                    </select>
+                    <button className="xs" disabled={!addSel[x.id]} onClick={() => {
+                      const c = addSel[x.id]; if (!c) return
+                      setWork(x.id, w => [...w, { code: c, machine: ((order.process_machines || {})[c] || [])[0] || '' }]); setAddSel(p => ({ ...p, [x.id]: '' }))
+                    }}>Add</button>
+                    <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5, marginLeft: 'auto', textTransform: 'none', letterSpacing: 0, fontWeight: 400 }}>
+                      <input type="checkbox" checked={e.qa} onChange={ev => setEdit(p => ({ ...p, [x.id]: { ...p[x.id], qa: ev.target.checked } }))} style={{ width: 'auto', margin: 0 }} />
+                      goes through QA
+                    </label>
+                  </div>
+                </div>
+                <div className="ra-st fixed"><div /><div><span className="ra-code">Packing</span> → <span className="ra-code">Dispatch</span></div><div /><div style={{ textAlign: 'right' }} className="ra-mini">always last</div></div>
+              </div>
+              {atMachine && (
+                <div className="ra-warn">⚠ <b>{x.cur} is where the batch is now</b> — change its machine only if {pName(x.cur).toLowerCase()} has not started on the machine. If it has, keep {x.cur} as it is and change only the steps after it.</div>
+              )}
+            </div>
+          )
+        })}
+        {mode === 'steps' && (info || []).filter(x => !editable.includes(x)).map(x => (
+          <div key={x.id} className="ra-mini" style={{ marginTop: 6 }}>{x.batch_id}: {x.finished ? 'finished' : x.blocked || (x.atTail ? `at ${x.cur} — steps can't change` : '')} — keeps its steps</div>
+        ))}
+
+        {mode === 'restart' && (
+          <div style={{ marginTop: 10 }}>
+            <div className="ra-h">Which batches start again?</div>
+            {restartable.map(x => (
+              <label key={x.id} className="ra-bl">
+                <input type="checkbox" checked={restartSel.has(x.id)} style={{ width: 'auto', margin: 0 }}
+                  onChange={() => setRestartSel(p => { const n = new Set(p); n.has(x.id) ? n.delete(x.id) : n.add(x.id); return n })} />
+                <b>{x.batch_id}</b> · {parseFloat(x.kg) || 0} kg · {x.cur ? `at ${x.cur}` : 'sent'} → stops (kept as ⟳ Reprocessed); its fabric goes to Repairing as {x.batch_id}-R
+              </label>
+            ))}
+            <div className="ra-mini">The new supervisor picks the route and machines on the Repairing Order page and splits it — then machine sheet → Date Calculator → First Process as usual.</div>
+          </div>
+        )}
+
+        {mode !== 'name' && (<>
+          <div className="form-group" style={{ margin: '12px 0 8px' }}>
+            <label>Why? *</label>
+            <div className="ord-pills">
+              {[...REASSIGN_REASONS, 'Other'].map(r => (
+                <button key={r} type="button" className={'ord-pill' + (pick === r ? ' on' : '')} onClick={() => setPick(r)}>{r === 'Other' ? 'Other…' : r}</button>
+              ))}
+            </div>
+            {pick === 'Other' && <input autoFocus value={other} maxLength={200} placeholder="Write the reason" style={{ marginTop: 8 }} onChange={e => setOther(e.target.value)} />}
+          </div>
+          <div className="form-group" style={{ marginBottom: 8 }}><label>Note (optional)</label><input value={note} maxLength={500} onChange={e => setNote(e.target.value)} /></div>
+        </>)}
+        {missing.length > 0 && <div className="ra-warn">Pick a machine for: {missing.join(', ')}</div>}
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '6px 0 12px', lineHeight: 1.6 }}>
+          {mode === 'name' ? 'The name changes on every page at once (Supervisor, FMS, Splitted Orders, Machine sheet, Date Calculator). Nothing else moves. Saved in Order Changes.'
+            : mode === 'steps' ? 'After save: a step whose machine changed leaves the old machine’s sheet (its plan no. is cleared) and waits on the new one for a plan no. · the Date Calculator plans the batch again · done steps keep their done dates · saved in Order Changes.'
+            : 'Saved in Order Changes. The order is done when the new batch is done.'}
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={onClose}>Cancel</button>
+          <button className="primary" disabled={!canSave} onClick={save}>
+            {saving ? 'Saving…' : mode === 'steps' ? '✓ Re-assign & change steps' : mode === 'restart' ? '✓ Re-assign & start again' : '✓ Re-assign'}
+          </button>
         </div>
       </div>
     </div>

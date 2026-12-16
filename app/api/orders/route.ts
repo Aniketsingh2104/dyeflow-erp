@@ -446,6 +446,66 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true })
   }
 
+  // 👤 Re-assign the supervisor of a split order (Orders page popup, section42):
+  //   name    → only the supervisor changes (every page reads it from the order)
+  //   steps   → + the steps still to come of each batch (done steps stay)
+  //   restart → + the chosen running batches start again (<id>-R in Repairing)
+  if (action === 'reassign') {
+    const { id, supervisor_id, mode } = payload
+    const reason = String(payload.reason || '').trim().slice(0, 200)
+    const note = String(payload.note || '').trim().slice(0, 500)
+    if (!id || !supervisor_id || !['name', 'steps', 'restart'].includes(mode)) return NextResponse.json({ ok: false, error: 'id, supervisor_id and mode required' }, { status: 400 })
+    if (mode !== 'name' && !reason) return NextResponse.json({ ok: false, error: 'Pick why the steps change' }, { status: 400 })
+    const { data: cur } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, 'id,order_number,supervisor_id,supervisors(name)')
+    const before = cur?.[0]
+    if (!before) return NextResponse.json({ ok: false, error: 'Order not found' }, { status: 404 })
+    // the new steps: work steps from where the batch is + Qa? → Packing → Dispatch (lib/routeTail.ts)
+    const batches = mode === 'steps' && Array.isArray(payload.batches) ? payload.batches
+      .filter((b: any) => b && typeof b.id === 'string' && Array.isArray(b.tail))
+      .map((b: any) => {
+        const work = b.tail.map((c: any) => canonicalCode(String(c))).filter((c: string) => c && !['Qa', 'Packing', 'Dispatch'].includes(c))
+        const tail = [...work, ...(b.qa ? ['Qa'] : []), 'Packing', 'Dispatch']
+        const map: Record<string, string> = {}
+        for (const [k, v] of Object.entries(b.map || {})) if (typeof v === 'string' && v && work.includes(canonicalCode(k))) map[canonicalCode(k)] = v
+        return { id: b.id, tail, map }
+      }) : []
+    if (mode === 'steps' && !batches.length) return NextResponse.json({ ok: false, error: 'No batch steps sent' }, { status: 400 })
+    const restart: string[] = mode === 'restart' && Array.isArray(payload.restart) ? payload.restart.filter((x: any) => typeof x === 'string') : []
+    if (mode === 'restart' && !restart.length) return NextResponse.json({ ok: false, error: 'Pick the batch(es) that start again' }, { status: 400 })
+    const r = await rpc<any>('df_reassign_order', { p_order: id, p_supervisor: supervisor_id, p_mode: mode,
+      p_batches: batches, p_restart: restart.length ? restart : null, p_reason: [reason, note].filter(Boolean).join(' — ') || null,
+      p_user: g.user?.username || 'system' })
+    if (r.error) {
+      if (/df_reassign_order/.test(r.error)) return NextResponse.json({ ok: false, error: 'Run dyeflow-section42-reassign.sql in the Supabase SQL Editor first.' }, { status: 500 })
+      return rpcFail(r)
+    }
+    const d = r.data || {}
+    // Order Changes: supervisor · the steps of each batch · batches that started again
+    const { data: sups } = await dbSelect('supervisors', { id: `eq.${supervisor_id}`, limit: '1' }, 'name')
+    const { data: machs } = await dbSelect('machines', { limit: '1000' }, 'id,name')
+    const mName = (mid: any) => ((machs || []) as any[]).find(m => m.id === mid)?.name || ''
+    const by = { source: 'office' as const, changed_by: g.user?.username || null, changed_by_id: g.user?.id || null, order_id: id, order_number: before.order_number }
+    const why = [reason, note].filter(Boolean).join(' — ') || null
+    const lines: ChangeLine[] = []
+    if (before.supervisor_id !== supervisor_id)
+      lines.push({ ...by, field: 'supervisor', old_value: before.supervisors?.name || '—', new_value: sups?.[0]?.name || '—', note: why })
+    for (const x of (d.rerouted || []) as any[]) {
+      const short = String(x.batch_id || '').replace(String(before.order_number || '') + '-', '')
+      const machTxt = (m: any, route: string[]) => route.filter(c => m?.[c]).map(c => `${c}: ${mName(m[c])}`).join(', ')
+      const oldR = (x.old_route || []) as string[], newR = (x.new_route || []) as string[]
+      if (oldR.join('/') !== newR.join('/') || JSON.stringify(x.old_map || {}) !== JSON.stringify(x.new_map || {}))
+        lines.push({ ...by, field: 'route', old_value: `${short}: ${oldR.join(' → ')}${machTxt(x.old_map, oldR) ? ` (${machTxt(x.old_map, oldR)})` : ''}`,
+          new_value: `${short}: ${newR.join(' → ')}${machTxt(x.new_map, newR) ? ` (${machTxt(x.new_map, newR)})` : ''}`,
+          note: [why, (x.done || []).length ? `done steps kept: ${(x.done || []).join(', ')}` : '', (x.cleared || []).length ? `plan no. cleared: ${(x.cleared || []).join(', ')}` : '',
+            x.moved ? `batch moved to ${x.at}` : ''].filter(Boolean).join(' · ') || null })
+    }
+    for (const x of (d.restarted || []) as any[])
+      lines.push({ ...by, field: 'restart', old_value: `${x.batch_id} (at ${x.at || '—'})`, new_value: `starts again as ${x.repair_batch_id} — in Repairing`, note: why })
+    await logOrderChanges(lines)
+    if ((d.restarted || []).length) await refreshOrderStatus(id)
+    return NextResponse.json({ ok: true, data: d })
+  }
+
   // Admin button on the Orders page: give every open order without a supervisor
   // the one from the Article → Supervisor Map (lib/supervisorAssign.ts)
   if (action === 'assign_from_map') {
