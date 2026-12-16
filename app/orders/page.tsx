@@ -20,34 +20,71 @@ import { getProcessList } from '@/lib/db'
 // ── Column definitions ──────────────────────────────────────────────────────
 
 const ORDERS_COL_WIDTHS_KEY = 'dyeflow_orders_col_widths'
-const COLUMNS = [
-  { key: 'created_at',      label: 'TIMESTAMP',      defaultWidth: 140 },
-  { key: 'order_number',    label: 'ORDER #',         defaultWidth: 140 },
-  { key: 'party',           label: 'PARTY',           defaultWidth: 150 },
-  { key: 'sub_party',       label: 'SUB PARTY',       defaultWidth: 130 },
-  { key: 'sales_person',    label: 'SALES PERSON',    defaultWidth: 130 },
-  { key: 'article',         label: 'ARTICLE',         defaultWidth: 150 },
-  { key: 'blend',           label: 'BLEND',           defaultWidth: 120 },
-  { key: 'width',           label: 'WIDTH',           defaultWidth: 80  },
-  { key: 'gsm',             label: 'GSM',             defaultWidth: 80  },
-  { key: 'color',           label: 'COLOR',           defaultWidth: 120 },
-  { key: 'lab_no',          label: 'LAB NO.',         defaultWidth: 100 },
-  { key: 'lot_no',          label: 'LOT NO.',         defaultWidth: 100 },
-  { key: 'challan_no',      label: 'CHALLAN NO.',     defaultWidth: 110 },
-  { key: 'qty_kg',          label: 'QTY (KG)',        defaultWidth: 90  },
-  { key: 'qty_mtr',         label: 'QTY (MTR)',       defaultWidth: 90  },
-  { key: 'no_of_taka',      label: 'TAKA',            defaultWidth: 80  },
-  { key: 'type_of_finish',  label: 'FINISH',          defaultWidth: 100 },
-  { key: 'type_of_packing', label: 'PACKING',         defaultWidth: 100 },
-  { key: 'remarks',         label: 'REMARKS',         defaultWidth: 200 },
-  { key: 'hold_approval',   label: 'HOLD/APPROVAL',   defaultWidth: 130 },
-  { key: 'hold_reason',     label: 'HOLD REMARK',     defaultWidth: 150 },
-  { key: 'supervisor',      label: 'SUPERVISOR',      defaultWidth: 120 },
-  { key: 'process_route',   label: 'PROCESS ROUTE',   defaultWidth: 200 },
-  { key: 'machine',         label: 'MACHINE',         defaultWidth: 180 },
-  { key: 'status',          label: 'STATUS',          defaultWidth: 100 },
-  { key: 'actions',         label: 'ACTIONS',         defaultWidth: 300 },
+const ORDERS_COLS_SHOWN_KEY = 'dyeflow_orders_cols_shown'
+const ORDERS_FILTER_ROW_KEY = 'dyeflow_orders_filter_row'
+// optional = hidden until ticked in "▦ Columns" (remembered in this browser)
+type Col = { key: string; label: string; defaultWidth: number; optional?: boolean; num?: boolean }
+const COLUMNS: Col[] = [
+  { key: 'flag',            label: '⚑',               defaultWidth: 38  },
+  { key: 'order_number',    label: 'ORDER # · DATE',  defaultWidth: 150 },
+  { key: 'created_at',      label: 'TIMESTAMP',       defaultWidth: 140, optional: true },
+  { key: 'party',           label: 'PARTY',           defaultWidth: 120 },
+  { key: 'sub_party',       label: 'SUB PARTY',       defaultWidth: 150 },
+  { key: 'sales_person',    label: 'SALES PERSON',    defaultWidth: 120, optional: true },
+  { key: 'article',         label: 'ARTICLE',         defaultWidth: 145 },
+  { key: 'blend',           label: 'BLEND',           defaultWidth: 120, optional: true },
+  { key: 'width',           label: 'WIDTH',           defaultWidth: 70,  optional: true },
+  { key: 'gsm',             label: 'GSM',             defaultWidth: 70,  optional: true },
+  { key: 'color',           label: 'COLOR',           defaultWidth: 100 },
+  { key: 'lab_no',          label: 'LAB NO.',         defaultWidth: 95  },
+  { key: 'lot_no',          label: 'LOT NO.',         defaultWidth: 110 },
+  { key: 'challan_no',      label: 'CHALLAN NO.',     defaultWidth: 100, optional: true },
+  { key: 'qty_kg',          label: 'QTY (KG)',        defaultWidth: 78,  num: true },
+  { key: 'qty_mtr',         label: 'QTY (MTR)',       defaultWidth: 80,  num: true, optional: true },
+  { key: 'no_of_taka',      label: 'TAKA',            defaultWidth: 62,  num: true },
+  { key: 'type_of_finish',  label: 'FINISH',          defaultWidth: 100, optional: true },
+  { key: 'type_of_packing', label: 'PACKING',         defaultWidth: 100, optional: true },
+  { key: 'remarks',         label: 'REMARKS',         defaultWidth: 200, optional: true },
+  { key: 'hold_approval',   label: 'HOLD/APPROVAL',   defaultWidth: 120, optional: true },
+  { key: 'hold_reason',     label: 'HOLD REMARK',     defaultWidth: 150, optional: true },
+  { key: 'supervisor',      label: 'SUPERVISOR',      defaultWidth: 110 },
+  { key: 'process_route',   label: 'PROCESS ROUTE',   defaultWidth: 180 },
+  { key: 'at_now',          label: 'AT NOW',          defaultWidth: 110 },
+  { key: 'machine',         label: 'MACHINE',         defaultWidth: 170, optional: true },
+  { key: 'delivery',        label: 'DELIVERY DATE',   defaultWidth: 110 },
+  { key: 'status',          label: 'STATUS',          defaultWidth: 110, optional: true },
+  { key: 'actions',         label: 'ACTIONS',         defaultWidth: 270 },
 ]
+
+// ── Tabs: work lists (an order can be in more than one, e.g. In process and Ready to split) ──
+const OPEN = (o: any) => !['hold', 'done', 'cancelled'].includes(o.status)
+const TABS: { key: string; label: string; dot?: boolean }[] = [
+  { key: 'all',       label: 'All' },
+  { key: 'new',       label: 'New · no supervisor', dot: true },
+  { key: 'route',     label: 'Route to confirm' },
+  { key: 'ready',     label: 'Ready to split' },
+  { key: 'process',   label: 'In process' },
+  { key: 'hold',      label: 'On hold', dot: true },
+  { key: 'done',      label: 'Done' },
+  { key: 'cancelled', label: 'Cancelled' },
+]
+
+/** Delivery date = the Final Dispatch date of the factory plan (Date Calculator) */
+const deliveryOf = (o: any): string | null => {
+  const pd = o.planned_dates || {}
+  return pd.FinalDispatch || o.delivery_date || pd.Dispatch || null
+}
+const ddmm = (iso: string | null | undefined) => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return isNaN(d.getTime()) ? String(iso) : d.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' })
+}
+const daysSince = (iso: string | null | undefined) => {
+  if (!iso) return null
+  const d = new Date(iso); if (isNaN(d.getTime())) return null
+  const a = new Date(); a.setHours(0, 0, 0, 0); d.setHours(0, 0, 0, 0)
+  return Math.round((a.getTime() - d.getTime()) / 86400000)
+}
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -70,6 +107,7 @@ const STATUS_MAP: Record<string, { bg: string; color: string; label: string }> =
   'in-process': { bg: '#DBEAFE', color: '#1E40AF', label: 'In Process' },
   done:         { bg: '#D1FAE5', color: '#065F46', label: 'Done' },
   hold:         { bg: '#FEE2E2', color: '#991B1B', label: 'On Hold' },
+  cancelled:    { bg: '#F3F4F6', color: '#4B5563', label: 'Cancelled' },
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -116,6 +154,22 @@ export default function OrdersPage() {
   const [statusFilter,  setStatusFilter]  = useState('all')
   const [articleFilter, setArticleFilter] = useState('all')
   const [colFilters,    setColFilters]    = useState<Record<string, string>>({})
+  const [tab,           setTab]           = useState('all')
+  const [supFilter,     setSupFilter]     = useState('all')   // 'all' | 'none' | supervisor id
+  const [priorityOnly,  setPriorityOnly]  = useState(false)
+  const [showFilterRow, setShowFilterRow] = useState<boolean>(() => {
+    try { return localStorage.getItem(ORDERS_FILTER_ROW_KEY) === '1' } catch { return false }
+  })
+  // optional columns the user ticked in "▦ Columns"
+  const [shownOpt, setShownOpt] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem(ORDERS_COLS_SHOWN_KEY) || '[]')) } catch { return new Set() }
+  })
+  const [colsMenu, setColsMenu] = useState(false)
+  // ⋯ menu of one row (fixed position next to the button)
+  const [menuFor, setMenuFor] = useState<{ order: any; x: number; y: number } | null>(null)
+  // where each order's batches are now (current process of batches not finished) · changes per order
+  const [atNow,        setAtNow]        = useState<Record<string, string[]>>({})
+  const [changeCounts, setChangeCounts] = useState<Record<string, number>>({})
 
   // Column widths & resize
   // column widths are remembered in this browser (dragged widths used to vanish on refresh)
@@ -172,17 +226,28 @@ export default function OrdersPage() {
     if (custRes.data)    setCustomers(custRes.data as any[])
     if (procRes.data)    setProcessList(procRes.data as any[])
 
-    // Load batch allocations to determine "Fully Splitted" state
+    // Load batch allocations to determine "Fully Splitted" state, and where the batches are now
     if (ordersRes.data?.length) {
-      try {
-        const batchRes = await fetch('/api/batches', { cache: 'no-store' }).then(r => r.json())
+      const [batchRes, chgRes] = await Promise.all([
+        fetch('/api/batches?fields=light', { cache: 'no-store' }).then(r => r.json()).catch(() => null),
+        fetch('/api/orders?change_counts=1', { cache: 'no-store' }).then(r => r.json()).catch(() => null),
+      ])
+      if (batchRes?.data) {
         const batchMap: Record<string, number> = {}
+        const at: Record<string, string[]> = {}
         for (const b of (batchRes.data || [])) {
           if (b.status === 'reprocessed') continue   // its kg is counted on the -R batch
           batchMap[b.order_id] = (batchMap[b.order_id] || 0) + (parseFloat(b.kg) || 0)
+          const p = String(b.current_process || '').trim()
+          if (p && !['done', 'written-off'].includes(b.status)) {
+            const l = (at[b.order_id] = at[b.order_id] || [])
+            if (!l.includes(p)) l.push(p)
+          }
         }
         setAllocations(batchMap)
-      } catch {}
+        setAtNow(at)
+      }
+      if (chgRes?.data) setChangeCounts(chgRes.data)
     }
     setLoading(false)
   }, [])
@@ -241,26 +306,147 @@ export default function OrdersPage() {
         .map((code: string) => processList.find((p: any) => p.code === code)?.name || code)
         .join(' ')
     }
+    if (key === 'at_now') return atText(o)
+    if (key === 'delivery') return ddmm(deliveryOf(o))
+    if (key === 'status') return STATUS_MAP[o.status]?.label || o.status || ''
+    if (key === 'order_number') return `${o.order_number || ''} ${ddmm(o.created_at)}`
+    if (key === 'created_at') return fmtDate(o.created_at)
+    if (key === 'flag') return o.high_priority ? '⚑' : ''
     return String(o[key] ?? '')
-  }, [machines, supervisors, processList, machineLines])
+  }, [machines, supervisors, processList, machineLines, atNow])
 
-  const filtered = useMemo(() => {
+  const procName = useCallback((code: string) => processList.find((p: any) => p.code === code)?.name || code, [processList])
+  // "Dyeing, Finishing" — the processes this order's running batches are at
+  function atText(o: any) {
+    if (o.status === 'done') return 'Done'
+    return (atNow[o.id] || []).map(procName).join(', ')
+  }
+  const remainingKg = useCallback((o: any) => (parseFloat(o.qty_kg) || 0) - (allocations[o.id] || 0), [allocations])
+  const inTab = useCallback((o: any, t: string) => {
+    const hasRoute = (o.process_route || []).length > 0
+    switch (t) {
+      case 'all':       return o.status !== 'cancelled'
+      case 'new':       return !o.supervisor_id && OPEN(o)
+      case 'route':     return !!o.supervisor_id && !hasRoute && OPEN(o)
+      case 'ready':     return !!o.supervisor_id && hasRoute && OPEN(o) && remainingKg(o) >= 0.5
+      case 'process':   return ['splitting', 'in-process'].includes(o.status)
+      case 'hold':      return o.status === 'hold'
+      case 'done':      return o.status === 'done'
+      case 'cancelled': return o.status === 'cancelled'
+    }
+    return true
+  }, [remainingKg])
+
+  // everything except the tab (tab counts are worked out on this list)
+  const baseFiltered = useMemo(() => {
     let list = [...orders]
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase()
       list = list.filter(o =>
         Object.values(o).some(v => String(v ?? '').toLowerCase().includes(q))
+        || (supervisors.find(s => s.id === o.supervisor_id)?.name || '').toLowerCase().includes(q)
       )
     }
     if (statusFilter  !== 'all') list = list.filter(o => o.status  === statusFilter)
     if (articleFilter !== 'all') list = list.filter(o => o.article === articleFilter)
+    if (supFilter === 'none') list = list.filter(o => !o.supervisor_id)
+    else if (supFilter !== 'all') list = list.filter(o => o.supervisor_id === supFilter)
+    if (priorityOnly) list = list.filter(o => o.high_priority)
     Object.entries(colFilters).forEach(([key, val]) => {
       if (!val.trim()) return
       const q = val.toLowerCase()
       list = list.filter(o => getColumnText(o, key).toLowerCase().includes(q))
     })
     return list
-  }, [orders, searchTerm, statusFilter, articleFilter, colFilters, getColumnText])
+  }, [orders, searchTerm, statusFilter, articleFilter, supFilter, priorityOnly, colFilters, getColumnText, supervisors])
+
+  const tabCounts = useMemo(() =>
+    Object.fromEntries(TABS.map(t => [t.key, baseFiltered.filter(o => inTab(o, t.key)).length]))
+  , [baseFiltered, inTab])
+
+  const filtered = useMemo(() => baseFiltered.filter(o => inTab(o, tab)), [baseFiltered, inTab, tab])
+  const filteredKg = useMemo(() => filtered.reduce((s, o) => s + (parseFloat(o.qty_kg) || 0), 0), [filtered])
+
+  const visibleCols = useMemo(() => COLUMNS.filter(c => !c.optional || shownOpt.has(c.key)), [shownOpt])
+  const toggleCol = (key: string) => setShownOpt(prev => {
+    const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key)
+    try { localStorage.setItem(ORDERS_COLS_SHOWN_KEY, JSON.stringify([...n])) } catch {}
+    return n
+  })
+  const activeColFilters = Object.values(colFilters).filter(v => v.trim()).length
+
+  // close the ⋯ / Columns menus on outside click, Esc or scroll
+  useEffect(() => {
+    if (!menuFor && !colsMenu) return
+    const openedAt = Date.now()
+    const close = (e: Event) => {
+      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return
+      // the scroll that brings the clicked row into view comes just after the click
+      if (e.type === 'scroll' && Date.now() - openedAt < 300) return
+      if (e.type === 'scroll' && (e.target as HTMLElement | null)?.closest?.('.ord-colsmenu')) return
+      const t = e.target as HTMLElement | null
+      if (e.type === 'mousedown' && t?.closest?.('.ord-menu, .ord-colsmenu')) return
+      setMenuFor(null); setColsMenu(false)
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [menuFor, colsMenu])
+
+  // ⚑ high priority (one order or the ticked ones)
+  const setHighPriority = async (ids: string[], value: boolean) => {
+    if (!ids.length) return
+    setOrders(prev => prev.map(o => ids.includes(o.id) ? { ...o, high_priority: value } : o))
+    const r = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'set_high_priority', ids, value }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!r.ok) { alert('High priority not saved: ' + (r.error || 'Unknown error')); loadAll(true) }
+    else showToast(value ? `⚑ ${ids.length} order${ids.length !== 1 ? 's' : ''} marked high priority` : '⚑ High priority removed')
+  }
+
+  // one order from the ⋯ menu: Put on hold uses the same Hold popup as the bulk bar
+  const fromMenu = useRef(false)
+  const holdOne = (o: any) => { fromMenu.current = true; setSelectedIds(new Set([o.id])); setBulkAction('hold'); setShowBulkModal(true) }
+  const closeBulk = () => {
+    setShowBulkModal(false)
+    if (fromMenu.current) { fromMenu.current = false; deselectAll(); setBulkAction(''); setBulkHoldReason('') }
+  }
+  const releaseOne = async (o: any) => {
+    setSaving(true)
+    try {
+      const { error } = await updateOrderStatus(o.id, 'release')
+      if (error) alert('Hold not released: ' + error); else showToast(`✓ ${o.order_number} hold released`)
+    } finally { setSaving(false); loadAll() }
+  }
+
+  // ⬇ Excel: the orders on screen (this tab + filters), every column
+  const exportExcel = async () => {
+    const XLSX = await import('xlsx')
+    const rows = filtered.map(o => ({
+      'Order #': o.order_number || '', 'Order date': o.created_at ? new Date(o.created_at).toLocaleDateString('en-GB') : '',
+      'High priority': o.high_priority ? 'Yes' : '', 'Priority #': o.priority || '',
+      'Party': o.party || '', 'Sub Party': o.sub_party || '', 'Sales Person': o.sales_person || '',
+      'Article': o.article || '', 'Blend': o.blend || '', 'Width': o.width || '', 'GSM': o.gsm || '',
+      'Color': o.color || '', 'Lab No.': o.lab_no || '', 'Lot No.': o.lot_no || '', 'Challan No.': o.challan_no || '',
+      'Qty (Kg)': parseFloat(o.qty_kg) || 0, 'Qty (Mtr)': parseFloat(o.qty_mtr) || 0, 'Taka': parseInt(o.no_of_taka) || 0,
+      'Split (Kg)': Math.round((allocations[o.id] || 0) * 10) / 10,
+      'Finish': o.type_of_finish || '', 'Packing': o.type_of_packing || '', 'Remarks': o.remarks || '',
+      'Hold/Approval': o.hold_approval || '', 'Hold Remark': o.hold_reason || '',
+      'Supervisor': getColumnText(o, 'supervisor'), 'Process Route': (o.process_route || []).join(' → '),
+      'At now': atText(o), 'Machine': getColumnText(o, 'machine'),
+      'Delivery date': deliveryOf(o) ? new Date(deliveryOf(o) as string).toLocaleDateString('en-GB') : '',
+      'Status': STATUS_MAP[o.status]?.label || o.status || '',
+    }))
+    const ws = XLSX.utils.json_to_sheet(rows)
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, 'Orders')
+    const tabName = TABS.find(t => t.key === tab)?.label.replace(/[^A-Za-z0-9]+/g, '-') || 'All'
+    XLSX.writeFile(wb, `Orders-${tabName}-${new Date().toISOString().slice(0, 10)}.xlsx`)
+  }
 
   useEffect(() => setSelectedIds(new Set()), [filtered.length])
 
@@ -337,6 +523,7 @@ export default function OrdersPage() {
     } finally {
       setSaving(false)
       setShowBulkModal(false)
+      fromMenu.current = false
       deselectAll()
       setBulkAction('')
       setBulkSupervisor('')
@@ -653,64 +840,74 @@ export default function OrdersPage() {
 
   return (
     <div className="content" style={{ display: 'flex', flexDirection: 'column',
-      height: 'calc(100vh - 42px)', padding: '16px 20px 0', gap: 0 }}>
+      height: 'calc(100vh - 42px)', padding: '12px 20px 0', gap: 0 }}>
 
-      {/* ── Filter bar ── */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0,
-        marginBottom: 10, flexWrap: 'nowrap', background: 'var(--bg-secondary)',
-        borderRadius: 8, padding: '8px 14px', border: '1px solid var(--border-light)' }}>
+      {/* ── Tabs + Import / New ── */}
+      <div className="ord-top">
+        <div className="ord-tabs">
+          {TABS.map(t => (
+            <button key={t.key} className={'ord-tab' + (tab === t.key ? ' cur' : '')} onClick={() => setTab(t.key)}>
+              <b>{tabCounts[t.key] ?? 0}</b>{t.label}
+              {t.dot && (tabCounts[t.key] ?? 0) > 0 && <span className="ord-dot" />}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
+          <button className="edit-only ord-btn" onClick={() => router.push('/import')}>📄 Import Excel</button>
+          <button className="edit-only ord-btn pri" onClick={openNewModal}>+ New order</button>
+        </div>
+      </div>
+
+      {/* ── Toolbar ── */}
+      <div className="ord-bar">
         <input
           value={searchTerm} onChange={e => setSearchTerm(e.target.value)}
-          placeholder="Search orders…"
-          style={{ flex: '1 1 auto', minWidth: 160, maxWidth: 280, padding: '6px 10px',
-            fontSize: 12, border: '1px solid var(--border-medium)', borderRadius: 5,
-            background: 'var(--bg-primary)', color: 'var(--text-primary)' }}
-        />
-        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
-          style={{ padding: '6px 10px', fontSize: 12, border: '1px solid var(--border-medium)',
-            borderRadius: 5, background: 'var(--bg-primary)', color: 'var(--text-primary)', width: 130 }}>
-          <option value="all">All Status</option>
-          {Object.entries(STATUS_MAP).map(([v, b]) =>
-            <option key={v} value={v}>{b.label}</option>)}
+          placeholder="Search order no, party, sub party, article, colour, lot, challan…"
+          className="ord-search" />
+        <button className={'ord-btn' + (showFilterRow || activeColFilters ? ' on' : '')}
+          title="Show / hide the filter box under every column heading"
+          onClick={() => setShowFilterRow(v => { try { localStorage.setItem(ORDERS_FILTER_ROW_KEY, v ? '0' : '1') } catch {} return !v })}>
+          ⏷ Filter{activeColFilters ? ` (${activeColFilters})` : ''}
+        </button>
+        {activeColFilters > 0 && <button className="ord-btn" onClick={() => setColFilters({})} title="Clear column filters">✕</button>}
+        <select value={supFilter} onChange={e => setSupFilter(e.target.value)} className="ord-sel">
+          <option value="all">Supervisor: All</option>
+          <option value="none">— no supervisor —</option>
+          {supervisors.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
-        <select value={articleFilter} onChange={e => setArticleFilter(e.target.value)}
-          style={{ padding: '6px 10px', fontSize: 12, border: '1px solid var(--border-medium)',
-            borderRadius: 5, background: 'var(--bg-primary)', color: 'var(--text-primary)', width: 130 }}>
-          <option value="all">All Articles</option>
+        <select value={articleFilter} onChange={e => setArticleFilter(e.target.value)} className="ord-sel">
+          <option value="all">Article: All</option>
           {uniqueArticles.map(a => <option key={a} value={a}>{a}</option>)}
         </select>
-        <button className="edit-only" onClick={() => router.push('/import')}
-          style={{ padding: '6px 12px', fontSize: 12, border: '1px solid var(--border-medium)',
-            borderRadius: 5, background: 'var(--bg-primary)', color: 'var(--text-primary)', cursor: 'pointer' }}>
-          📄 Import Excel
-        </button>
-        <button className="edit-only" onClick={openNewModal}
-          style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600, border: 'none',
-            borderRadius: 5, background: 'var(--accent)', color: '#fff', cursor: 'pointer' }}>
-          + New Order
-        </button>
-        <button className="edit-only" onClick={() => setPriorityMode(m => !m)}
-          style={{ padding: '6px 12px', fontSize: 12, fontWeight: priorityMode ? 700 : 500,
-            border: `1px solid ${priorityMode ? 'var(--purple)' : 'var(--border-medium)'}`,
-            borderRadius: 5,
-            background: priorityMode ? 'var(--purple-light)' : 'var(--bg-primary)',
-            color: priorityMode ? 'var(--purple)' : 'var(--text-primary)', cursor: 'pointer' }}>
+        <button className={'ord-btn' + (priorityOnly ? ' on' : '')} onClick={() => setPriorityOnly(v => !v)}
+          title="Only orders marked ⚑ high priority">⚑ Priority only</button>
+        <button className={'edit-only ord-btn' + (priorityMode ? ' purple' : '')} onClick={() => setPriorityMode(m => !m)}>
           {priorityMode ? '✔ Priority Mode' : '↕ Set Priority'}
         </button>
         {isAdmin && (
-          <button onClick={assignFromMap} disabled={assigningMap}
-            title="Give every open order that has no supervisor the one from Setup → Article → Supervisor Map"
-            style={{ padding: '6px 10px', fontSize: 13, border: '1px solid var(--border-medium)', borderRadius: 5,
-              background: 'var(--bg-primary)', color: 'var(--text-primary)', cursor: 'pointer' }}>
+          <button className="ord-btn" onClick={assignFromMap} disabled={assigningMap}
+            title="Give every open order that has no supervisor the one from Setup → Article → Supervisor Map">
             {assigningMap ? '…' : '👤 Assign from map'}
           </button>
         )}
-        <RefreshStamp style={{ marginRight: 6 }} />
-        <button onClick={() => loadAll()} title="Refresh"
-          style={{ padding: '6px 10px', fontSize: 13, border: '1px solid var(--border-medium)',
-            borderRadius: 5, background: 'var(--bg-primary)', color: 'var(--text-secondary)', cursor: 'pointer' }}>
-          ⟳
-        </button>
+        <span className="ord-meta"><b>{filtered.length}</b> order{filtered.length === 1 ? '' : 's'} · <b>{Math.round(filteredKg).toLocaleString('en-IN')}</b> kg</span>
+        <div style={{ position: 'relative' }}>
+          <button className={'ord-btn' + (colsMenu ? ' on' : '')} onClick={() => setColsMenu(v => !v)}>▦ Columns</button>
+          {colsMenu && (
+            <div className="ord-colsmenu">
+              <div className="ord-mhead">Extra columns</div>
+              {COLUMNS.filter(c => c.optional).map(c => (
+                <label key={c.key}>
+                  <input type="checkbox" checked={shownOpt.has(c.key)} onChange={() => toggleCol(c.key)} />
+                  {c.label.charAt(0) + c.label.slice(1).toLowerCase()}
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+        <button className="ord-btn" onClick={exportExcel} title="Download the orders on screen as an Excel file">⬇ Excel</button>
+        <RefreshStamp style={{ marginLeft: 2 }} />
+        <button onClick={() => loadAll()} title="Refresh" className="ord-btn">⟳</button>
       </div>
 
       {/* ── Toast ── */}
@@ -723,7 +920,7 @@ export default function OrdersPage() {
       )}
 
       {/* ── Bulk action bar ── */}
-      {someSelected && (
+      {someSelected && !showBulkModal && (
         <div className="edit-only" style={{ flexShrink: 0, background: 'var(--accent-light)',
           border: '1px solid var(--accent)', borderRadius: 8, padding: '8px 14px',
           marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -753,6 +950,8 @@ export default function OrdersPage() {
             disabled={saving}>
             ⚡ Full Split All ({selectedIds.size})
           </button>
+          <button className="small" onClick={() => setHighPriority(Array.from(selectedIds), true)}>⚑ High priority</button>
+          <button className="small" onClick={() => setHighPriority(Array.from(selectedIds), false)}>⚐ Remove priority</button>
           <div style={{ width: 1, height: 20, background: 'var(--border-light)' }} />
           <button className="small danger" onClick={() => { setBulkAction('delete'); setShowBulkModal(true) }}>
             🗑 Delete
@@ -761,210 +960,166 @@ export default function OrdersPage() {
       )}
 
       {/* ── Table ── */}
-      <div style={{ flex: 1, minHeight: 0, background: 'var(--bg-primary)', borderRadius: 8,
+      <div style={{ flex: 1, minHeight: 0, background: 'var(--bg-primary)', borderRadius: 10,
         border: '1px solid var(--border-light)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         <div style={{ flex: 1, overflow: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
-            <thead style={{ position: 'sticky', top: 0, zIndex: 10 }}>
-              {/* Filter row */}
-              <tr style={{ background: 'var(--bg-secondary)' }}>
-                <th style={{ width: 40, minWidth: 40, padding: 6,
-                  borderBottom: '1px solid var(--border-light)',
-                  borderRight:  '1px solid var(--border-light)', textAlign: 'center' }}>
+          <table className="ord-grid" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, tableLayout: 'fixed' }}>
+            <colgroup>
+              <col style={{ width: 38 }} />
+              {visibleCols.map(c => <col key={c.key} style={{ width: colWidths[c.key] }} />)}
+            </colgroup>
+            <thead>
+              {/* Header row */}
+              <tr className="h">
+                <th style={{ textAlign: 'center' }}>
                   <input type="checkbox" checked={allSelected}
                     ref={el => { if (el) el.indeterminate = someSelected && !allSelected }}
                     onChange={() => allSelected ? deselectAll() : selectAll()}
                     style={{ width: 14, height: 14, cursor: 'pointer', accentColor: 'var(--accent)' }} />
                 </th>
-                {COLUMNS.map(col => (
-                  <th key={`f-${col.key}`}
-                    style={{ padding: '6px 8px',
-                      borderBottom: '1px solid var(--border-light)',
-                      borderRight:  '1px solid var(--border-light)',
-                      width: colWidths[col.key], minWidth: colWidths[col.key], maxWidth: colWidths[col.key] }}>
-                    {col.key !== 'actions' && (
-                      <input value={colFilters[col.key] || ''} placeholder="Filter…"
-                        onChange={e => setColFilters(p => ({ ...p, [col.key]: e.target.value }))}
-                        style={{ width: '100%', padding: '3px 6px', fontSize: 11,
-                          border: '1px solid var(--border-medium)', borderRadius: 4,
-                          background: 'var(--bg-primary)', color: 'var(--text-primary)' }} />
+                {visibleCols.map(col => (
+                  <th key={col.key} className={(col.key === 'actions' ? 'stkR ' : '') + (col.num ? 'num' : '')}
+                    title={col.key === 'flag' ? 'High priority' : col.key === 'delivery' ? 'Final Dispatch date of the plan (Date Calculator) — red when passed'
+                      : col.key === 'at_now' ? 'The processes this order’s running batches are at' : undefined}
+                    >
+                    {col.label}
+                    {col.key !== 'flag' && (
+                      <div className="ord-rz" onMouseDown={e => {
+                        e.preventDefault()
+                        setResizing({ key: col.key, startX: e.pageX, startW: colWidths[col.key] })
+                      }} />
                     )}
                   </th>
                 ))}
               </tr>
-              {/* Header row */}
-              <tr style={{ background: 'var(--bg-secondary)' }}>
-                <th style={{ width: 40, minWidth: 40, padding: '8px 6px', textAlign: 'center',
-                  fontSize: 10, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
-                  borderBottom: '2px solid var(--border-light)',
-                  borderRight:  '1px solid var(--border-light)' }}>#</th>
-                {COLUMNS.map(col => (
-                  <th key={col.key}
-                    style={{ padding: '8px 10px', textAlign: 'left', fontSize: 10, fontWeight: 700,
-                      color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em',
-                      borderBottom: '2px solid var(--border-light)',
-                      borderRight:  '1px solid var(--border-light)',
-                      width: colWidths[col.key], minWidth: colWidths[col.key], maxWidth: colWidths[col.key],
-                      position: 'relative', userSelect: 'none' }}>
-                    {col.label}
-                    <div onMouseDown={e => {
-                      e.preventDefault()
-                      setResizing({ key: col.key, startX: e.pageX, startW: colWidths[col.key] })
-                    }} style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 8,
-                      cursor: 'col-resize', zIndex: 1 }} />
-                  </th>
-                ))}
-              </tr>
+              {/* Filter row (⏷ Filter) */}
+              {(showFilterRow || activeColFilters > 0) && (
+                <tr className="f">
+                  <th />
+                  {visibleCols.map(col => (
+                    <th key={`f-${col.key}`} className={col.key === 'actions' ? 'stkR' : ''}>
+                      {col.key !== 'actions' && col.key !== 'flag' && (
+                        <input value={colFilters[col.key] || ''} placeholder="Filter…"
+                          onChange={e => setColFilters(p => ({ ...p, [col.key]: e.target.value }))} />
+                      )}
+                    </th>
+                  ))}
+                </tr>
+              )}
             </thead>
 
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={COLUMNS.length + 1}
+                  <td colSpan={visibleCols.length + 1}
                     style={{ padding: 48, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>
                     {orders.length === 0
-                      ? 'No orders yet. Click "+ New Order" to get started.'
-                      : 'No orders match your filters.'}
+                      ? 'No orders yet. Click "+ New order" to get started.'
+                      : `No orders in "${TABS.find(t => t.key === tab)?.label}" with these filters.`}
                   </td>
                 </tr>
               ) : filtered.map((order, idx) => {
                 const sup     = supervisors.find(s => s.id === order.supervisor_id)
                 const machLines = machineLines(order)
                 const selected = selectedIds.has(order.id)
-                return (
-                  <tr key={order.id || idx}
-                    draggable={priorityMode}
-                    onDragStart={priorityMode ? () => setDragIdx(idx) : undefined}
-                    onDragEnter={priorityMode ? () => setDragOver(idx) : undefined}
-                    onDragOver={priorityMode  ? e => e.preventDefault() : undefined}
-                    onDrop={priorityMode      ? handleDrop : undefined}
-                    onDragEnd={priorityMode   ? () => { setDragIdx(null); setDragOver(null) } : undefined}
-                    style={{
-                      background: selected
-                        ? 'var(--accent-light)'
-                        : dragOver === idx && dragIdx !== idx
-                        ? 'var(--purple-light)'
-                        : idx % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
-                      outline: dragOver === idx && dragIdx !== idx ? '2px solid var(--purple)' : 'none',
-                      opacity: dragIdx === idx ? 0.4 : 1,
-                      cursor:  priorityMode ? 'grab' : 'default',
-                      transition: 'background 0.1s',
-                    }}>
-                    <td style={tdCk} onClick={e => { if (e.target === e.currentTarget) toggleSelect(order.id) }}>
-                      <input type="checkbox" checked={selected} onChange={() => toggleSelect(order.id)}
-                        style={{ width: 14, height: 14, cursor: 'pointer', accentColor: 'var(--accent)' }} />
-                    </td>
-
-                    <td style={{ ...td, width: colWidths.created_at, fontSize: 11, color: 'var(--text-tertiary)' }}>
-                      {fmtDate(order.created_at)}
-                    </td>
-                    <td style={{ ...td, width: colWidths.order_number, fontWeight: 700, color: 'var(--accent)' }}>
-                      {order.order_number || '-'}
-                    </td>
-                    <td style={{ ...td, width: colWidths.party }}>
-                      {order.party ? (
-                        <a href={`/party/${encodeURIComponent(order.party)}`}
-                          style={{ color: 'var(--text-primary)', textDecoration: 'none', fontWeight: 500 }}
-                          onMouseEnter={e => { (e.target as HTMLElement).style.color = 'var(--accent)' }}
-                          onMouseLeave={e => { (e.target as HTMLElement).style.color = 'var(--text-primary)' }}>
-                          {order.party}
-                        </a>
-                      ) : '-'}
-                    </td>
-                    <td style={{ ...td, width: colWidths.sub_party,       color: 'var(--text-secondary)' }}>{order.sub_party       || '-'}</td>
-                    <td style={{ ...td, width: colWidths.sales_person                                   }}>{order.sales_person    || '-'}</td>
-                    <td style={{ ...td, width: colWidths.article,          fontWeight: 500               }}>{order.article         || '-'}</td>
-                    <td style={{ ...td, width: colWidths.blend,            color: 'var(--text-secondary)', fontSize: 11 }}>{order.blend || '-'}</td>
-                    <td style={{ ...td, width: colWidths.width                                           }}>{order.width           || '-'}</td>
-                    <td style={{ ...td, width: colWidths.gsm                                             }}>{order.gsm             || '-'}</td>
-                    <td style={{ ...td, width: colWidths.color                                           }}>{order.color           || '-'}</td>
-                    <td style={{ ...td, width: colWidths.lab_no,           fontSize: 11                  }}><LabNoCell value={order.lab_no} /></td>
-                    <td style={{ ...td, width: colWidths.lot_no,           fontSize: 11                  }}>{order.lot_no          || '-'}</td>
-                    <td style={{ ...td, width: colWidths.challan_no,       fontSize: 11                  }}>{order.challan_no      || '-'}</td>
-                    <td style={{ ...td, width: colWidths.qty_kg,           fontWeight: 600               }}>{order.qty_kg          || '-'}</td>
-                    <td style={{ ...td, width: colWidths.qty_mtr                                         }}>{order.qty_mtr         || '-'}</td>
-                    <td style={{ ...td, width: colWidths.no_of_taka                                      }}>{order.no_of_taka      || '-'}</td>
-                    <td style={{ ...td, width: colWidths.type_of_finish                                  }}>{order.type_of_finish  || '-'}</td>
-                    <td style={{ ...td, width: colWidths.type_of_packing                                 }}>{order.type_of_packing || '-'}</td>
-                    <td style={{ ...td, width: colWidths.remarks, overflow: 'hidden', textOverflow: 'ellipsis' }}
-                      title={order.remarks || ''}>{order.remarks || '-'}</td>
-
-                    <td style={{ ...td, width: colWidths.hold_approval }}>
-                      {order.hold_approval === 'Hold' ? (
-                        <span style={{ padding: '3px 8px', borderRadius: 4, fontSize: 11, fontWeight: 600,
-                          background: 'var(--danger-light)', color: 'var(--danger)' }}>Hold</span>
-                      ) : order.hold_approval === '1st Batch Approval' ? (
-                        <span style={{ padding: '3px 8px', borderRadius: 4, fontSize: 11, fontWeight: 600,
-                          background: 'var(--warning-light)', color: 'var(--warning)' }}>1st Batch</span>
-                      ) : '-'}
-                    </td>
-                    <td style={{ ...td, width: colWidths.hold_reason, overflow: 'hidden', textOverflow: 'ellipsis' }}
-                      title={order.hold_reason || ''}>{order.hold_reason || '-'}</td>
-
-                    <td style={{ ...td, width: colWidths.supervisor }}>{sup?.name || '-'}</td>
-
-                    <td style={{ ...td, width: colWidths.process_route }}>
-                      {(order.process_route || []).length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
-                          {(order.process_route as string[]).map((code, i) => {
-                            const proc = processList.find((p: any) => p.code === code)
-                            return (
-                              <span key={i} style={{ background: 'var(--accent-light)',
-                                color: 'var(--accent-dark)', padding: '2px 6px',
-                                borderRadius: 4, fontSize: 10, fontWeight: 600 }}>
-                                {proc?.name || code}
-                              </span>
-                            )
-                          })}
-                        </div>
+                const isHold = order.status === 'hold'
+                const route: string[] = order.process_route || []
+                const at = atNow[order.id] || []
+                const firstAt = route.findIndex(c => at.includes(c))
+                const deliv = deliveryOf(order)
+                const late = deliv && order.status !== 'done' ? (daysSince(deliv) || 0) : 0
+                const age = daysSince(order.created_at)
+                const nChg = changeCounts[order.order_number] || 0
+                const cls = [selected ? 'ord-sel' : '', isHold ? 'ord-hold' : '',
+                  dragOver === idx && dragIdx !== idx ? 'ord-over' : '', idx % 2 ? 'odd' : ''].filter(Boolean).join(' ')
+                const cell = (key: string): React.ReactNode => {
+                  switch (key) {
+                    case 'flag': return (
+                      <button className={'ord-flag' + (order.high_priority ? ' on' : '')}
+                        title={order.high_priority ? 'High priority — click to remove' : 'Mark high priority'}
+                        onClick={() => setHighPriority([order.id], !order.high_priority)}>
+                        {order.high_priority ? '⚑' : '⚐'}
+                      </button>)
+                    case 'order_number': return (<>
+                      <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 700, color: 'var(--accent)' }}>{order.order_number || '-'}</span>
+                        {nChg > 0 && (
+                          <button className="ord-chg" title="Changes after the order was made — click to see"
+                            onClick={() => openViewModal(order)}>✎ {nChg}</button>
+                        )}
+                      </div>
+                      <div className="ord-tiny">{ddmm(order.created_at)}{age !== null ? ` · ${age} d` : ''}</div>
+                      {isHold && (
+                        <div className="ord-holdline">⏸ On hold{order.hold_reason ? ` · ${order.hold_reason}` : ''}</div>
                       )}
-                    </td>
-
-                    <td style={{ ...td, width: colWidths.machine, overflow: 'hidden' }}>
-                      {/* every machine the supervisor picked, per process (process_machines), in route order */}
-                      {machLines.map(l => (
-                        <div key={l.code} style={{ display: 'flex', gap: 4, alignItems: 'flex-start', marginBottom: 3, flexWrap: 'wrap' }}>
-                          {l.code && <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-tertiary)', minWidth: 18 }}>{l.code}</span>}
-                          {l.names.map(n => (
-                            <span key={n} style={{ background: 'var(--purple-light)', color: 'var(--purple)',
-                              padding: '2px 6px', borderRadius: 4, fontSize: 11, fontWeight: 600, whiteSpace: 'normal' }}>{n}</span>
-                          ))}
-                        </div>
-                      ))}
-                    </td>
-
-                    <td style={{ ...td, width: colWidths.status }}>
-                      <StatusBadge status={order.status || 'new'} />
-                    </td>
-
-                    <td style={{ ...td, width: colWidths.actions }}>
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
-                        {priorityMode && (
-                          <span title="Drag to reorder"
-                            style={{ cursor: 'grab', fontSize: 16, color: 'var(--purple)', padding: '0 4px' }}>⠿</span>
-                        )}
-                        {typeof order.priority === 'number' && order.priority > 0 && (
-                          <span style={{ fontSize: 10, fontWeight: 700,
-                            background: 'var(--purple-light)', color: 'var(--purple)',
-                            padding: '2px 6px', borderRadius: 10 }}>#{order.priority}</span>
-                        )}
-                        <button className="xs" onClick={() => openViewModal(order)}>View</button>
-                        <button className="xs edit-only" onClick={() => openEditModal(order)}>Edit</button>
-                        <button className="xs primary edit-only" onClick={() => openAssignModal(order)}>
-                          {order.supervisor_id ? 'Re-assign' : 'Assign'}
-                        </button>
-                        {order.supervisor_id && (order.process_route || []).length > 0 && (() => {
-                          const allocated = allocations[order.id] || 0
-                          const qtyKg     = parseFloat(order.qty_kg) || 0
-                          const isFull    = qtyKg > 0 && (qtyKg - allocated) < 0.5
-                          if (isFull) return (
+                      {order.hold_approval === '1st Batch Approval' && (
+                        <span className="ord-chip warn" style={{ marginTop: 3 }}>1st batch approval</span>
+                      )}
+                    </>)
+                    case 'created_at': return <span className="ord-tiny">{fmtDate(order.created_at)}</span>
+                    case 'party': return order.party ? (
+                      <a href={`/party/${encodeURIComponent(order.party)}`} className="ord-party">{order.party}</a>
+                    ) : '-'
+                    case 'sub_party': return <span style={{ color: 'var(--text-secondary)' }}>{order.sub_party || '-'}</span>
+                    case 'article': return <span style={{ fontWeight: 500 }}>{order.article || '-'}</span>
+                    case 'lab_no': return <LabNoCell value={order.lab_no} />
+                    case 'qty_kg': return <b>{order.qty_kg || '-'}</b>
+                    case 'remarks': return <span title={order.remarks || ''}>{order.remarks || '-'}</span>
+                    case 'hold_approval': return order.hold_approval === 'Hold'
+                      ? <span className="ord-chip bad">Hold</span>
+                      : order.hold_approval === '1st Batch Approval' ? <span className="ord-chip warn">1st Batch</span> : '-'
+                    case 'hold_reason': return <span title={order.hold_reason || ''}>{order.hold_reason || '-'}</span>
+                    case 'supervisor': return sup?.name || <span className="ord-chip bad">no supervisor</span>
+                    case 'process_route': return route.length ? (
+                      <span className="ord-route">
+                        {route.map((code, i) => (
+                          <span key={i} title={procName(code)}
+                            className={order.status === 'done' || (firstAt >= 0 && i < firstAt) ? 'done' : at.includes(code) ? 'now' : ''}>
+                            {code}
+                          </span>
+                        ))}
+                      </span>
+                    ) : <span className="ord-nil">—</span>
+                    case 'at_now': { const t = atText(order); return t ? <span>{order.status === 'done' ? t : `at ${t}`}</span> : <span className="ord-nil">—</span> }
+                    case 'machine': return machLines.map(l => (
+                      <div key={l.code} style={{ display: 'flex', gap: 4, alignItems: 'flex-start', marginBottom: 3, flexWrap: 'wrap' }}>
+                        {l.code && <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-tertiary)', minWidth: 18 }}>{l.code}</span>}
+                        {l.names.map(n => (
+                          <span key={n} style={{ background: 'var(--purple-light)', color: 'var(--purple)',
+                            padding: '2px 6px', borderRadius: 4, fontSize: 11, fontWeight: 600, whiteSpace: 'normal' }}>{n}</span>
+                        ))}
+                      </div>
+                    ))
+                    case 'delivery': return deliv ? (<>
+                      {ddmm(deliv)}{' '}
+                      {late > 0 && <span className="ord-chip bad">{late} d late</span>}
+                    </>) : <span className="ord-nil">—</span>
+                    case 'status': return <StatusBadge status={order.status || 'new'} />
+                    case 'actions': {
+                      const hasRoute = route.length > 0
+                      const qtyKg = parseFloat(order.qty_kg) || 0
+                      const isFull = qtyKg > 0 && (qtyKg - (allocations[order.id] || 0)) < 0.5
+                      return (
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                          {priorityMode && (
+                            <span title="Drag to reorder"
+                              style={{ cursor: 'grab', fontSize: 16, color: 'var(--purple)', padding: '0 4px' }}>⠿</span>
+                          )}
+                          {typeof order.priority === 'number' && order.priority > 0 && (
+                            <span style={{ fontSize: 10, fontWeight: 700,
+                              background: 'var(--purple-light)', color: 'var(--purple)',
+                              padding: '2px 6px', borderRadius: 10 }}>#{order.priority}</span>
+                          )}
+                          {!order.supervisor_id && (
+                            <button className="xs primary edit-only" onClick={() => openAssignModal(order)}>👤 Assign</button>
+                          )}
+                          {order.supervisor_id && hasRoute && (isFull ? (
                             <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px',
                               background: 'var(--success-light)', color: 'var(--success)',
                               borderRadius: 4, border: '1px solid var(--success)', whiteSpace: 'nowrap' }}>
                               ✅ Fully Splitted
                             </span>
-                          )
-                          return (<>
+                          ) : (<>
                             <button className="xs primary edit-only" onClick={() => openSplitModal(order)}>Split</button>
                             <button className="xs edit-only" title="Equal batches sized for the Dyeing machine (Machine calculation sheet)"
                               style={{ background: '#0F766E', color: '#fff', border: 'none', cursor: 'pointer', fontWeight: 600 }}
@@ -977,10 +1132,41 @@ export default function OrdersPage() {
                               disabled={saving}>
                               ⚡ Full Split
                             </button>
-                          </>)
-                        })()}
-                      </div>
+                          </>))}
+                          {order.supervisor_id && !hasRoute && <span className="ord-tiny">route to confirm</span>}
+                          <button className="xs ord-more" title="More"
+                            onClick={e => {
+                              const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                              setColsMenu(false)
+                              setMenuFor(m => m?.order.id === order.id ? null : { order, x: r.right, y: r.bottom })
+                            }}>⋯</button>
+                        </div>
+                      )
+                    }
+                  }
+                  const v = order[key]
+                  return v === null || v === undefined || v === '' ? '-' : String(v)
+                }
+                return (
+                  <tr key={order.id || idx} className={cls}
+                    draggable={priorityMode}
+                    onDragStart={priorityMode ? () => setDragIdx(idx) : undefined}
+                    onDragEnter={priorityMode ? () => setDragOver(idx) : undefined}
+                    onDragOver={priorityMode  ? e => e.preventDefault() : undefined}
+                    onDrop={priorityMode      ? handleDrop : undefined}
+                    onDragEnd={priorityMode   ? () => { setDragIdx(null); setDragOver(null) } : undefined}
+                    style={{
+                      outline: dragOver === idx && dragIdx !== idx ? '2px solid var(--purple)' : 'none',
+                      opacity: dragIdx === idx ? 0.4 : 1,
+                      cursor:  priorityMode ? 'grab' : 'default',
+                    }}>
+                    <td className="ck" onClick={e => { if (e.target === e.currentTarget) toggleSelect(order.id) }}>
+                      <input type="checkbox" checked={selected} onChange={() => toggleSelect(order.id)}
+                        style={{ width: 14, height: 14, cursor: 'pointer', accentColor: 'var(--accent)' }} />
                     </td>
+                    {visibleCols.map(c => (
+                      <td key={c.key} className={(c.key === 'actions' ? 'stkR ' : '') + (c.num ? 'num' : '')}>{cell(c.key)}</td>
+                    ))}
                   </tr>
                 )
               })}
@@ -988,6 +1174,32 @@ export default function OrdersPage() {
           </table>
         </div>
       </div>
+      <div className="ord-legend">
+        ⚑ high priority · ↕ Set Priority = drag rows to order them · Route: <span className="ord-route"><span className="done">H</span><span className="now">D</span><span>F</span></span> done / where its batches are now / still to come ·
+        Delivery date = Final Dispatch, red when passed · ✎ n = changes after the order was made
+      </div>
+
+      {/* ── ⋯ menu of one order ── */}
+      {menuFor && (() => {
+        const o = orders.find(x => x.id === menuFor.order.id) || menuFor.order
+        const left = Math.max(8, Math.min(menuFor.x - 240, window.innerWidth - 250))
+        const top = menuFor.y + 4 + 260 > window.innerHeight ? Math.max(8, menuFor.y - 270) : menuFor.y + 4
+        const go = (fn: () => void) => () => { setMenuFor(null); fn() }
+        return (
+          <div className="ord-menu" style={{ left, top }}>
+            <button onClick={go(() => openViewModal(o))}>👁 View details · changes</button>
+            <button className="edit-only" onClick={go(() => openEditModal(o))}>✎ Edit order</button>
+            <button className="edit-only" onClick={go(() => openAssignModal(o))}>👤 {o.supervisor_id ? 'Re-assign supervisor' : 'Assign supervisor'}</button>
+            <button className="edit-only" onClick={go(() => setHighPriority([o.id], !o.high_priority))}>
+              {o.high_priority ? '⚐ Remove high priority' : '⚑ Mark high priority'}
+            </button>
+            <hr />
+            {o.status === 'hold'
+              ? <button className="edit-only ok" onClick={go(() => releaseOne(o))}>✅ Release hold</button>
+              : <button className="edit-only bad" onClick={go(() => holdOne(o))}>⏸ Put on hold…</button>}
+          </div>
+        )
+      })()}
 
       {/* ── New / Edit modal ── */}
       {(modal === 'new' || modal === 'edit') && (
@@ -1095,6 +1307,7 @@ export default function OrdersPage() {
                 ['Order #',     selectedOrder.order_number],
                 ['Status',      <StatusBadge key="s" status={selectedOrder.status} />],
                 ['Party',       selectedOrder.party],
+                ['Sub Party',   selectedOrder.sub_party],
                 ['Article',     selectedOrder.article],
                 ['Color',       selectedOrder.color],
                 ['Blend',       selectedOrder.blend],
@@ -1102,12 +1315,15 @@ export default function OrdersPage() {
                 ['Qty (Mtr)',   selectedOrder.qty_mtr],
                 ['No. of Taka', selectedOrder.no_of_taka],
                 ['Lab No.',     selectedOrder.lab_no],
+                ['Lot No.',     selectedOrder.lot_no],
                 ['Challan No.', selectedOrder.challan_no],
                 ['Remarks',     selectedOrder.remarks],
                 ['Supervisor',  supervisors.find(s => s.id === selectedOrder.supervisor_id)?.name || '-'],
                 ['Machine',     machines.find(m => m.id === selectedOrder.machine_id)?.name || '-'],
                 ['Hold',        selectedOrder.hold_approval || '-'],
                 ['Hold Reason', selectedOrder.hold_reason   || '-'],
+                ['Delivery date', deliveryOf(selectedOrder) ? new Date(deliveryOf(selectedOrder) as string).toLocaleDateString('en-GB') : '-'],
+                ['High priority', selectedOrder.high_priority ? '⚑ Yes' : '-'],
               ] as [string, any][]).map(([label, value]) => (
                 <div key={label}>
                   <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-tertiary)',
@@ -1170,7 +1386,7 @@ export default function OrdersPage() {
 
       {/* ── Bulk modal ── */}
       {showBulkModal && (
-        <div className="modal-overlay" onClick={() => setShowBulkModal(false)}>
+        <div className="modal-overlay" onClick={closeBulk}>
           <div className="modal" style={{ maxWidth: 440 }} onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <span className="modal-title">
@@ -1178,7 +1394,7 @@ export default function OrdersPage() {
                 {bulkAction === 'hold'   && '⏸ Put on Hold'}
                 {bulkAction === 'delete' && '🗑 Delete Orders'}
               </span>
-              <button className="small" onClick={() => setShowBulkModal(false)}>✕</button>
+              <button className="small" onClick={closeBulk}>✕</button>
             </div>
 
             <div style={{ background: 'var(--bg-secondary)', borderRadius: 8,
@@ -1219,7 +1435,7 @@ export default function OrdersPage() {
             )}
 
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              <button onClick={() => setShowBulkModal(false)}>Cancel</button>
+              <button onClick={closeBulk}>Cancel</button>
               <button
                 className={bulkAction === 'delete' ? '' : 'primary'}
                 style={bulkAction === 'delete' ? {
@@ -1554,24 +1770,4 @@ function SplitModal({ order, splitParts, setSplitParts, onSave, onClose, saving 
       </div>
     </div>
   )
-}
-
-// ── Style constants ───────────────────────────────────────────────────────────
-
-const td: React.CSSProperties = {
-  padding: '10px 10px',
-  fontSize: 12,
-  color: 'var(--text-primary)',
-  borderBottom: '1px solid var(--border-light)',
-  borderRight:  '1px solid var(--border-light)',
-  whiteSpace: 'normal',
-  wordBreak: 'break-word',
-  verticalAlign: 'middle',
-}
-
-const tdCk: React.CSSProperties = {
-  width: 40, minWidth: 40, maxWidth: 40,
-  padding: '8px 6px', textAlign: 'center',
-  borderBottom: '1px solid var(--border-light)',
-  borderRight:  '1px solid var(--border-light)',
 }

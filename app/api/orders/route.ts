@@ -62,6 +62,15 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, data })
   }
 
+  // ?change_counts=1 → { 'DYE26-0002': 3, … } how many changes each order has (Orders page ✎ n)
+  if (searchParams.get('change_counts') === '1') {
+    const { data, error } = await dbSelectAll<any>('order_changes', { order: 'id.asc' }, 'order_number')
+    if (error) return NextResponse.json({ ok: true, data: {} })   // table not made yet (section38)
+    const counts: Record<string, number> = {}
+    for (const c of data || []) if (c.order_number) counts[c.order_number] = (counts[c.order_number] || 0) + 1
+    return NextResponse.json({ ok: true, data: counts })
+  }
+
   // fields=lab_nos → just id + lab_no (Lab Recipe page suggestion list)
   if (searchParams.get('fields') === 'lab_nos') {
     const { data, error } = await dbSelect('orders', { ...query, lab_no: 'not.is.null' }, 'id,lab_no,party,sub_party')
@@ -81,8 +90,12 @@ export async function GET(req: NextRequest) {
     'created_at,updated_at,supervisors(id,name),machines(id,name,capacity)'
   )
   if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+  // ⚑ high priority: read on its own, so the list still loads before section39 adds the column
+  const { data: hp } = await dbSelect('orders', { high_priority: 'is.true', limit: '5000' }, 'id')
+  const hi = new Set(((hp as any[]) || []).map(o => o.id))
+  const rows = (data || []).map((o: any) => ({ ...o, high_priority: hi.has(o.id) }))
   // Data access (User Management): a restricted login gets only its units / parties
-  return NextResponse.json({ ok: true, data: sc ? (data || []).filter((o: any) => orderVisible(sc, o)) : data })
+  return NextResponse.json({ ok: true, data: sc ? rows.filter((o: any) => orderVisible(sc, o)) : rows })
 }
 
 // POST /api/orders — who may do what: lib/access.ts (POLICY.orders)
@@ -209,6 +222,27 @@ export async function POST(req: NextRequest) {
     await auditLog({ username: _user, action: 'edit', entity_type: 'order', field: 'priority',
       note: `Priority order changed (${changes.length} order number(s) updated)` })
     return NextResponse.json({ ok: true, changed: changes.length })
+  }
+
+  // ⚑ high priority on / off for one or more orders (Orders page)
+  if (action === 'set_high_priority') {
+    const ids: string[] = Array.isArray(payload.ids) ? [...new Set<string>(payload.ids.filter((x: any) => typeof x === 'string'))] : []
+    const value = payload.value === true
+    if (!ids.length) return NextResponse.json({ ok: false, error: 'ids required' }, { status: 400 })
+    const errors: string[] = []
+    for (let i = 0; i < ids.length; i += 10) {
+      await Promise.all(ids.slice(i, i + 10).map(async id => {
+        const { error: e } = await dbUpdate('orders', { id }, { high_priority: value })
+        if (e) errors.push(e)
+      }))
+    }
+    if (errors.length) {
+      const msg = /high_priority/.test(errors[0]) ? 'Run dyeflow-section39-high-priority.sql in the Supabase SQL Editor first.' : errors[0]
+      return NextResponse.json({ ok: false, error: msg }, { status: 500 })
+    }
+    await auditLog({ username: _user, action: 'edit', entity_type: 'order', field: 'high_priority',
+      note: `${value ? 'Marked' : 'Removed'} high priority on ${ids.length} order(s)` })
+    return NextResponse.json({ ok: true })
   }
 
   if (action === 'update_planned_dates') {

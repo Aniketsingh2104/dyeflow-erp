@@ -74,6 +74,7 @@ export const POLICY: Record<string, Record<string, Rule>> = {
     update_status: { edit: ['/orders', '/ai-assistant'] },
     bulk_update: { edit: ['/orders', '/ai-assistant'] },
     reorder: { edit: ['/orders'] },
+    set_high_priority: { edit: ['/orders'] },
     delete: 'admin',
   },
   batches: {
