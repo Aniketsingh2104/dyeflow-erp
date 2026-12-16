@@ -8,7 +8,7 @@ import { dbSelect, sb } from '@/lib/supabase'
 
 /** order columns a unit / the office can change, with their names on screen */
 export const CHANGE_LABELS: Record<string, string> = {
-  party: 'Party', sub_party: 'Customer', sales_person: 'Sales person', article: 'Article', blend: 'Blend',
+  party: 'Party', sub_party: 'Sub Party', sales_person: 'Sales person', article: 'Article', blend: 'Blend',
   width: 'Width', gsm: 'GSM', color: 'Colour', lab_no: 'Lab No', lot_no: 'Lot No', challan_no: 'Challan No',
   qty_kg: 'Qty (kg)', qty_mtr: 'Qty (Mtr)', no_of_taka: 'Taka', type_of_finish: 'Finish',
   type_of_packing: 'Packing', remarks: 'Remarks', hold: 'Hold', delivery: 'Delivery date',

@@ -206,7 +206,7 @@ function missingForSend(r: Record<string, any>): string[] {
   const has = (v: any) => v !== null && v !== undefined && String(v).trim() !== ''
   const pos = (v: any) => has(v) && !isNaN(Number(v)) && Number(v) > 0
   const miss: string[] = []
-  if (!has(r.sub_party)) miss.push('Customer')
+  if (!has(r.sub_party)) miss.push('Sub Party')
   if (!has(r.article)) miss.push('Article')
   if (!has(r.color) && !has(r.lab_no)) miss.push('Colour or Lab No')
   if (!has(r.lot_no)) miss.push('Lot No')

@@ -4,7 +4,7 @@
 //   • Status is the 2nd column, in plain words, and every row has ONE button
 //     for what can be done next (Send · Withdraw · Ask to change · Send change …)
 //     instead of the old "Submit for Approval" / "Request Edit" tick columns
-//   • grouped headings (Customer · Fabric · Shade · Greige · Finish & Packing);
+//   • grouped headings (Party · Fabric · Shade · Greige · Finish & Packing);
 //     Party (= the unit) and Sales person are filled automatically and hidden —
 //     "Columns" shows them (and Qty Mtr) again
 //   • pick lists while typing (Customer Master + what this sheet used before),
@@ -23,9 +23,9 @@ import { SHEET_ALL_KEYS, createBlankRow, getCellValue, setCellValueInRow, isRowL
 type Pick = 'customer' | 'article' | 'finish' | 'packing' | 'sales' | 'colour' | 'party' | 'lab'
 interface ColDef { key: string; label: string; group: string; w: number; num?: boolean; ro?: boolean; virtual?: boolean; optional?: boolean; pick?: Pick }
 const COLS: ColDef[] = [
-  { key: 'party',         label: 'Party (unit)',  group: 'Customer',         w: 110, optional: true, pick: 'party' },
-  { key: 'subParty',      label: 'Customer',      group: 'Customer',         w: 210, pick: 'customer' },
-  { key: 'salesPerson',   label: 'Sales person',  group: 'Customer',         w: 130, optional: true, pick: 'sales' },
+  { key: 'party',         label: 'Party',         group: 'Party',            w: 110, optional: true, pick: 'party' },
+  { key: 'subParty',      label: 'Sub Party',     group: 'Party',            w: 210, pick: 'customer' },
+  { key: 'salesPerson',   label: 'Sales person',  group: 'Party',            w: 130, optional: true, pick: 'sales' },
   { key: 'article',       label: 'Article',       group: 'Fabric',           w: 165, pick: 'article' },
   { key: 'blend',         label: 'Blend',         group: 'Fabric',           w: 66 },
   { key: 'width',         label: 'Width',         group: 'Fabric',           w: 64, num: true },
@@ -97,7 +97,7 @@ const WHERE: Record<string, string> = { new: 'Waiting to start', assigned: 'Wait
 function missingForSend(r: any): string[] {
   const pos = (v: any) => has(v) && !isNaN(Number(v)) && Number(v) > 0
   const m: string[] = []
-  if (!has(r.subParty)) m.push('Customer')
+  if (!has(r.subParty)) m.push('Sub Party')
   if (!has(r.article)) m.push('Article')
   if (!has(r.color) && !has(r.labNo)) m.push('Colour or Lab No')
   if (!has(r.lotNo)) m.push('Lot No')
@@ -926,7 +926,7 @@ export default function SheetPageContent() {
             <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>Approved first · picking one fills the Colour when it is empty</div>
           </div>
           <div style={{ overflow: 'auto', flex: 1 }}>
-            {!has(editRow.subParty) ? <div className="os-lab-empty">Fill in the Customer first.</div>
+            {!has(editRow.subParty) ? <div className="os-lab-empty">Fill in the Sub Party first.</div>
               : norm(editRow.subParty).length < 3 ? <div className="os-lab-empty">Write the customer's full name to see its lab dips.</div>
               : labList === 'loading' || labList === undefined ? <div className="os-lab-empty">Loading…</div>
               : labList.length === 0 ? <div className="os-lab-empty">No lab dips of this customer in the Lab.</div>
@@ -996,7 +996,7 @@ export default function SheetPageContent() {
                 <tbody>{(changes[chgModal] || []).map((c: any, i: number) => (
                   <tr key={i} style={{ borderBottom: '1px solid var(--border-light)' }}>
                     <td style={{ padding: '7px 8px', whiteSpace: 'nowrap' }}>{fmtWhen(c.created_at)}</td>
-                    <td style={{ padding: '7px 8px', fontWeight: 600 }}>{c.label || c.field}</td>
+                    <td style={{ padding: '7px 8px', fontWeight: 600 }}>{(c.label === 'Customer' ? 'Sub Party' : c.label) || c.field}</td>
                     <td style={{ padding: '7px 8px', color: '#991B1B', textDecoration: 'line-through' }}>{showVal(c.old_value, c.field)}</td>
                     <td style={{ padding: '7px 8px', color: '#065F46', fontWeight: 700 }}>{showVal(c.new_value, c.field)}</td>
                     <td style={{ padding: '7px 8px' }}><span className={`lab-chip ${c.source === 'unit' ? 'info' : 'neutral'}`}>{c.source === 'unit' ? 'Unit' : 'Office'}</span> {c.changed_by || '—'}{c.approved_by ? <span style={{ color: 'var(--text-tertiary)' }}> · accepted by {c.approved_by}</span> : null}</td>

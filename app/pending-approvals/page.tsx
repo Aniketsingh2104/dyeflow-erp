@@ -26,8 +26,8 @@ const waiting = (d?: string) => {
 
 // col index → {label, orderField} — mirrors SHEET_ALL_KEYS positions 2-18
 const COL_KEY_MAP: Record<number, { label: string; orderField: string; camelKey: string }> = {
-  2:  { label: 'Party (unit)',    orderField: 'party',           camelKey: 'party'         },
-  3:  { label: 'Customer',        orderField: 'sub_party',       camelKey: 'subParty'      },
+  2:  { label: 'Party',           orderField: 'party',           camelKey: 'party'         },
+  3:  { label: 'Sub Party',       orderField: 'sub_party',       camelKey: 'subParty'      },
   4:  { label: 'Sales Person',    orderField: 'sales_person',    camelKey: 'salesPerson'   },
   5:  { label: 'Article',         orderField: 'article',         camelKey: 'article'       },
   6:  { label: 'Blend',           orderField: 'blend',           camelKey: 'blend'         },
@@ -472,7 +472,7 @@ export default function PendingApprovalsPage() {
               <div><strong>Sheet:</strong> {rejectModal.sheet.title} · Row {rejectModal.rowIndex+1}</div>
               {rejectModal.isEdit && <div style={{marginTop:4}}><strong>Order:</strong> {rejectModal.row.orderNumber}</div>}
               <div style={{marginTop:4}}>
-                <strong>Customer:</strong> {rejectModal.row.subParty || rejectModal.row.party} · <strong>Article:</strong> {rejectModal.row.article} · <strong>Color:</strong> {rejectModal.row.color}
+                <strong>Sub Party:</strong> {rejectModal.row.subParty || rejectModal.row.party} · <strong>Article:</strong> {rejectModal.row.article} · <strong>Color:</strong> {rejectModal.row.color}
               </div>
               {rejectModal.isEdit && (
                 <div style={{marginTop:8,padding:'8px',background:'#FEF3C7',borderRadius:6,fontSize:11}}>

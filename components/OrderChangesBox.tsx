@@ -32,7 +32,7 @@ export default function OrderChangesBox({ orderNumber }: { orderNumber?: string 
             <tbody>{list.map((c: any) => (
               <tr key={c.id} style={{ borderBottom: '1px solid var(--border-light)' }}>
                 <td style={{ padding: '6px 8px', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>{when(c.created_at)}</td>
-                <td style={{ padding: '6px 8px', fontWeight: 600 }}>{c.label || c.field}</td>
+                <td style={{ padding: '6px 8px', fontWeight: 600 }}>{(c.label === 'Customer' ? 'Sub Party' : c.label) || c.field}</td>
                 <td style={{ padding: '6px 8px' }}><span style={{ color: '#991B1B', textDecoration: 'line-through' }}>{show(c.old_value, c.field)}</span> → <b style={{ color: '#065F46' }}>{show(c.new_value, c.field)}</b></td>
                 <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{c.source === 'unit' ? 'Unit' : 'Office'} · {c.changed_by || '—'}{c.approved_by ? ` · accepted by ${c.approved_by}` : ''}</td>
               </tr>))}</tbody>
