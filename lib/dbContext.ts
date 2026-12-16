@@ -110,7 +110,7 @@ export async function fetchDelayContext(): Promise<string> {
     const { contextText: anomalyText } = await fetchAnomalyContext()
 
     const oRes = await fetch('/api/orders?active=1', { cache: 'no-store' }).then(r => r.json())
-    const orders: any[] = (oRes.data || []).filter((o: any) => o.status !== 'done')
+    const orders: any[] = (oRes.data || []).filter((o: any) => !['done', 'cancelled'].includes(o.status))
     const now = Date.now()
     const withDate = orders.filter((o: any) => o.delivery_date)
     const noDate = orders.filter((o: any) => !o.delivery_date)
@@ -325,7 +325,7 @@ ${unassigned.map((b: any) => `  ${b.batch_id} | ${b.order?.party || '-'} | ${b.k
 export async function fetchCostContext(orderFilter?: string): Promise<string> {
   try {
     const oRes = await fetch('/api/orders?active=1', { cache: 'no-store' }).then(r => r.json())
-    let orders: any[] = (oRes.data || []).filter((o: any) => o.status !== 'done')
+    let orders: any[] = (oRes.data || []).filter((o: any) => !['done', 'cancelled'].includes(o.status))
 
     if (orderFilter && orderFilter.trim()) {
       const f = orderFilter.trim().toUpperCase()

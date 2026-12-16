@@ -74,6 +74,9 @@ const TABS: { key: string; label: string; dot?: boolean }[] = [
 const HOLD_REASONS = ['Lab pending', 'Hold by party', 'Hold by unit', 'Chemical not available', 'Greige missing',
   'Daggi problem', 'Line issue', 'Wait for black programme']
 const NOT_OK_REASONS = ['Shade dull', 'Shade off', 'Handfeel', 'Patches', 'Party rejected']
+const CANCEL_REASONS = ['Party cancelled', 'Duplicate order', 'Greige not received', 'Wrong entry']
+/** a batch that has not started (same rule as the database's df_cancel_order) */
+const waitingBatch = (b: any) => b.status === 'pending' && !b.current_process && !b.is_done && !b.sent_at
 /** 1st Batch Approval: gate = only one batch may be split until it is approved */
 const firstGate = (o: any) => !!o.needs_first_batch && o.first_batch_state !== 'approved'
 
@@ -183,6 +186,7 @@ export default function OrdersPage() {
   // ⏸ Hold popup (ids) · ✓ / ✕ 1st batch popup
   const [holdIds,  setHoldIds]  = useState<string[] | null>(null)
   const [fbModal,  setFbModal]  = useState<{ order: any; decision: 'approved' | 'not_ok' } | null>(null)
+  const [cancelFor, setCancelFor] = useState<any>(null)
   const [changeCounts, setChangeCounts] = useState<Record<string, number>>({})
 
   // Column widths & resize
@@ -451,6 +455,18 @@ export default function OrdersPage() {
     showToast(value ? `${o.order_number}: needs 1st batch approval` : `${o.order_number}: 1st batch approval removed`)
     loadAll(true)
   }
+  // ✕ Cancel order
+  const saveCancel = async (o: any, reason: string, note: string) => {
+    setSaving(true)
+    try {
+      const r = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'cancel_order', id: o.id, reason, note }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+      if (!r.ok) { alert('Not cancelled: ' + (r.error || 'Unknown error')); return }
+      const d = r.data || {}
+      showToast(d.status === 'cancelled' ? `✕ ${o.order_number} cancelled (${d.cancelled_kg} kg)` : `✕ ${o.order_number}: ${d.cancelled_kg} kg cancelled · ${d.kept_kg} kg goes on`)
+      setCancelFor(null)
+    } finally { setSaving(false); loadAll(true) }
+  }
   // ✓ Approve 1st batch / ✕ Not OK
   const saveFirstDecision = async (o: any, decision: 'approved' | 'not_ok', reason: string, note: string) => {
     setSaving(true)
@@ -486,6 +502,8 @@ export default function OrdersPage() {
       'Hold since': o.hold_since ? new Date(o.hold_since).toLocaleDateString('en-GB') : '',
       'Unhold on': o.hold_until ? o.hold_until.split('-').reverse().join('/') : '',
       'Needs 1st batch approval': o.needs_first_batch ? 'Yes' : '',
+      'Cancelled (Kg)': o.cancelled_kg ? Number(o.cancelled_kg) : '', 'Cancel reason': o.cancel_reason || '',
+      'Cancelled on': o.cancelled_at ? new Date(o.cancelled_at).toLocaleDateString('en-GB') : '',
       '1st batch': !o.needs_first_batch ? '' : o.first_batch_state === 'approved' ? `Approved ${o.first_batch_at ? new Date(o.first_batch_at).toLocaleDateString('en-GB') : ''}`
         : o.first_batch_state === 'not_ok' ? `Not OK — ${o.first_batch_note || ''}` : (batchCount[o.id] ? 'Waiting approval' : 'Not split yet'),
       'Supervisor': getColumnText(o, 'supervisor'), 'Process Route': (o.process_route || []).join(' → '),
@@ -1089,7 +1107,8 @@ export default function OrdersPage() {
                 const waitDays = daysSince(firstSplitAt[order.id])
                 const gate = firstGate(order)
                 const holdDue = isHold && !!order.hold_until && (daysSince(order.hold_until) || 0) > 0
-                const cls = [selected ? 'ord-sel' : '', isHold ? 'ord-hold' : '',
+                const isCancelled = order.status === 'cancelled'
+                const cls = [selected ? 'ord-sel' : '', isHold ? 'ord-hold' : '', isCancelled ? 'ord-cancel' : '',
                   dragOver === idx && dragIdx !== idx ? 'ord-over' : '', idx % 2 ? 'odd' : ''].filter(Boolean).join(' ')
                 const cell = (key: string): React.ReactNode => {
                   switch (key) {
@@ -1118,7 +1137,12 @@ export default function OrdersPage() {
                         </div>
                         {order.hold_note && <div className="ord-tiny" style={{ whiteSpace: 'normal' }}>{order.hold_note}</div>}
                       </>)}
-                      {order.needs_first_batch && (
+                      {order.cancelled_at && (
+                        <div className="ord-cancelline" title={[order.cancel_note, order.cancelled_by ? `by ${order.cancelled_by}` : ''].filter(Boolean).join(' · ')}>
+                          ✕ {isCancelled ? 'Cancelled' : `${Number(order.cancelled_kg || 0)} kg cancelled`}{order.cancel_reason ? ` · ${order.cancel_reason}` : ''} · {ddmm(order.cancelled_at)}
+                        </div>
+                      )}
+                      {order.needs_first_batch && !isCancelled && (
                         <div style={{ marginTop: 3 }} className="ord-wrapchip">
                           {order.first_batch_state === 'approved'
                             ? <span className="ord-chip ok" title={order.first_batch_note || ''}>1st batch approved {ddmm(order.first_batch_at)}</span>
@@ -1143,7 +1167,7 @@ export default function OrdersPage() {
                       ? <span className="ord-chip bad">Hold</span>
                       : order.hold_approval === '1st Batch Approval' ? <span className="ord-chip warn">1st Batch</span> : '-'
                     case 'hold_reason': return <span title={order.hold_reason || ''}>{order.hold_reason || '-'}</span>
-                    case 'supervisor': return sup?.name || <span className="ord-chip bad">no supervisor</span>
+                    case 'supervisor': return sup?.name || (isCancelled ? <span className="ord-nil">—</span> : <span className="ord-chip bad">no supervisor</span>)
                     case 'process_route': return route.length ? (
                       <span className="ord-route">
                         {route.map((code, i) => (
@@ -1184,7 +1208,7 @@ export default function OrdersPage() {
                               background: 'var(--purple-light)', color: 'var(--purple)',
                               padding: '2px 6px', borderRadius: 10 }}>#{order.priority}</span>
                           )}
-                          {!order.supervisor_id && (
+                          {!order.supervisor_id && !isCancelled && (
                             <button className="xs primary edit-only" onClick={() => openAssignModal(order)}>👤 Assign</button>
                           )}
                           {gate && nBatches > 0 && order.supervisor_id && hasRoute && !isHold && (<>
@@ -1193,7 +1217,7 @@ export default function OrdersPage() {
                             <button className="xs danger edit-only" onClick={() => setFbModal({ order, decision: 'not_ok' })}>✕ Not OK</button>
                             {!isFull && <span className="ord-lock">🔒 {Math.round((qtyKg - (allocations[order.id] || 0)) * 10) / 10} kg locked</span>}
                           </>)}
-                          {order.supervisor_id && hasRoute && !(gate && nBatches > 0) && (isFull ? (
+                          {order.supervisor_id && hasRoute && !isCancelled && !(gate && nBatches > 0) && (isFull ? (
                             <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px',
                               background: 'var(--success-light)', color: 'var(--success)',
                               borderRadius: 4, border: '1px solid var(--success)', whiteSpace: 'nowrap' }}>
@@ -1214,7 +1238,7 @@ export default function OrdersPage() {
                               ⚡ Full Split
                             </button>
                           </>))}
-                          {order.supervisor_id && !hasRoute && <span className="ord-tiny">route to confirm</span>}
+                          {order.supervisor_id && !hasRoute && !isCancelled && <span className="ord-tiny">route to confirm</span>}
                           <button className="xs ord-more" title="More"
                             onClick={e => {
                               const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -1269,6 +1293,7 @@ export default function OrdersPage() {
         return (
           <div className="ord-menu" style={{ left, top }}>
             <button onClick={go(() => openViewModal(o))}>👁 View details · changes</button>
+            {o.status !== 'cancelled' && (<>
             <button className="edit-only" onClick={go(() => openEditModal(o))}>✎ Edit order</button>
             <button className="edit-only" onClick={go(() => openAssignModal(o))}>👤 {o.supervisor_id ? 'Re-assign supervisor' : 'Assign supervisor'}</button>
             <button className="edit-only" onClick={go(() => setHighPriority([o.id], !o.high_priority))}>
@@ -1284,7 +1309,9 @@ export default function OrdersPage() {
             <hr />
             {o.status === 'hold'
               ? <button className="edit-only ok" onClick={go(() => releaseOne(o))}>✅ Release hold</button>
-              : <button className="edit-only bad" onClick={go(() => holdOne(o))}>⏸ Put on hold…</button>}
+              : o.status !== 'done' && <button className="edit-only bad" onClick={go(() => holdOne(o))}>⏸ Put on hold…</button>}
+            {o.status !== 'done' && <button className="edit-only bad" onClick={go(() => setCancelFor(o))}>✕ Cancel order…</button>}
+            </>)}
           </div>
         )
       })()}
@@ -1425,6 +1452,10 @@ export default function OrdersPage() {
                   ['Unhold on', selectedOrder.hold_until ? selectedOrder.hold_until.split('-').reverse().join('/') : '-'],
                   ['Hold note', selectedOrder.hold_note || '-'],
                 ] : []),
+                ...(selectedOrder.cancelled_at ? [
+                  ['Cancelled', `${Number(selectedOrder.cancelled_kg || 0)} kg on ${new Date(selectedOrder.cancelled_at).toLocaleDateString('en-GB')} by ${selectedOrder.cancelled_by || '-'}`],
+                  ['Cancel reason', [selectedOrder.cancel_reason, selectedOrder.cancel_note].filter(Boolean).join(' — ') || '-'],
+                ] : []),
                 ...(selectedOrder.needs_first_batch ? [
                   ['1st batch', selectedOrder.first_batch_state === 'approved' ? `Approved ${selectedOrder.first_batch_at ? new Date(selectedOrder.first_batch_at).toLocaleDateString('en-GB') : ''} by ${selectedOrder.first_batch_by || '-'}`
                     : selectedOrder.first_batch_state === 'not_ok' ? `Not OK — ${selectedOrder.first_batch_note || ''}` : (batchCount[selectedOrder.id] ? 'Waiting for approval' : 'Not split yet')],
@@ -1483,6 +1514,12 @@ export default function OrdersPage() {
       {holdIds && (
         <HoldModal orders={orders.filter(o => holdIds.includes(o.id))} supervisors={supervisors}
           saving={saving} onClose={() => setHoldIds(null)} onSave={(r, n, u) => saveHold(holdIds, r, n, u)} />
+      )}
+
+      {/* ── ✕ Cancel order ── */}
+      {cancelFor && (
+        <CancelModal order={cancelFor} saving={saving} onClose={() => setCancelFor(null)}
+          onSave={(r, n) => saveCancel(cancelFor, r, n)} />
       )}
 
       {/* ── ✓ / ✕ 1st batch ── */}
@@ -1786,8 +1823,10 @@ function SplitModal({ order, splitParts, setSplitParts, onSave, onClose, saving 
         {firstOnly ? (
           <div style={{ background: '#FFF8EC', border: '1px solid #F5C98A', color: '#7c4a03',
             borderRadius: 8, padding: '8px 14px', marginBottom: 10, fontSize: 13 }}>
-            This order needs the <b>1st batch approved</b> first. Split <b>one batch</b> now — the other <b>{Math.max(0, remaining).toFixed(1)} kg</b> stays
-            locked until <b>✓ Approve 1st batch</b> on the Orders page.
+            This order needs the <b>1st batch approved</b> first. Split <b>one batch</b> now (type its kg) —{' '}
+            {remaining > 0.05
+              ? <>the other <b>{remaining.toFixed(1)} kg</b> stays locked until <b>✓ Approve 1st batch</b> on the Orders page.</>
+              : <>right now this batch is the <b>whole order</b>, so nothing would wait for the approval.</>}
           </div>
         ) : (
         <div style={{ background: ok ? 'var(--success-light)' : 'var(--danger-light)',
@@ -2023,6 +2062,98 @@ function FirstBatchModal({ order, decision, saving, splitKg, firstAt, at, onClos
           {ok
             ? <button className="success" style={{ fontWeight: 700 }} disabled={saving} onClick={() => onSave('', note.trim())}>{saving ? 'Saving…' : `✓ Approve — unlock ${left} kg`}</button>
             : <button className="danger" style={{ fontWeight: 700 }} disabled={saving || !reason} onClick={() => onSave(reason, note.trim())}>{saving ? 'Saving…' : '✕ Save Not OK'}</button>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ✕ Cancel order: shows what goes on (started batches) and what is cancelled (waiting batches + not split yet)
+function CancelModal({ order, saving, onClose, onSave }: {
+  order: any; saving: boolean; onClose: () => void; onSave: (reason: string, note: string) => void
+}) {
+  const [batches, setBatches] = useState<any[] | null>(null)
+  const [pick, setPick] = useState('')
+  const [other, setOther] = useState('')
+  const [note, setNote] = useState('')
+  useEffect(() => {
+    let off = false
+    fetch(`/api/batches?order_id=${order.id}`, { cache: 'no-store' }).then(r => r.json())
+      .then(d => { if (!off) setBatches((d.data || []).filter((b: any) => b.status !== 'reprocessed')) })
+      .catch(() => { if (!off) setBatches([]) })
+    return () => { off = true }
+  }, [order.id])
+  const reason = pick === 'Other' ? other.trim() : pick
+  const r1 = (x: number) => Math.round(x * 10) / 10
+  const qty = parseFloat(order.qty_kg) || 0
+  const list = batches || []
+  const running = list.filter(b => !waitingBatch(b)), waiting = list.filter(waitingBatch)
+  const keepKg = running.reduce((t, b) => t + (parseFloat(b.kg) || 0), 0)
+  const splitKg = list.reduce((t, b) => t + (parseFloat(b.kg) || 0), 0)
+  const unsplit = Math.max(0, qty - splitKg)
+  const cancelKg = Math.max(0, qty - keepKg)
+  const nothing = batches !== null && cancelKg < 0.5
+  const td: React.CSSProperties = { padding: '6px 8px', fontSize: 12.5, borderBottom: '1px solid var(--border-light)', whiteSpace: 'normal' }
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={{ maxWidth: 600 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <span className="modal-title">✕ Cancel {order.order_number}</span>
+          <button className="small" onClick={onClose}>✕</button>
+        </div>
+        <div style={{ background: 'var(--bg-secondary)', borderRadius: 8, padding: '9px 14px', marginBottom: 12, fontSize: 13 }}>
+          {[order.sub_party || order.party, order.article, order.color, `${order.qty_kg} kg`, list.length ? `${list.length} batch${list.length > 1 ? 'es' : ''}` : 'not split'].filter(Boolean).join(' · ')}
+        </div>
+        {batches === null ? <div style={{ padding: 12, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading batches…</div> : (
+          <table style={{ width: '100%', minWidth: 0, borderCollapse: 'collapse', marginBottom: 12, tableLayout: 'fixed' }}>
+            <colgroup><col /><col style={{ width: 90 }} /></colgroup>
+            <tbody>
+              {running.map(b => (
+                <tr key={b.id}><td style={td}>{b.batch_id || 'Batch'} · {b.kg} kg · <span className="ord-chip ok">{b.status === 'done' || b.is_done ? 'done' : `running${b.current_process ? ' at ' + b.current_process : ''}`}</span> — stays, finishes as planned</td>
+                  <td style={{ ...td, textAlign: 'right', fontWeight: 700 }}>{r1(parseFloat(b.kg) || 0)} kg</td></tr>
+              ))}
+              {waiting.map(b => (
+                <tr key={b.id}><td style={{ ...td, color: '#B91C1C' }}>{b.batch_id || 'Batch'} · not started → cancelled (batch removed)</td>
+                  <td style={{ ...td, textAlign: 'right', fontWeight: 700, color: '#B91C1C' }}>{r1(parseFloat(b.kg) || 0)} kg</td></tr>
+              ))}
+              <tr><td style={{ ...td, color: unsplit > 0.05 ? '#B91C1C' : 'var(--text-tertiary)' }}>Not split yet → cancelled</td>
+                <td style={{ ...td, textAlign: 'right', fontWeight: 700, color: unsplit > 0.05 ? '#B91C1C' : 'var(--text-tertiary)' }}>{r1(unsplit)} kg</td></tr>
+            </tbody>
+          </table>
+        )}
+        {nothing ? (
+          <div style={{ background: 'var(--warning-light)', border: '1px solid var(--warning)', borderRadius: 8, padding: '9px 14px', fontSize: 13, marginBottom: 12 }}>
+            Nothing to cancel — every batch has started and the whole qty is split.
+          </div>
+        ) : (<>
+          <div className="form-group" style={{ marginBottom: 10 }}>
+            <label>Why? *</label>
+            <div className="ord-pills">
+              {[...CANCEL_REASONS, 'Other'].map(r => (
+                <button key={r} type="button" className={'ord-pill' + (pick === r ? ' on' : '')} onClick={() => setPick(r)}>{r === 'Other' ? 'Other…' : r}</button>
+              ))}
+            </div>
+            {pick === 'Other' && <input autoFocus value={other} maxLength={200} placeholder="Write the reason" style={{ marginTop: 8 }} onChange={e => setOther(e.target.value)} />}
+          </div>
+          <div className="form-group" style={{ marginBottom: 10 }}>
+            <label>Note (optional)</label>
+            <input value={note} maxLength={500} onChange={e => setNote(e.target.value)} />
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
+            {keepKg >= 0.5
+              ? `The order goes on with ${r1(keepKg)} kg (its qty becomes ${r1(keepKg)} kg; Mtr and Taka in proportion). `
+              : 'Nothing is running, so the whole order moves to the Cancelled tab (kept, not deleted). '}
+            Who / when / why go into Order Changes; the unit's sheet and bell show it.
+          </div>
+        </>)}
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={onClose}>Back</button>
+          {!nothing && (
+            <button disabled={saving || !reason || batches === null} onClick={() => onSave(reason, note.trim())}
+              style={{ background: 'var(--danger)', color: '#fff', border: 'none', padding: '8px 14px', borderRadius: 6, fontWeight: 700, cursor: 'pointer', opacity: saving || !reason || batches === null ? 0.5 : 1 }}>
+              {saving ? 'Saving…' : `✕ Cancel ${r1(cancelKg)} kg`}
+            </button>
+          )}
         </div>
       </div>
     </div>

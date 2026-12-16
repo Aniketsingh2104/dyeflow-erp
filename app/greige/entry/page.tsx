@@ -49,7 +49,7 @@ export default function GreigeEntryPage() {
     ])
     const allEntries = entriesRes.data || []
     setEntries(allEntries)
-    const allOrders = (ordersRes.data || []).filter((o: any) => o.status !== 'done')
+    const allOrders = (ordersRes.data || []).filter((o: any) => !['done', 'cancelled'].includes(o.status))
     setOrders(allOrders)
     const partySet = new Set<string>([
       ...allEntries.map((e: any) => e.party),

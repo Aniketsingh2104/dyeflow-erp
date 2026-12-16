@@ -2,7 +2,7 @@
  * lib/orderStatus.ts — keeps orders.status in step with its batches (server only).
  *
  * Called after every batch change (split, send, done, faulty, FOB, repair…):
- *   • 'hold' is never changed automatically
+ *   • 'hold' and 'cancelled' are never changed automatically
  *   • any batch started (in-process / done / faulty / repairing / sent)  → 'in-process'
  *   • every batch done or written off (repairs included) AND the full
  *     order qty split                                                    → 'done'
@@ -35,7 +35,7 @@ async function refreshInApp(orderId: string): Promise<string | null> {
       dbSelect('batches', { order_id: `eq.${orderId}` }, 'id,status,kg,is_done,current_process,sent_at'),
     ])
     const order = oRows?.[0]
-    if (!order || order.status === 'hold') return order?.status ?? null
+    if (!order || order.status === 'hold' || order.status === 'cancelled') return order?.status ?? null
     if (!batches?.length) return order.status
 
     const started = batches.some((b: any) =>

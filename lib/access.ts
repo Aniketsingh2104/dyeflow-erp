@@ -76,6 +76,7 @@ export const POLICY: Record<string, Record<string, Rule>> = {
     reorder: { edit: ['/orders'] },
     set_high_priority: { edit: ['/orders'] },
     put_on_hold: { edit: ['/orders', '/ai-assistant'] },
+    cancel_order: { edit: ['/orders'] },
     set_first_batch_needed: { edit: ['/orders'] },
     first_batch_decision: { edit: ['/orders'] },
     delete: 'admin',

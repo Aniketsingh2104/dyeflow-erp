@@ -91,7 +91,7 @@ const fmtWhen = (iso?: string) => {
   return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${t}`
 }
 const dmy = (s?: string | null) => (s && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10).split('-').reverse().join('/') : s || '')
-const WHERE: Record<string, string> = { new: 'Waiting to start', splitting: 'Splitting into batches', 'in-process': 'In process', hold: 'On hold', done: 'Done' }
+const WHERE: Record<string, string> = { new: 'Waiting to start', assigned: 'Waiting to start', splitting: 'Splitting into batches', 'in-process': 'In process', hold: 'On hold', done: 'Done', cancelled: '✕ Cancelled' }
 
 /** what a row still needs before Send (same list as the server) */
 function missingForSend(r: any): string[] {
@@ -880,7 +880,7 @@ export default function SheetPageContent() {
                         ) : c.key === '_hold' && val ? (
                           <span style={{ color: 'var(--danger)', fontWeight: 600 }}>⏸ {val}</span>
                         ) : c.key === '_where' && val ? (
-                          <span className={`lab-chip ${orderInfo[row.orderNumber]?.status === 'done' ? 'ok' : orderInfo[row.orderNumber]?.status === 'in-process' ? 'info' : 'warn'}`}>{val}</span>
+                          <span className={`lab-chip ${orderInfo[row.orderNumber]?.status === 'done' ? 'ok' : orderInfo[row.orderNumber]?.status === 'cancelled' ? 'bad' : orderInfo[row.orderNumber]?.status === 'in-process' ? 'info' : 'warn'}`}>{val}</span>
                         ) : lab ? <span className="lab-chip neutral">{String(val).trim().toUpperCase() === 'RFD' ? 'RFD' : 'Pending'}</span>
                           : has(val) ? <span>{String(val)}</span> : <span className="os-nil">{lockedCell ? '—' : ''}</span>}
                         {warn && <div className="os-wl">⚠ {warn}</div>}

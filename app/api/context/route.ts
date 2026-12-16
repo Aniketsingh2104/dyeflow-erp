@@ -79,7 +79,7 @@ export async function GET(req: NextRequest) {
     })
 
     // Active orders
-    const activeOrders = orders.filter(o => o.status !== 'done').slice(0, 50)
+    const activeOrders = orders.filter(o => !['done', 'cancelled'].includes(o.status)).slice(0, 50)
 
     // Machine loads
     const machineLoad: Record<string, { kg: number; count: number; orders: string[] }> = {}
@@ -127,7 +127,7 @@ export async function GET(req: NextRequest) {
 
     const full = `TODAY: ${today()}
 === DYEFLOW FACTORY ERP ===
-STATS: orders:${orders.length}(done:${statusGroups['done'] || 0} active:${orders.filter(o => o.status !== 'done').length}) batches:${batches.length} faulty:${faultyOpen.length}not-closed fob:${fobOpen.length}not-closed
+STATS: orders:${orders.length}(done:${statusGroups['done'] || 0} active:${orders.filter(o => !['done', 'cancelled'].includes(o.status)).length}) batches:${batches.length} faulty:${faultyOpen.length}not-closed fob:${fobOpen.length}not-closed
 STATUS: ${Object.entries(statusGroups).map(([s, n]) => `${s}:${n}`).join(' ')}
 OVERDUE(${overdue.length}): ${overdue.slice(0, 15).map(o => o.order_number).join(' ') || 'none'}
 PROCESSES: ${processLine || 'none'}
@@ -144,7 +144,7 @@ ${faultyOpen.slice(0, 10).map(r => `  ${r.batch_id}|${r.order_number}|${r.party}
 OPEN FOB(${fobOpen.length}):
 ${fobOpen.slice(0, 10).map(r => `  ${r.batch_id}|${r.order_number}|${r.party}|${r.fob_type || '?'}|${r.status}`).join('\n') || '  none'}
 
-ACTIVE ORDERS(${orders.filter(o => o.status !== 'done').length} total, showing ${activeOrders.length} most recent):
+ACTIVE ORDERS(${orders.filter(o => !['done', 'cancelled'].includes(o.status)).length} total, showing ${activeOrders.length} most recent):
 ${orderLines.join('\n') || '  none'}`.trim()
 
     const summary = `${orders.length} orders · ${batches.length} batches · ${machines.length} machines · ${faultyOpen.length} open faulty · ${fobOpen.length} open FOB`

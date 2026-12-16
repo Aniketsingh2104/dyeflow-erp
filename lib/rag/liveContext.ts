@@ -122,7 +122,7 @@ export async function getLiveSnapshot(): Promise<string> {
   // without the question needing to match an order-number regex. Capped at 50
   // most recent; getTargetedContext()'s hold-keyword handler covers the rest
   // at scale.
-  const activeOrders = orders.filter((o) => o.status !== 'done').slice(0, 50)
+  const activeOrders = orders.filter((o) => !['done', 'cancelled'].includes(o.status)).slice(0, 50)
   const orderLines = activeOrders.map((o) => {
     const holdInfo = o.status === 'hold' || o.hold_approval
       ? ` | ON HOLD (reason: ${o.hold_reason || 'not specified'}, approval: ${o.hold_approval || '-'})`
@@ -142,7 +142,7 @@ ${machineLines.join('\n') || '  none configured'}
 Supervisors (${supervisors.length}):
 ${supLines.join('\n') || '  none configured'}
 
-ACTIVE ORDERS (${orders.filter((o) => o.status !== 'done').length} active, showing ${activeOrders.length} most recent):
+ACTIVE ORDERS (${orders.filter((o) => !['done', 'cancelled'].includes(o.status)).length} active, showing ${activeOrders.length} most recent):
 ${orderLines.join('\n') || '  none active'}
 
 Open faulty records (${faultyOpen.length} shown, most recent):

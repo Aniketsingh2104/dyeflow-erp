@@ -295,6 +295,9 @@ export async function POST(req: NextRequest) {
       if (ctx.order.status === 'hold') {
         return NextResponse.json({ ok: false, error: `${ctx.order.order_number} is on hold — release the hold before splitting.` }, { status: 409 })
       }
+      if (ctx.order.status === 'cancelled') {
+        return NextResponse.json({ ok: false, error: `${ctx.order.order_number} is cancelled — it can't be split.` }, { status: 409 })
+      }
       const fbBlock = await firstBatchBlock(order_id, parts.length)
       if (fbBlock) return NextResponse.json({ ok: false, error: fbBlock }, { status: 409 })
       const newKg = parts.reduce((t: number, b: any) => t + (parseFloat(b.kg) || 0), 0)
@@ -553,6 +556,9 @@ export async function POST(req: NextRequest) {
       if (ctx.error || !ctx.order) return NextResponse.json({ ok: false, error: ctx.error }, { status: 400 })
       if (ctx.order.status === 'hold') {
         return NextResponse.json({ ok: false, error: `${ctx.order.order_number} is on hold — release the hold before splitting.` }, { status: 409 })
+      }
+      if (ctx.order.status === 'cancelled') {
+        return NextResponse.json({ ok: false, error: `${ctx.order.order_number} is cancelled — it can't be split.` }, { status: 409 })
       }
       const fbFull = await firstBatchBlock(order_id, 1, true)
       if (fbFull) return NextResponse.json({ ok: false, error: fbFull }, { status: 409 })

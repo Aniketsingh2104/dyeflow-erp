@@ -1041,3 +1041,6 @@ a.danger {
 [data-theme="dark"] .ord-chip.ok { background: rgba(19,126,67,0.25); color: #6EE7B7; }
 [data-theme="dark"] .ord-lock { color: #FCD34D; }
 .ord-wrapchip .ord-chip { white-space: normal; }
+.ord-cancelline { font-size: 11px; color: #6B7280; font-weight: 600; margin-top: 2px; white-space: normal; }
+.ord-grid tbody tr.ord-cancel > td { color: var(--text-tertiary); }
+.ord-grid tbody tr.ord-cancel > td:first-child { box-shadow: inset 4px 0 0 #9CA3AF; }

@@ -41,7 +41,7 @@ export async function computeFutureRequirement(masterNames: string[]): Promise<F
   const [recRes, reqRes, ordRes] = await Promise.all([
     dbSelectAll<any>('lab_recipes', {}, 'lab_no,recipe'),
     dbSelectAll<any>('lab_requests', { 'fms_data->>labDecision': 'eq.approved' }, 'id,fms_data'),
-    dbSelectAll<any>('orders', { status: 'neq.done', lab_no: 'not.is.null', process_route: 'cs.{D}' }, 'id,order_number,qty_kg,lab_no,status'),
+    dbSelectAll<any>('orders', { status: 'not.in.(done,cancelled)', lab_no: 'not.is.null', process_route: 'cs.{D}' }, 'id,order_number,qty_kg,lab_no,status'),
   ])
   // recipes by Lab No. (manual first; a lab-request recipe fills in only when there is no manual one)
   const recipes: Record<string, { name: string; qty: string }[]> = {}

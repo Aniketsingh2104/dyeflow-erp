@@ -39,6 +39,7 @@ const dmy = (ymd: string) => ymd.split('-').reverse().join('/')
 const firstText = (s: any) => (s === 'approved' ? 'Approved' : s === 'not_ok' ? 'Not OK' : 'Waiting')
 // columns of sections 39 / 40, read apart from the main list so it still loads before the SQL is run
 const EXTRA_COLS = 'id,high_priority,needs_first_batch,first_batch_state,first_batch_at,first_batch_by,first_batch_note,hold_since,hold_until,hold_note'
+const CANCEL_COLS = ',cancelled_at,cancelled_by,cancel_reason,cancel_note,cancelled_kg'   // section41
 
 
 // GET /api/orders
@@ -58,7 +59,7 @@ export async function GET(req: NextRequest) {
   if (limit) query.limit = limit
   if (status)       query['status']        = `eq.${status}`
   // active=1 → only orders not done yet
-  else if (searchParams.get('active') === '1') query['status'] = 'neq.done'
+  else if (searchParams.get('active') === '1') query['status'] = 'not.in.(done,cancelled)'
   if (supervisorId) query['supervisor_id'] = `eq.${supervisorId}`
   if (party)        query['party']         = `ilike.*${party}*`
   if (orderId)      query['id']            = `eq.${orderId}`
@@ -102,7 +103,9 @@ export async function GET(req: NextRequest) {
   )
   if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
   // ⚑ high priority, 1st batch approval, hold since / unhold on / note
-  let ex = await dbSelect('orders', { or: '(high_priority.is.true,needs_first_batch.is.true,first_batch_state.not.is.null,hold_since.not.is.null,hold_until.not.is.null,hold_note.not.is.null)', limit: '5000' }, EXTRA_COLS)
+  const exOr = '(high_priority.is.true,needs_first_batch.is.true,first_batch_state.not.is.null,hold_since.not.is.null,hold_until.not.is.null,hold_note.not.is.null'
+  let ex = await dbSelect('orders', { or: exOr + ',cancelled_at.not.is.null)', limit: '5000' }, EXTRA_COLS + CANCEL_COLS)
+  if (ex.error) ex = await dbSelect('orders', { or: exOr + ')', limit: '5000' }, EXTRA_COLS)
   if (ex.error) ex = await dbSelect('orders', { high_priority: 'is.true', limit: '5000' }, 'id,high_priority')
   const xm = new Map(((ex.data as any[]) || []).map(o => [o.id, o]))
   const rows = (data || []).map((o: any) => {
@@ -110,7 +113,9 @@ export async function GET(req: NextRequest) {
     return { ...o, high_priority: !!x.high_priority, needs_first_batch: !!x.needs_first_batch,
       first_batch_state: x.first_batch_state || null, first_batch_at: x.first_batch_at || null,
       first_batch_by: x.first_batch_by || null, first_batch_note: x.first_batch_note || null,
-      hold_since: x.hold_since || null, hold_until: x.hold_until || null, hold_note: x.hold_note || null }
+      hold_since: x.hold_since || null, hold_until: x.hold_until || null, hold_note: x.hold_note || null,
+      cancelled_at: x.cancelled_at || null, cancelled_by: x.cancelled_by || null, cancel_reason: x.cancel_reason || null,
+      cancel_note: x.cancel_note || null, cancelled_kg: x.cancelled_kg ?? null }
   })
   // Data access (User Management): a restricted login gets only its units / parties
   return NextResponse.json({ ok: true, data: sc ? rows.filter((o: any) => orderVisible(sc, o)) : rows })
@@ -232,7 +237,7 @@ export async function POST(req: NextRequest) {
     const ids: string[] = Array.isArray(payload.ids) ? [...new Set<string>(payload.ids.filter((x: any) => typeof x === 'string'))] : []
     if (!ids.length) return NextResponse.json({ ok: false, error: 'ids required' }, { status: 400 })
     // only orders still running are numbered (a done order's place doesn't matter)
-    const { data: all, error } = await dbSelectAll<any>('orders', { status: 'neq.done', order: 'priority.asc,created_at.desc,id.asc' }, 'id,priority')
+    const { data: all, error } = await dbSelectAll<any>('orders', { status: 'not.in.(done,cancelled)', order: 'priority.asc,created_at.desc,id.asc' }, 'id,priority')
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     const known = new Set(all.map(o => o.id))
     const wanted = ids.filter(id => known.has(id))
@@ -309,6 +314,36 @@ export async function POST(req: NextRequest) {
     const done = ids.length - errors.length
     if (errors.length) return NextResponse.json({ ok: false, done, error: errors.join('\n') }, { status: done ? 207 : 500 })
     return NextResponse.json({ ok: true, done })
+  }
+
+  // ✕ Cancel order: waiting batches + the qty not split yet are cancelled, running
+  // batches go on (df_cancel_order, section41). Nothing left → status 'cancelled'.
+  if (action === 'cancel_order') {
+    const { id } = payload
+    const reason = String(payload.reason || '').trim().slice(0, 200)
+    const note = String(payload.note || '').trim().slice(0, 500)
+    if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    if (!reason) return NextResponse.json({ ok: false, error: 'Pick why the order is cancelled' }, { status: 400 })
+    const { data: cur } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, BEFORE_COLS + ',hold_approval')
+    const before = cur?.[0]
+    if (!before) return NextResponse.json({ ok: false, error: 'Order not found' }, { status: 404 })
+    const r = await rpc<any>('df_cancel_order', { p_order: id, p_reason: reason, p_note: note, p_user: g.user?.username || 'system' })
+    if (r.error) {
+      if (/df_cancel_order/.test(r.error)) return NextResponse.json({ ok: false, error: 'Run dyeflow-section41-cancel-order.sql in the Supabase SQL Editor first.' }, { status: 500 })
+      return rpcFail(r)
+    }
+    const d = r.data || {}
+    // Order Changes: the cancel line + the qty (and hold) that changed; the unit's sheet row gets the new qty
+    const { data: aftRows } = await dbSelect('orders', { id: `eq.${id}`, limit: '1' }, BEFORE_COLS)
+    const aft = aftRows?.[0] || before
+    const changed: Record<string, any> = Object.fromEntries(SHEET_FIELDS.filter(f => normVal(aft[f]) !== normVal(before[f])).map(f => [f, aft[f]]))
+    const lines = before.order_number ? officeLines(before, { ...changed, status: aft.status, hold_reason: aft.hold_reason }, g.user) : []
+    if (before.order_number) lines.push({ source: 'office', changed_by: g.user?.username || null, changed_by_id: g.user?.id || null,
+      order_id: id, order_number: before.order_number, field: 'cancel', old_value: `${normVal(before.qty_kg) || 0} kg`,
+      new_value: d.status === 'cancelled' ? `Order cancelled (${d.cancelled_kg} kg) — ${reason}` : `${d.cancelled_kg} kg cancelled — ${reason} · ${d.kept_kg} kg goes on`,
+      note: [note, d.removed ? `waiting batch${d.removed > 1 ? 'es' : ''} removed: ${(d.batch_ids || []).join(', ')}` : ''].filter(Boolean).join(' · ') || null })
+    await Promise.all([logOrderChanges(lines), syncSheetRow(before.order_number, changed)])
+    return NextResponse.json({ ok: true, data: d })
   }
 
   // ☑ Needs 1st batch approval on / off (⋯ menu)

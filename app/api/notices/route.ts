@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   const factory = !me?.scope
   const none = Promise.resolve({ data: [] as any[], error: null as string | null })
   const [oRes, bRes, mRes, fRes, rRes] = !factory ? [await none, await none, await none, await none, await none] : await Promise.all([
-    dbSelectAll<any>('orders', { status: 'neq.done', order: 'created_at.asc' },
+    dbSelectAll<any>('orders', { status: 'not.in.(done,cancelled)', order: 'created_at.asc' },
       'id,order_number,status,planned_dates,delivery_date,supervisor_id,supervisors(name)'),
     dbSelectAll<any>('batches', { status: 'not.in.(done,written-off,reprocessed)', order: 'created_at.asc' }, 'id,machine_id,kg'),
     dbSelect<any>('machines', { order: 'name.asc' }, 'id,name,capacity,is_active'),
@@ -180,12 +180,16 @@ async function sheetNotices(sheets: string[]): Promise<Notice[]> {
     const nos = Object.keys(sheetOf)
     if (nos.length) {
       const { data: ch } = await dbSelect<any>('order_changes', { order_number: `in.(${nos.map(n => `"${n.replace(/"/g, '')}"`).join(',')})`,
-        field: 'in.(hold,first_batch)', source: 'eq.office', created_at: `gte.${since}`, order: 'created_at.desc', limit: '30' },
+        field: 'in.(hold,first_batch,cancel)', source: 'eq.office', created_at: `gte.${since}`, order: 'created_at.desc', limit: '30' },
         'id,order_number,field,new_value,note,created_at')
       for (const c of ch || []) {
         const link = `/sheet?id=${encodeURIComponent(sheetOf[c.order_number])}`
         const nv = String(c.new_value || '')
-        if (c.field === 'hold') {
+        if (c.field === 'cancel') {
+          orderNotes.push({ id: `och-${c.id}`, type: 'hold', urgent: true,
+            title: nv.startsWith('Order cancelled') ? `Order ${c.order_number} cancelled` : `Order ${c.order_number}: part cancelled`,
+            body: [nv, c.note].filter(Boolean).join(' — '), link })
+        } else if (c.field === 'hold') {
           const on = nv.startsWith('On hold')
           orderNotes.push({ id: `och-${c.id}`, type: 'hold', urgent: on, title: on ? `Order ${c.order_number} put on hold` : `Order ${c.order_number} taken off hold`,
             body: [on ? nv.replace(/^On hold( — )?/, '') : '', c.note].filter(Boolean).join(' — '), link })

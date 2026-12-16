@@ -65,7 +65,7 @@ export async function assignUnassignedOrders(opts: { onlyArticles?: string[]; no
   const res: AssignResult = { assigned: 0, checked: 0, noMatch: 0, unknownSupervisor: [], orders: [] }
   const [map, ids, ordersRes] = await Promise.all([
     loadSupervisorMap(), loadSupervisorIds(),
-    dbSelectAll('orders', { supervisor_id: 'is.null', status: 'neq.done', order: 'created_at.asc' }, 'id,order_number,article,status'),
+    dbSelectAll('orders', { supervisor_id: 'is.null', status: 'not.in.(done,cancelled)', order: 'created_at.asc' }, 'id,order_number,article,status'),
   ])
   const only = opts.onlyArticles?.length ? new Set(opts.onlyArticles.map(supMapKey).filter(Boolean)) : null
   const missing = new Set<string>()
