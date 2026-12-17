@@ -24,6 +24,7 @@ export async function POST(req: NextRequest) {
   // First Process Block / Unblock: only the switch is kept, with who changed it and when
   const stored = key === 'firstProcessGate'
     ? { block: value?.block !== false, by: g.user?.username || null, at: new Date().toISOString() }
+    : key === 'greigeOpen' ? { days: Math.min(60, Math.max(0, parseInt(value?.days, 10) || 0)) }
     : value
   if (key === 'firstProcessGate') await auditLog({ action: 'edit', entity_type: 'setting', field: 'firstProcessGate',
     new_value: stored.block ? 'Block (planned date needed)' : 'Unblock (no date needed)' })

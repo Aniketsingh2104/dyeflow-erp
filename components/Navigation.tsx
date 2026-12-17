@@ -238,6 +238,7 @@ export default function Navigation() {
         { name: 'Greige Register', path: '/greige/register' },
         { name: 'Lot Details', path: '/greige/lots' },
         { name: 'Greige Recheck', path: '/greige/recheck' },
+        { name: 'Greige Open', path: '/greige/open' },
       ]
     },
     {

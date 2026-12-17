@@ -61,6 +61,8 @@ const TABS: { key: string; label: string; dot?: boolean }[] = [
   { key: 'later',   label: 'Later' },
   { key: 'no_date', label: 'No date' },
   { key: 'hold',    label: 'On hold', dot: true },
+  // sent "FMS only" and still running — can be sent to Greige Open from here
+  { key: 'sent',    label: 'Sent · not in Greige Open' },
 ]
 
 const toDisplay = (ymd: string) => {
@@ -123,7 +125,7 @@ export default function FirstProcessBatchPage() {
   const load = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
-      const [bRes, oRes, dpRes, repairRes, machRes, gateRes, procRes] = await Promise.all([
+      const [bRes, oRes, dpRes, repairRes, machRes, gateRes, procRes, goRes] = await Promise.all([
         fetch('/api/batches', { cache:'no-store' }).then(r=>r.json()),
         fetch('/api/orders',  { cache:'no-store' }).then(r=>r.json()),
         fetch('/api/date-plans',          { cache:'no-store' }).then(r=>r.json()).catch(()=>({data:[]})),
@@ -131,7 +133,9 @@ export default function FirstProcessBatchPage() {
         fetch('/api/machines',            { cache:'no-store' }).then(r=>r.json()).catch(()=>({data:[]})),
         fetch('/api/setup/settings?key=firstProcessGate', { cache:'no-store' }).then(r=>r.json()).catch(()=>({})),
         getProcessList().catch(() => ({ data: [] as any[] })),
+        fetch('/api/greige-open?ids=1', { cache:'no-store' }).then(r=>r.json()).catch(()=>({data:[]})),
       ])
+      const inGreigeOpen = new Set<string>(goRes?.data || [])
       setBlock(gateRes?.value?.block !== false)
       setProcs((procRes as any).data || [])
       const machName: Record<string, string> = {}
@@ -153,9 +157,12 @@ export default function FirstProcessBatchPage() {
       const dpMap: Record<string,any> = {}
       for (const dp of datePlans) dpMap[dp.batch_id] = dp
 
+      // waiting = pending, never sent · sent = running on the FMS pages and not in Greige Open yet
+      const isSent = (b: any) => b.status !== 'pending' && !['done', 'written-off', 'reprocessed', 'repairing'].includes(b.status)
+        && !b.is_done && (!!b.current_process || !!b.sent_at) && !inGreigeOpen.has(b.id)
       const rows = allBatches
         .filter(b =>
-          b.status === 'pending' &&           // must be pending
+          (b.status === 'pending' || isSent(b)) &&
           !repairPendingUUIDs.has(b.id) &&    // exclude unsplit repair batches
           oMap[b.order_id]?.status !== 'cancelled'
         )
@@ -165,7 +172,8 @@ export default function FirstProcessBatchPage() {
           const firstProc = route[0] ? canonicalCode(route[0]) : ''
           const dp = dpMap[b.id] || {}
           const col = dateColFor(firstProc)
-          const plannedDateRaw = (col && dp[col]) || (dp.dates && dp.dates[firstProc]) || null
+          const sent = b.status !== 'pending'
+          const plannedDateRaw = sent ? null : ((col && dp[col]) || (dp.dates && dp.dates[firstProc]) || null)
           const plannedDate = plannedDateRaw ? toDisplay(plannedDateRaw) : '-'
           const pd = order.planned_dates || {}
           const plan = b.date_calc_plan || {}
@@ -173,6 +181,9 @@ export default function FirstProcessBatchPage() {
           const firstLine = lines.find((l: any) => canonicalCode(l.code) === firstProc)
           return {
             id:              b.id,
+            sent,
+            sent_at:         b.sent_at || null,
+            now_at:          b.current_process ? canonicalCode(b.current_process) : '',
             batch_id:        b.batch_id || b.id,
             sub_prod_no:     b.sub_prod_no || null,
             order_id:        b.order_id,
@@ -256,11 +267,13 @@ export default function FirstProcessBatchPage() {
   }, [colsMenu])
 
   /** can this batch be ticked / sent? Hold: never. Block: needs the planned date. */
-  const canSend = useCallback((b: any) => !b.hold && (!block || !!b.planned_date_raw), [block])
-  const whyNot = (b: any) => b.hold ? 'Order on hold — release the hold first'
+  const canSend = useCallback((b: any) => b.sent || (!b.hold && (!block || !!b.planned_date_raw)), [block])
+  const whyNot = (b: any) => b.sent ? '' : b.hold ? 'Order on hold — release the hold first'
     : (block && !b.planned_date_raw) ? 'No planned date — generate it in Date Calculator' : ''
 
   const inTab = useCallback((b: any, t: string) => {
+    if (t === 'sent') return !!b.sent
+    if (b.sent) return false
     if (t === 'all') return true
     if (t === 'hold') return b.hold
     if (b.hold) return false
@@ -332,7 +345,22 @@ export default function FirstProcessBatchPage() {
   const showToast = (msg: string, err = false) => { setToast({ msg, err }); setTimeout(() => setToast(null), err ? 9000 : 4500) }
 
   // the ticked batches that can really go (a tick can outlive a hold / a setting change)
-  const selected = useMemo(() => batches.filter(b => selectedBatches.has(b.id) && canSend(b)), [batches, selectedBatches, canSend])
+  const sentTab = tab === 'sent'
+  const selected = useMemo(() => batches.filter(b => selectedBatches.has(b.id) && canSend(b) && !!b.sent === sentTab), [batches, selectedBatches, canSend, sentTab])
+  // ➕ Send to Greige Open (tab "Sent · not in Greige Open", and after "FMS + Greige Open")
+  const addToGreigeOpen = async (ids: string[]): Promise<{ ok: boolean; added?: number; error?: string }> =>
+    fetch('/api/greige-open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'add', batch_ids: ids }) })
+      .then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
+  const sendSentToGreige = async () => {
+    if (!selected.length) { alert('Select at least one batch'); return }
+    setSending(true)
+    try {
+      const r = await addToGreigeOpen(selected.map(b => b.id))
+      setSelectedBatches(new Set())
+      await load(true)
+      showToast(r.ok ? `✓ ${r.added ?? selected.length} batch(es) sent to Greige Open` : `⚠ Not sent to Greige Open — ${r.error}`, !r.ok)
+    } finally { setSending(false) }
+  }
   const selectForToday = () => {
     const ids = filtered.filter(b => canSend(b) && (getUrgency(b.planned_date_raw).daysDiff ?? 1) <= 0).map(b => b.id)
     if (!ids.length) { showToast('No batch is due today or missed.', true); return }
@@ -344,7 +372,7 @@ export default function FirstProcessBatchPage() {
     if (!selected.length) { alert('Select at least one batch'); return }
     setConfirmSend(true)
   }
-  const doSend = async () => {
+  const doSend = async (withGreige = false) => {
     setSending(true)
     try {
       // The server sends each batch to the first process of its OWN route, and
@@ -356,6 +384,8 @@ export default function FirstProcessBatchPage() {
         }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
           .then(res => ({ b, res }))
       ))
+      const okIds = results.filter(x => x.res.ok).map(x => x.b.id)
+      const go = withGreige && okIds.length ? await addToGreigeOpen(okIds) : null
       setSelectedBatches(new Set())
       setConfirmSend(false)
       await load(true)
@@ -366,7 +396,9 @@ export default function FirstProcessBatchPage() {
         else failed.push(`${b.batch_id}: ${res.error}`)
       }
       const msg = Object.entries(byProcess).map(([p,n]) => `${n} → ${procName(p)}`).join(' · ')
-      showToast((msg ? `✓ Sent: ${msg}` : 'Nothing was sent.') + (failed.length ? `   ⚠ Not sent — ${failed.join(' | ')}` : ''), failed.length > 0)
+      showToast((msg ? `✓ Sent: ${msg}` : 'Nothing was sent.')
+        + (go ? (go.ok ? `  ·  ${go.added ?? okIds.length} also in Greige Open` : `   ⚠ Greige Open not done — ${go.error} (send them from the tab “Sent · not in Greige Open”)`) : '')
+        + (failed.length ? `   ⚠ Not sent — ${failed.join(' | ')}` : ''), failed.length > 0 || (!!go && !go.ok))
     } finally { setSending(false) }
   }
   // phone: same rule, simple confirm
@@ -374,7 +406,7 @@ export default function FirstProcessBatchPage() {
     if (!selected.length) { alert('Select at least one batch'); return }
     const nd = selected.filter(b => !b.planned_date_raw).length
     if (!confirm(`Send ${selected.length} batch(es) to their first process?${nd ? `\n${nd} have no planned date — add it later in Date Calculator.` : ''}`)) return
-    doSend()
+    doSend(confirm('Also send them to Greige Open?\n\nOK = FMS + Greige Open\nCancel = FMS only'))
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -402,6 +434,10 @@ export default function FirstProcessBatchPage() {
         ? <><span className="ra-code fp-code">{b.first_process}</span> {procName(b.first_process)}</>
         : <span className="ord-nil">no route</span>
       case 'planned_date': {
+        if (b.sent) return <>
+          <span className="fp-d ok">sent {ddmm(b.sent_at ? new Date(b.sent_at).toLocaleDateString('en-CA') : '')}</span>
+          <div className="ord-tiny">{b.now_at ? `now at ${procName(b.now_at)}` : 'FMS only'}</div>
+        </>
         const u = getUrgency(b.planned_date_raw)
         return <>
           <span className={`fp-d ${urgCls[u.status]}`}>
@@ -457,7 +493,7 @@ export default function FirstProcessBatchPage() {
         <div style={{ fontSize: 15, fontWeight: 700, marginRight: 6 }}>First Process Batch</div>
         <div className="ord-tabs">
           {TABS.map(t => (
-            <button key={t.key} className={'ord-tab' + (tab === t.key ? ' cur' : '')} onClick={() => setTab(t.key)}>
+            <button key={t.key} className={'ord-tab' + (tab === t.key ? ' cur' : '')} onClick={() => { setTab(t.key); setSelectedBatches(new Set()) }}>
               <b>{tabCounts[t.key] ?? 0}</b>{t.label}
               {t.dot && (tabCounts[t.key] ?? 0) > 0 && <span className="ord-dot" />}
             </button>
@@ -484,7 +520,7 @@ export default function FirstProcessBatchPage() {
         </select>
         <button className={'ord-btn' + (group ? ' on' : '')} title="Put the batches of one first process together"
           onClick={() => setGroup(v => { try { localStorage.setItem(GROUP_KEY, v ? '0' : '1') } catch {} return !v })}>▤ Group by first process</button>
-        <button className="ord-btn edit-only" onClick={selectForToday} title="Tick every batch due today or missed (not on hold)">☑ Select all for today</button>
+        {!sentTab && <button className="ord-btn edit-only" onClick={selectForToday} title="Tick every batch due today or missed (not on hold)">☑ Select all for today</button>}
         <span className="ord-meta"><b>{filtered.length}</b> batch{filtered.length === 1 ? '' : 'es'} · <b>{Math.round(filteredKg).toLocaleString('en-IN')}</b> kg</span>
         <div style={{ position: 'relative' }}>
           <button className={'ord-btn fp-colsbtn' + (colsMenu ? ' on' : '')} onClick={() => setColsMenu(v => !v)}>▦ Columns</button>
@@ -500,11 +536,18 @@ export default function FirstProcessBatchPage() {
             </div>
           )}
         </div>
+        {sentTab ? (
+          <button className={'ord-btn edit-only' + (selected.length ? ' pri' : '')} onClick={sendSentToGreige} disabled={sending || selected.length === 0}
+            style={{ opacity: selected.length ? 1 : 0.5 }} title={selected.length === 0 ? 'Tick the batches to send to Greige Open' : ''}>
+            {sending ? 'Sending…' : `➕ Send to Greige Open${selected.length > 0 ? ` (${selected.length})` : ''}`}
+          </button>
+        ) : (
         <button className={'ord-btn edit-only' + (selected.length ? ' pri' : '')} onClick={askSend} disabled={sending || selected.length === 0}
           style={{ opacity: selected.length ? 1 : 0.5 }}
           title={selected.length === 0 ? (block ? 'Tick batches that have a planned date' : 'Tick the batches to send') : ''}>
           {sending ? 'Sending…' : `🚀 Send to Process${selected.length > 0 ? ` (${selected.length})` : ''}`}
         </button>
+        )}
         <RefreshStamp />
         <button className="ord-btn" onClick={() => load()} title="Refresh">⟳</button>
       </div>
@@ -598,7 +641,7 @@ export default function FirstProcessBatchPage() {
       </div>
       <div className="ord-legend">
         Planned date = the Date Calculator date of the batch’s first process · red row = order on hold (can’t be sent) ·
-        {block ? ' 🔒 a batch without that date can’t be ticked' : ' 🔓 a batch can go without a date — add it later in Date Calculator'} · Delivery = Final Dispatch
+        {block ? ' 🔒 a batch without that date can’t be ticked' : ' 🔓 a batch can go without a date — add it later in Date Calculator'} · Delivery = Final Dispatch · “Sent · not in Greige Open” = running batches that were sent FMS only
       </div>
 
       {/* ── Send confirm ── */}
@@ -622,9 +665,16 @@ export default function FirstProcessBatchPage() {
               <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12, maxHeight: 120, overflow: 'auto' }}>
                 {selected.map(b => b.batch_id).join(', ')}
               </div>
-              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <div className="ra-h">Where do they go?</div>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                <button className="primary" style={{ flex: 1, padding: 10 }} onClick={() => doSend(true)} disabled={sending}>{sending ? 'Sending…' : '🚀 FMS + Greige Open'}</button>
+                <button style={{ flex: 1, padding: 10 }} onClick={() => doSend(false)} disabled={sending}>🚀 FMS only</button>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                FMS only → they can still be sent to Greige Open later, from the tab “Sent · not in Greige Open”.
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <button onClick={() => setConfirmSend(false)} disabled={sending}>Cancel</button>
-                <button className="primary" onClick={doSend} disabled={sending}>{sending ? 'Sending…' : nd.length ? '🚀 Send anyway' : '🚀 Send'}</button>
               </div>
             </div>
           </div>

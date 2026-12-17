@@ -175,6 +175,15 @@ export async function GET(req: NextRequest) {
     try { notes.push(...await unitLabNotices(me.scope, list)) } catch { /* the bell must still open */ }
   }
 
+  // Greige Open: batches past their planned date (logins that have the page)
+  if (me && !me.isParty && hasPage(me, ['/greige/open'], 'view')) {
+    try {
+      const { data: late } = await dbSelect<any>('greige_open', { done_at: 'is.null', planned_date: `lt.${today}`, limit: '500' }, 'id')
+      if (late?.length) notes.push({ id: `greige-open-late-${late.length}`, type: 'overdue', urgent: false,
+        title: `${late.length} batch${late.length > 1 ? 'es' : ''} late in Greige Open`, body: 'Planned date passed, not done yet', link: '/greige/open' })
+    } catch { /* table not made yet (section44) */ }
+  }
+
   // order-sheet rows sent by the units, waiting for the office (Pending Approvals)
   if (me && isSheetOffice(me)) {
     const { data: wait } = await dbSelect<any>('order_sheet_rows', { approval_status: 'in.(pending,edit-request)', limit: '500' }, 'id,approval_status')

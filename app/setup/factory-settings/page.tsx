@@ -93,6 +93,22 @@ export default function FactorySettingsPage() {
     } catch (err) { alert(`Save failed: ${err}`) } finally { setGateSaving(false) }
   }
 
+  // Greige Open — planned days (own settings key)
+  const [goDays, setGoDays] = useState('1')
+  const [goSaved, setGoSaved] = useState(false)
+  useEffect(() => {
+    fetch('/api/setup/settings?key=greigeOpen', { cache: 'no-store' }).then(r => r.json())
+      .then(d => { if (d.ok && d.value && d.value.days !== undefined) setGoDays(String(d.value.days)) }).catch(() => {})
+  }, [])
+  const saveGoDays = async () => {
+    const n = parseInt(goDays, 10)
+    if (!isFinite(n) || n < 0 || n > 60) { alert('Days must be between 0 and 60.'); return }
+    const d = await fetch('/api/setup/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'greigeOpen', value: { days: n } }) }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!d.ok) { alert('Save failed: ' + d.error); return }
+    setGoDays(String(n)); setGoSaved(true); setTimeout(() => setGoSaved(false), 2500)
+  }
+
   const handleChange = (field: keyof FactorySettings, value: string | boolean | number) => {
     setForm(prev => ({ ...prev, [field]: value }))
   }
@@ -163,6 +179,23 @@ export default function FactorySettingsPage() {
           {gateSaving ? 'Saving…' : gate.by ? `Last changed by ${gate.by}${gate.at ? ' · ' + new Date(gate.at).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''} · ` : ''}
           saved at once · admin only · an order on hold can never be sent
         </div>
+      </div>
+
+      {/* Greige Open — planned days */}
+      <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
+        borderRadius: 12, padding: '20px 24px', marginBottom: 16 }}>
+        <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>Greige Open — planned days</div>
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 12 }}>
+          Planned date on the Greige Open page = the day the batch reached that page + these working days (Sundays and holidays are skipped).
+        </div>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          <input type="number" min={0} max={60} value={goDays} onChange={e => setGoDays(e.target.value)}
+            style={{ width: 90, padding: '8px 12px', fontSize: 14, border: '1px solid var(--border-medium)', borderRadius: 6, background: 'var(--bg-primary)', color: 'var(--text-primary)' }} />
+          <span style={{ fontSize: 13 }}>working day(s)</span>
+          {goSaved && <span style={{ fontSize: 12, color: 'var(--success)', fontWeight: 600 }}>✓ Saved</span>}
+          <button className="primary" style={{ marginLeft: 'auto' }} onClick={saveGoDays}>Save</button>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 8 }}>Admin only · batches already on the page keep their planned date</div>
       </div>
 
       {/* Order Number Format */}
