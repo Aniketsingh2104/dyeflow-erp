@@ -73,6 +73,26 @@ export default function FactorySettingsPage() {
 
   useEffect(() => { load() }, [load])
 
+  // First Process — Block / Unblock (own settings key, saved at once)
+  const [gate, setGate] = useState<{ block: boolean; by?: string | null; at?: string | null }>({ block: true })
+  const [gateSaving, setGateSaving] = useState(false)
+  useEffect(() => {
+    fetch('/api/setup/settings?key=firstProcessGate', { cache: 'no-store' }).then(r => r.json())
+      .then(d => { if (d.ok && d.value) setGate({ block: d.value.block !== false, by: d.value.by, at: d.value.at }) }).catch(() => {})
+  }, [])
+  const saveGate = async (block: boolean) => {
+    if (block === gate.block || gateSaving) return
+    if (!block && !confirm('Unblock: batches can be sent to their first process WITHOUT a planned date (the date is added later in Date Calculator). Continue?')) return
+    setGateSaving(true)
+    try {
+      const d = await fetch('/api/setup/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'firstProcessGate', value: { block } }) }).then(r => r.json())
+      if (!d.ok) throw new Error(d.error)
+      const v = await fetch('/api/setup/settings?key=firstProcessGate', { cache: 'no-store' }).then(r => r.json())
+      setGate({ block, by: v?.value?.by, at: v?.value?.at })
+    } catch (err) { alert(`Save failed: ${err}`) } finally { setGateSaving(false) }
+  }
+
   const handleChange = (field: keyof FactorySettings, value: string | boolean | number) => {
     setForm(prev => ({ ...prev, [field]: value }))
   }
@@ -125,6 +145,25 @@ export default function FactorySettingsPage() {
           ✓ Settings saved
         </div>
       )}
+
+      {/* First Process — planned date (Block / Unblock) */}
+      <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
+        borderRadius: 12, padding: '20px 24px', marginBottom: 16 }}>
+        <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>First Process — planned date</div>
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 12 }}>
+          Can a batch go to its first process before the Date Calculator has planned the date of that process?
+        </div>
+        <div className={'ra-opt' + (gate.block ? ' on' : '')} onClick={() => saveGate(true)}>
+          <div className="ra-dot" /><div><b>🔒 Block — planned date needed</b><span>No planned date of the first process → the batch can’t be sent from the First Process page.</span></div>
+        </div>
+        <div className={'ra-opt' + (!gate.block ? ' on' : '')} onClick={() => saveGate(false)}>
+          <div className="ra-dot" /><div><b>🔓 Unblock — no date needed</b><span>A batch can be sent without a date; the date is added later in Date Calculator. Shown on the bell until it is.</span></div>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 6 }}>
+          {gateSaving ? 'Saving…' : gate.by ? `Last changed by ${gate.by}${gate.at ? ' · ' + new Date(gate.at).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''} · ` : ''}
+          saved at once · admin only · an order on hold can never be sent
+        </div>
+      </div>
 
       {/* Order Number Format */}
       <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',

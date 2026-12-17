@@ -110,6 +110,21 @@ export async function GET(req: NextRequest) {
     } catch { /* the bell must still open */ }
   }
 
+  // ⑤c running batches the Date Calculator has not planned yet (sent without a date — First Process unblocked)
+  if (factory) {
+    try {
+      const { data: run } = await dbSelect<any>('batches', { status: 'eq.in-process', limit: '5000' }, 'id,batch_id')
+      if (run?.length) {
+        const { data: dps } = await dbSelectAll<any>('batch_date_plans', {}, 'batch_id,d_finaldispatch,d_dispatch')
+        const planned = new Set((dps || []).filter((d: any) => d.d_finaldispatch || d.d_dispatch).map((d: any) => d.batch_id))
+        const nd = run.filter((b: any) => !planned.has(b.id))
+        if (nd.length) notes.push({ id: `nodate-${nd.length}-${nd[0].batch_id}`, type: 'overdue', urgent: false,
+          title: `${nd.length} running batch${nd.length > 1 ? 'es have' : ' has'} no planned date`,
+          body: list(nd.map((b: any) => b.batch_id)) + ' — generate in Date Calculator', link: '/date-calculator' })
+      }
+    } catch { /* the bell must still open */ }
+  }
+
   // ⑥ repairs waiting to be split
   const repairs = rRes.data || []
   if (repairs.length) notes.push({ id: 'repair', type: 'repair', urgent: false,

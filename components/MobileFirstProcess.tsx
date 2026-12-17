@@ -8,7 +8,9 @@ import { getCollabInfo } from '@/lib/collab'
 
 type Urg = { status: 'overdue' | 'due_soon' | 'on_track' | 'no_date'; daysDiff: number | null; label: string }
 
-export default function MobileFirstProcess({ rows, allBatches, selected, setSelected, sending, urgency, onSend, onRefresh }: {
+export default function MobileFirstProcess({ rows, allBatches, selected, setSelected, sending, urgency, canSend, onSend, onRefresh }: {
+  /** may this batch be sent? (order not on hold; planned date when Factory Settings says Block) */
+  canSend?: (b: any) => boolean
   rows: any[]; allBatches: any[]
   selected: Set<string>; setSelected: (s: Set<string>) => void
   sending: boolean
@@ -22,7 +24,7 @@ export default function MobileFirstProcess({ rows, allBatches, selected, setSele
   const list = rows.filter(b => (tab === 'all' || urgency(b.planned_date_raw).status === tab)
     && (!s || [b.batch_id, b.sub_prod_no, b.order_number, b.party, b.article, b.color, b.lab_no].some(v => String(v || '').toLowerCase().includes(s))))
   const n = (st: string) => rows.filter(b => urgency(b.planned_date_raw).status === st).length
-  const canPick = (b: any) => !!b.planned_date && b.planned_date !== '-'
+  const canPick = (b: any) => canSend ? canSend(b) : (!!b.planned_date && b.planned_date !== '-')
   const toggle = (b: any) => { if (!canPick(b)) return; const nx = new Set(selected); nx.has(b.id) ? nx.delete(b.id) : nx.add(b.id); setSelected(nx) }
   const selectAllShown = () => setSelected(new Set(list.filter(canPick).map(b => b.id)))
   const EDGE = { overdue: '#DC2626', due_soon: '#F59E0B', on_track: '#16A34A', no_date: '#9CA3AF' }
@@ -72,7 +74,7 @@ export default function MobileFirstProcess({ rows, allBatches, selected, setSele
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8, alignItems: 'center' }}>
                   <span style={pill('#E0E7FF', '#3730A3')}>→ {b.first_process || '?'}</span>
-                  <span style={pill(TINT[u.status][0], TINT[u.status][1])}>📅 {u.status === 'no_date' ? 'No date — generate in Date Calculator' : u.status === 'on_track' ? u.label : `${b.planned_date} · ${u.label}`}</span>
+                  <span style={pill(TINT[u.status][0], TINT[u.status][1])}>📅 {b.hold ? `⏸ On hold${b.hold_reason ? ' · ' + b.hold_reason : ''}` : u.status === 'no_date' ? (canPick(b) ? 'No date — can send, add later' : 'No date — generate in Date Calculator') : u.status === 'on_track' ? u.label : `${b.planned_date} · ${u.label}`}</span>
                   <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-tertiary)' }}>{isOpen ? '▲' : '▼'}</span>
                 </div>
               </div>
