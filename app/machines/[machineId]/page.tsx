@@ -15,7 +15,7 @@ import { buildHolidaySet, plannedDateForNumber, sundayOffFrom, scheduleDates, ho
 import { todayIST } from '@/lib/istDate'
 import { machinePaths } from '@/lib/pageAccess'
 import { isBatchFinished } from '@/lib/batchStatus'
-import { sameCode } from '@/lib/processCodes'
+import { sameCode, canonicalCode, runsAloneSet } from '@/lib/processCodes'
 import { collabBlockMessage } from '@/lib/collab'
 import { markProcessDone, getCurrentUser } from '@/lib/db'
 import { useIsMobile } from '@/lib/useIsMobile'
@@ -169,6 +169,7 @@ export default function MachinePage() {
   const statusText = (b: any) => b.reprocessedTo ? `Reprocessed → ${b.reprocessedTo}` : b.procDone ? 'Done' : b.faulty ? 'Faulty'
     : (b.status === 'hold' || b.orderHold) ? 'On hold' : b.current_process ? `${processNames[b.current_process] || b.current_process} sheet` : 'Not sent'
   const [processNames, setProcessNames] = useState<Record<string, string>>({})
+  const [aloneCodes, setAloneCodes] = useState<Set<string>>(new Set(['S', 'S2', 'Wash']))   // Process Master "Runs alone"
   // Print: shrink the print table so all columns fit the page width (app/globals.css @media print)
   useEffect(() => {
     const fit = () => {
@@ -301,6 +302,9 @@ export default function MachinePage() {
       const procMap: Record<string, string> = {}
       for (const p of processes) procMap[p.code] = p.name || p.code
       setProcessNames(procMap)
+      // SCQ / Washing: run alone, colour does not matter (Process Master "Runs alone")
+      const alone = runsAloneSet(processes)
+      setAloneCodes(alone)
 
       // Filter batches that belong to this machine.
       // KEY RULE: if machine handles MULTIPLE processes (e.g. SCQ + Dyeing),
@@ -359,6 +363,7 @@ export default function MachinePage() {
             readyDate:      ready.after.length ? ready.date : '',
             readyAfter:     ready.after,
             heldRow:        o.status === 'hold' || b.status === 'hold',
+            alone:          alone.has(canonicalCode(displayProcess)),
             atThisProcess,
             // order on hold → no plan number, not offered in Run Numbering
             orderHold:      o.status === 'hold',
@@ -584,8 +589,9 @@ export default function MachinePage() {
 
     // Sort by shade type (Light → Medium → Dark → Extra Dark) before opening modal
     // This ensures Run Numbering assigns numbers in shade sequence
-    const maxExisting = Math.max(0, ...batches.map(b => b.planNumber || 0))
-    const lastNumberedBatch = batches.find(b => b.planNumber === maxExisting)
+    // the shade cycle goes on from the last numbered shade step (SCQ / Washing colours don't count)
+    const maxExisting = Math.max(0, ...batches.filter(b => !b.alone).map(b => b.planNumber || 0))
+    const lastNumberedBatch = maxExisting > 0 ? batches.find(b => !b.alone && b.planNumber === maxExisting) : undefined
     const lastShadeRank = lastNumberedBatch ? shadeRank(lastNumberedBatch.shadeType) : 1
     const shadeCycle = [1, 2, 3, 4]
     const circularWeight = (rank: number) => {
@@ -610,7 +616,17 @@ export default function MachinePage() {
       return (a.batchId || '').localeCompare(b.batchId || '')
     })
 
-    setCollabBatches(sorted)
+    // SCQ / Washing ("Runs alone"): in the order the batches came, each alone,
+    // colour not looked at. The other steps (Dyeing …) keep the shade order
+    // above, in their own places of that list.
+    const came = [...unnumbered].sort((a, b) => String(a.timeStamp || '').localeCompare(String(b.timeStamp || ''))
+      || String(a.batchId || '').localeCompare(String(b.batchId || ''), undefined, { numeric: true })
+      || (a.processRoute || []).indexOf(a.currentProcess) - (b.processRoute || []).indexOf(b.currentProcess))
+    const shadeRows = sorted.filter(r => !r.alone)
+    let k = 0
+    const order = came.map(r => r.alone ? r : shadeRows[k++])
+
+    setCollabBatches(order)
     setShowCollabModal(true)
   }
 
@@ -719,7 +735,7 @@ export default function MachinePage() {
     }
     const out: OpenGroup[] = []
     for (const rows of m.values()) {
-      if (rows.some(r => r.procDone || r.procStarted)) continue
+      if (rows.some(r => r.procDone || r.procStarted || r.alone)) continue   // SCQ / Washing run alone
       const kg = rows.reduce((t, r) => t + (parseFloat(r.kg) || 0), 0)
       if (groupCap > 0 && kg >= groupCap - 1e-6) continue
       out.push({ num: rows[0].planNumber, code: rows[0].currentProcess, processName: rows[0].processName, color: rows[0].color,
@@ -847,7 +863,7 @@ export default function MachinePage() {
           onClose={() => setShowCollabModal(false)}
           availableBatches={collabBatches.map(b => ({
             batchId: b.rowKey || b.batchId, batchIdLabel: withSubProd(b.batchId, b.subProdNo), orderNumber: b.orderNo, orderId: b.orderId,
-            color: b.color, processCode: b.currentProcess, processName: b.processName, kg: parseFloat(b.kg) || 0, type: b.type, note: b.note || '' }))}
+            color: b.color, processCode: b.currentProcess, processName: b.processName, kg: parseFloat(b.kg) || 0, alone: !!b.alone, type: b.type, note: b.note || '' }))}
           machineCapacity={machine?.capacity || 500}
           machineName={machine?.name || machineId}
           onConfirm={handleCollaborationConfirm}
@@ -885,6 +901,8 @@ export default function MachinePage() {
   // plan order: numbered rows by number (then date), the rest after
   const deskRows = baseRows.filter(b => inTab(b, tab)).sort((a, b) =>
     ((a.planNumber > 0 ? 0 : 1) - (b.planNumber > 0 ? 0 : 1))
+    // grouped by day: day order first (a ready number moves up into an earlier day), so each day shows once
+    || (groupDay && a.planNumber > 0 && b.planNumber > 0 ? String(a.plannedDate || '9').localeCompare(String(b.plannedDate || '9')) : 0)
     || ((a.planNumber || 0) - (b.planNumber || 0))
     || String(a.batchId).localeCompare(String(b.batchId), undefined, { numeric: true }))
   // collab groups: the same number on the same process
@@ -1210,6 +1228,7 @@ export default function MachinePage() {
           processCode:  b.currentProcess,        // e.g. 'S', 'D'
           processName:  b.processName,           // e.g. 'SCQ', 'Dyeing'
           kg:           parseFloat(b.kg) || 0,
+          alone:        !!b.alone,                // SCQ / Washing — never grouped
           type:         b.type,
           note:         b.note || ''
         }))}

@@ -15,7 +15,7 @@ import { scheduleDates, hoursSettingsFrom, cleaningPlanFrom } from '@/lib/workda
 import { batchMachineMap } from '@/lib/machineMap'
 import { isBatchFinished } from '@/lib/batchStatus'
 import { todayIST } from '@/lib/istDate'
-import { canonicalCode, anchorColFor, DATE_COL } from '@/lib/processCodes'
+import { canonicalCode, anchorColFor, DATE_COL, runsAloneSet } from '@/lib/processCodes'
 import { processDaysFrom, readyDate, stepDone, routeOf } from '@/lib/datePlan'
 
 export interface PlanMachine {
@@ -212,4 +212,43 @@ export async function clearDatePlans(batchIds: string[]): Promise<void> {
 export async function openBatchIds(orderId: string): Promise<string[]> {
   const { data } = await dbSelect('batches', { order_id: `eq.${orderId}` }, 'id,status,is_done')
   return ((data || []) as any[]).filter(b => !isBatchFinished(b)).map(b => b.id)
+}
+
+/** Process Master "Runs alone" steps (SCQ, SCQ2, Washing until section47 is run) */
+export async function loadAloneCodes(): Promise<Set<string>> {
+  const { data, error } = await dbSelect('process_list', {}, 'code,runs_alone')
+  return runsAloneSet(error ? null : (data as any[]))
+}
+
+/**
+ * A "runs alone" step never shares a number: '' = fine, else why not.
+ * items = the numbers being saved now on this machine (num null = cleared).
+ */
+export async function aloneCheck(machine: PlanMachine, items: { batch: string; code: string; num: number | null }[],
+  alone: Set<string>): Promise<string> {
+  const mine = items.filter(i => i.num && i.num > 0 && alone.has(canonicalCode(i.code)))
+  if (!mine.length) return ''
+  const seen = new Map<string, string>()
+  for (const i of mine) {
+    const k = `${canonicalCode(i.code)}|${i.num}`
+    if (seen.has(k) && seen.get(k) !== i.batch) return `${i.code} runs alone — #${i.num} can have only one batch`
+    seen.set(k, i.batch)
+  }
+  const saving = new Set(items.map(i => `${i.batch}|${canonicalCode(i.code)}`))
+  const { data: bs } = await dbSelectAll('batches', { date_calc_plan: 'not.is.null' },
+    'id,batch_id,order_id,machine_id,status,is_done,process_route,process_machine_map,date_calc_plan')
+  const others = ((bs || []) as any[]).filter(b => !isBatchFinished(b) && mine.some(i => !saving.has(`${b.id}|${canonicalCode(i.code)}`)
+    && parseInt(b.date_calc_plan?.byProcess?.[i.code], 10) === i.num))
+  if (!others.length) return ''
+  const { data: orders } = await dbSelect('orders', { id: `in.(${[...new Set(others.map(b => b.order_id))].join(',')})` }, 'id,process_route,process_machines')
+  const oMap: Record<string, any> = {}
+  for (const o of (orders || []) as any[]) oMap[o.id] = o
+  for (const i of mine) {
+    const hit = others.find(b => b.id !== i.batch && parseInt(b.date_calc_plan?.byProcess?.[i.code], 10) === i.num
+      && !saving.has(`${b.id}|${canonicalCode(i.code)}`)
+      && (batchMachineMap(b, oMap[b.order_id] || {})[i.code] === machine.id
+        || (b.machine_id === machine.id && !Object.keys(batchMachineMap(b, oMap[b.order_id] || {})).length)))
+    if (hit) return `${i.code} runs alone — #${i.num} is already ${hit.batch_id} on ${machine.name || 'this machine'}`
+  }
+  return ''
 }

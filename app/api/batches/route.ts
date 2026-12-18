@@ -5,7 +5,7 @@ import { canonicalCode } from '@/lib/processCodes'
 import { guard, pick, canWorkProcess } from '@/lib/access'
 import { visibleOrderIds } from '@/lib/scopeServer'
 import { rpc, rpcFail } from '@/lib/rpc'
-import { redateMachine, loadPlanMachine, joinCheck } from '@/lib/planNumbers'
+import { redateMachine, loadPlanMachine, joinCheck, loadAloneCodes, aloneCheck } from '@/lib/planNumbers'
 import { countsTowardOrderQty } from '@/lib/batchStatus'
 import { cleanSubProd } from '@/lib/subProd'
 import { machineLoading, planAcrossMachines, reelSpeedNeeded, cycleNeeded, maxCycleOf, loadingSettingsFrom, nozzleFor, NozzleRow } from '@/lib/loading'
@@ -388,6 +388,11 @@ export async function POST(req: NextRequest) {
       const joins = (Array.isArray(payload.join) ? payload.join : []).filter((x: any) => x && x.batch && x.code && parseInt(x.num, 10) > 0)
         .map((x: any) => ({ batch: String(x.batch), code: String(x.code), num: parseInt(x.num, 10) }))
       const joinedKg: Record<string, number> = {}
+      // SCQ / Washing ("Runs alone" in Process Master) never share a number
+      const alone = await loadAloneCodes()
+      const aloneMsg = (c: string) => `${c} runs alone — it can't be grouped with another batch`
+      const soloJoin = joins.find((j: any) => alone.has(canonicalCode(j.code)))
+      if (soloJoin) return NextResponse.json({ ok: false, error: aloneMsg(soloJoin.code) }, { status: 409 })
       for (const j of joins) {
         const k = `${j.num}|${j.code}`
         const c = await joinCheck(machine, j, { admin: g.user?.role === 'admin', anyColour: payload.any_colour === true, extraKg: joinedKg[k] || 0 })
@@ -396,6 +401,8 @@ export async function POST(req: NextRequest) {
       }
       if (payload.auto) {
         const groups = (Array.isArray(payload.auto.groups) ? payload.auto.groups : []).map(clean).filter((g: any[]) => g.length)
+        const soloGroup = groups.find((gr: any[]) => gr.length > 1 && gr.some((m: any) => alone.has(canonicalCode(m.code))))
+        if (soloGroup) return NextResponse.json({ ok: false, error: aloneMsg(soloGroup.find((m: any) => alone.has(canonicalCode(m.code))).code) }, { status: 409 })
         if (groups.length) {
           const r = await rpc<any[]>('df_plan_auto', { p_machine: machine.id, p_members: clean(payload.auto.members), p_groups: groups })
           if (r.error) return rpcFail(r)
@@ -410,6 +417,10 @@ export async function POST(req: NextRequest) {
       }
       for (const j of joins) items.push({ batch: j.batch, code: j.code, num: j.num })
       if (!items.length) return NextResponse.json({ ok: true, items: [], plans: {} })
+      if (!payload.auto) {
+        const why = await aloneCheck(machine, items, alone)
+        if (why) return NextResponse.json({ ok: false, error: why }, { status: 409 })
+      }
 
       const withDates = await redateMachine(machine, items)
       const r2 = await rpc<Record<string, any>>('df_plan_set_many', { p_items: withDates })

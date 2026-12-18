@@ -73,3 +73,15 @@ export function canonicalKeys<T>(obj: Record<string, T> | null | undefined): Rec
   for (const [k, v] of Object.entries(obj || {})) out[canonicalCode(k)] = v
   return out
 }
+
+/**
+ * Steps that run ALONE on the machine sheet (Process Master → "Runs alone"):
+ * no collab group, colour does not matter — numbered in the order the batches
+ * came, not in shade order. Until the column exists (section47): SCQ, SCQ2, Washing.
+ */
+export const DEFAULT_RUNS_ALONE = ['S', 'S2', 'Wash']
+export function runsAloneSet(processes: { code: string; runs_alone?: boolean | null }[] | null | undefined): Set<string> {
+  const list = processes || []
+  if (!list.some(p => typeof p.runs_alone === 'boolean')) return new Set(DEFAULT_RUNS_ALONE)
+  return new Set(list.filter(p => p.runs_alone).map(p => canonicalCode(p.code)))
+}

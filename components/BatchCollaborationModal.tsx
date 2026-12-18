@@ -14,6 +14,7 @@ interface Batch {
   kg: number
   type?: string
   note?: string
+  alone?: boolean   // SCQ / Washing — runs alone, never in a group (Process Master "Runs alone")
 }
 
 interface CollabGroup {
@@ -66,10 +67,11 @@ const processColors: Record<string, { bg: string; text: string }> = {
 const getPS = (code?: string) => processColors[code || ''] || { bg: '#F3F4F6', text: '#374151' }
 
 const groupByColorProcess = (batches: Batch[]) => {
-  const map: Record<string, { color: string; processCode: string; processName: string; batches: Batch[] }> = {}
+  const map: Record<string, { color: string; processCode: string; processName: string; alone: boolean; batches: Batch[] }> = {}
   for (const b of batches) {
-    const key = `${(b.color || '').trim()}____${b.processCode || ''}`
-    if (!map[key]) map[key] = { color: b.color || '', processCode: b.processCode || '', processName: b.processName || b.processCode || '', batches: [] }
+    // runs alone: one list per step, any colour, in the order the batches came
+    const key = b.alone ? `__alone__${b.processCode || ''}` : `${(b.color || '').trim()}____${b.processCode || ''}`
+    if (!map[key]) map[key] = { color: b.alone ? 'Any colour' : b.color || '', processCode: b.processCode || '', processName: b.processName || b.processCode || '', alone: !!b.alone, batches: [] }
     map[key].batches.push(b)
   }
   return Object.values(map)
@@ -131,13 +133,14 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
   // An open group is shown only when a waiting batch here can join it: same
   // process, same colour (admin "Any colour" shows the others too) and it fits
   // the room left. A group that already got a batch in this popup stays.
-  const canJoin = (g: OpenGroup, b: Batch) => b.processCode === g.code && ((isAdmin && anyColour) || sameColour(b.color, g.color))
+  const canJoin = (g: OpenGroup, b: Batch) => !b.alone && b.processCode === g.code && ((isAdmin && anyColour) || sameColour(b.color, g.color))
     && b.kg <= targetKg - groupKg(g) + 1e-6
   const freeBatches    = availableBatches.filter(b => !isBatchInGroup(b.batchId))
   const shownGroups = openGroups.filter(g => joinedTo(g).length > 0 || freeBatches.some(b => canJoin(g, b)))
   const colorGroups    = groupByColorProcess(freeBatches)
 
   const toggleSelect = (batch: Batch) => {
+    if (batch.alone) return   // SCQ / Washing never go into a group
     const s = new Set(selectedIds)
     if (s.has(batch.batchId)) {
       s.delete(batch.batchId)
@@ -182,7 +185,7 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
         <div style={{ padding: isMobile ? '12px 14px' : '16px 24px', borderBottom:'1px solid #E2E8F0', flexShrink:0, display:'flex', alignItems:'flex-start', justifyContent:'space-between' }}>
           <div>
             <div style={{ fontSize:17, fontWeight:700 }}>Review batch collaboration — {machineName}</div>
-            <div style={{ fontSize:12, color:'#718096', marginTop:2 }}>Capacity: <strong>{machineCapacity} Kg</strong> · Group limit: <strong>{targetKg} Kg ({loadPct} %)</strong> · numbering in shade order (Light → Medium → Dark → Extra Dark)</div>
+            <div style={{ fontSize:12, color:'#718096', marginTop:2 }}>Capacity: <strong>{machineCapacity} Kg</strong> · Group limit: <strong>{targetKg} Kg ({loadPct} %)</strong> · numbering in shade order (Light → Medium → Dark → Extra Dark) · SCQ / Washing: in the order batches came, each alone</div>
             <div style={{ fontSize:11, color:'#10B981', marginTop:3, fontWeight:600 }}>✓ Checked batches will be numbered · Only same-process batches can be grouped together</div>
           </div>
           <button onClick={onClose} style={{ background:'none', border:'none', fontSize:22, cursor:'pointer', color:'#718096' }}>×</button>
@@ -225,8 +228,9 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
                       <div style={{ display:'flex', alignItems:'center', gap:8 }}>
                         <span style={{ fontSize:13, fontWeight:700, color:'#E53E3E' }}>{group.color}</span>
                         <span style={{ fontSize:11, fontWeight:700, padding:'2px 10px', borderRadius:10, background:ps.bg, color:ps.text }}>{group.processName}</span>
+                        {group.alone && <span style={{ fontSize:11, color:'#0369A1', fontWeight:600 }}>runs alone · in the order batches came · no collab</span>}
                       </div>
-                      <span style={{ fontSize:11, color:'#718096' }}>{group.batches.length} batch{group.batches.length !== 1 ? 'es' : ''} · {totalKg} Kg{totalKg < targetKg && <span style={{ color:'#F59E0B', marginLeft:4 }}>⚠ Low</span>}</span>
+                      <span style={{ fontSize:11, color:'#718096' }}>{group.batches.length} batch{group.batches.length !== 1 ? 'es' : ''} · {Math.round(totalKg * 100) / 100} Kg{!group.alone && totalKg < targetKg && <span style={{ color:'#F59E0B', marginLeft:4 }}>⚠ Low</span>}</span>
                     </div>
                     <div style={{ padding:6 }}>
                       {group.batches.map(batch => {
@@ -235,7 +239,7 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
                           <div key={batch.batchId} onClick={() => !lockedOut && toggleSelect(batch)}
                             style={{ padding:'7px 10px', marginBottom:3, borderRadius:6, display:'flex', alignItems:'center', gap:8,
                               background: isSel ? ps.bg : 'white', border: isSel ? `2px solid ${ps.text}` : '1px solid #E2E8F0',
-                              cursor: lockedOut ? 'not-allowed' : 'pointer', opacity: checkedIds.has(batch.batchId) ? 1 : 0.5 }}>
+                              cursor: lockedOut ? 'not-allowed' : batch.alone ? 'default' : 'pointer', opacity: checkedIds.has(batch.batchId) ? 1 : 0.5 }}>
                             <input type="checkbox" checked={checkedIds.has(batch.batchId)}
                               onChange={e => { e.stopPropagation(); toggleChecked(batch.batchId) }}
                               onClick={e => e.stopPropagation()}
@@ -245,7 +249,7 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
                               <div style={{ fontSize:10, color:'#718096' }}>{batch.orderNumber} · {batch.kg} Kg</div>
                             </div>
                             <span style={{ fontSize:10, fontWeight:700, padding:'2px 8px', borderRadius:8, background:ps.bg, color:ps.text, border:`1px solid ${ps.text}`, flexShrink:0 }}>{group.processName}</span>
-                            <div style={{ width:15, height:15, borderRadius:3, flexShrink:0, border: isSel ? `2px solid ${ps.text}` : '2px solid #CBD5E0', background: isSel ? ps.text : 'white', display:'flex', alignItems:'center', justifyContent:'center', color:'white', fontSize:9 }}>{isSel && '✓'}</div>
+                            {!batch.alone && <div style={{ width:15, height:15, borderRadius:3, flexShrink:0, border: isSel ? `2px solid ${ps.text}` : '2px solid #CBD5E0', background: isSel ? ps.text : 'white', display:'flex', alignItems:'center', justifyContent:'center', color:'white', fontSize:9 }}>{isSel && '✓'}</div>}
                           </div>
                         )
                       })}

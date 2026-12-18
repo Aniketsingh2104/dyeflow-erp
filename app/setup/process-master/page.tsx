@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
+import { canonicalCode, DEFAULT_RUNS_ALONE } from '@/lib/processCodes'
 
 interface ProcessDef {
   id: string
@@ -12,6 +13,7 @@ interface ProcessDef {
   allow_faulty: boolean
   allow_fob: boolean
   is_enabled: boolean
+  runs_alone?: boolean | null   // machine sheet: no collab, numbered in the order batches came (section47)
 }
 
 export default function ProcessMasterPage() {
@@ -105,6 +107,15 @@ export default function ProcessMasterPage() {
     load()
   }
 
+  // Runs alone: SCQ / SCQ2 / Washing by default until the column exists
+  const aloneOf = (p: ProcessDef) => typeof p.runs_alone === 'boolean' ? p.runs_alone : DEFAULT_RUNS_ALONE.includes(canonicalCode(p.code))
+  const toggleAlone = async (p: ProcessDef) => {
+    const r = await fetch('/api/processes', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update', id: p.id, runs_alone: !aloneOf(p) }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!r.ok) { alert('Not saved: ' + (r.error || 'Unknown error')); return }
+    load()
+  }
+
   const moveUp = async (idx: number) => {
     if (idx === 0) return
     const updated = [...processes]
@@ -177,21 +188,22 @@ export default function ProcessMasterPage() {
         <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', minWidth: 900 }}>
           <colgroup>
             <col style={{ width: 60 }} /><col style={{ width: 110 }} /><col /><col style={{ width: 80 }} /><col style={{ width: 120 }} /><col style={{ width: 130 }} />
-            <col style={{ width: 100 }} /><col style={{ width: 100 }} /><col style={{ width: 100 }} /><col style={{ width: 160 }} />
+            <col style={{ width: 100 }} /><col style={{ width: 100 }} /><col style={{ width: 110 }} /><col style={{ width: 100 }} /><col style={{ width: 160 }} />
           </colgroup>
           <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: 'var(--bg-secondary)' }}>
             <tr>
-              {['#', 'Code', 'Name', 'Days', 'Hours / batch', 'Status', 'Faulty', 'FOB', 'Move', 'Actions'].map(h => (
-                <th key={h} style={{ padding: '12px 16px', textAlign: ['#', 'Days', 'Hours / batch', 'Faulty', 'FOB'].includes(h) ? 'center' : 'left', fontSize: 12, fontWeight: 700,
+              {['#', 'Code', 'Name', 'Days', 'Hours / batch', 'Status', 'Faulty', 'FOB', 'Runs alone', 'Move', 'Actions'].map(h => (
+                <th key={h} title={h === 'Runs alone' ? 'Machine sheet: no collab, colour does not matter — numbered in the order batches came (SCQ, Washing)' : undefined}
+                  style={{ padding: '12px 16px', textAlign: ['#', 'Days', 'Hours / batch', 'Faulty', 'FOB', 'Runs alone'].includes(h) ? 'center' : 'left', fontSize: 12, fontWeight: 700,
                   color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', borderBottom: '2px solid var(--border-light)', whiteSpace: 'nowrap' }}>{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={10} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</td></tr>
+              <tr><td colSpan={11} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</td></tr>
             ) : filtered.length === 0 ? (
-              <tr><td colSpan={10} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>
+              <tr><td colSpan={11} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>
                 {processes.length === 0 ? 'No processes yet. Click "+ Add Process".' : 'No results.'}
               </td></tr>
             ) : (
@@ -218,6 +230,11 @@ export default function ProcessMasterPage() {
                   <td style={{ padding: '12px 16px', textAlign: 'center' }}>
                     <input type="checkbox" checked={p.allow_fob} onChange={() => toggleFob(p)} title="FOB can be raised at this process"
                       style={{ width: 18, height: 18, cursor: 'pointer', accentColor: '#7C3AED' }} />
+                  </td>
+                  <td style={{ padding: '12px 16px', textAlign: 'center' }}>
+                    <input type="checkbox" checked={aloneOf(p)} onChange={() => toggleAlone(p)}
+                      title="Machine sheet: runs alone (no collab), any colour — numbered in the order batches came"
+                      style={{ width: 18, height: 18, cursor: 'pointer', accentColor: '#0369A1' }} />
                   </td>
                   <td style={{ padding: '12px 16px' }}>
                     <div style={{ display: 'flex', gap: 6 }}>
