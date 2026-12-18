@@ -251,7 +251,9 @@ export default function DateCalculatorPage() {
   const today = todayIST()
   const nameOf = useCallback((c: string) => names[c] || c, [names])
   const mName = useCallback((id: string) => machName[id] || 'a machine', [machName])
-  const inputOf = (r: Row) => ({ route: r.route, machineSteps: r.steps, orderDate: r.orderDate, repairStart: r.repairStart, hold: r.hold, locks: r.locks, done: r.doneAt })
+  // a machine step's date comes only from the machine sheet (hours per day) — never typed here
+  const freeLocks = (r: Row) => Object.fromEntries(Object.entries(r.locks || {}).filter(([c]) => !isMachineStep(c)))
+  const inputOf = (r: Row) => ({ route: r.route, machineSteps: r.steps, orderDate: r.orderDate, repairStart: r.repairStart, hold: r.hold, locks: freeLocks(r), done: r.doneAt })
   const views = useMemo(() => {
     const v = new Map<string, View>()
     for (const r of rows) {
@@ -334,6 +336,7 @@ export default function DateCalculatorPage() {
 
   // 🔒 a typed date — kept by Generate / Update until unlocked
   const saveLock = async (r: Row, code: string, text: string) => {
+    if (isMachineStep(code)) { setNotice({ kind: 'err', text: `${nameOf(code)} is a machine step — change its date on the machine sheet` }); return false }
     const ymd = typedDate(text)
     if (ymd === null) { setNotice({ kind: 'err', text: `${r.batchId} ${nameOf(code)}: "${text}" is not a date (dd/mm/yyyy) — not saved` }); return false }
     const locks = { ...r.locks }, dates = { ...r.dates }
@@ -463,7 +466,7 @@ export default function DateCalculatorPage() {
     const mach = r.steps.find(s => s.code === code)
     const saved = r.dates[code] || ''
     const fresh = v.preview[code] || ''
-    const locked = !!r.locks[code]
+    const locked = !!r.locks[code] && !isMachineStep(code)
     const isDone = r.done.includes(code)
     const showSaved = v.st === 'planned' || v.st === 'late' || v.st === 'update'
     const date = showSaved ? saved : fresh
@@ -472,6 +475,8 @@ export default function DateCalculatorPage() {
     const isEdit = editing?.uuid === r.uuid && editing.code === code
     const base: React.CSSProperties = { display: 'inline-flex', flexDirection: 'column', alignItems: 'center', borderWidth: 1, borderStyle: 'solid', borderRadius: 7,
       padding: '2px 7px', margin: '2px 0', lineHeight: 1.15, whiteSpace: 'nowrap', cursor: canEdit && v.st !== 'hold' ? 'pointer' : 'default' }
+    const editable = canEdit && v.st !== 'hold' && !isMachineStep(code)
+    base.cursor = editable || mach ? 'pointer' : 'default'
     const style: React.CSSProperties = locked ? { ...base, background: '#FEF3C7', borderColor: '#FCD34D', color: '#78350F', fontWeight: 700 }
       : mach ? { ...base, background: '#DBEAFE', borderColor: '#93C5FD', color: '#1E3A8A', fontWeight: 700 }
       : { ...base, background: '#F0FDF4', borderColor: '#BBF7D0', color: '#14532D' }
@@ -479,11 +484,14 @@ export default function DateCalculatorPage() {
     if (isDone) style.opacity = 0.55
     const label = (d: string) => mach || code === 'Dispatch' ? `${wkd(d)} ${ddmm(d)}` : ddmm(d)
     const title = locked ? `🔒 typed by hand — kept by Generate / Update (click to change; empty = unlock)`
-      : mach ? `Machine date — ${mName(mach.machine!)}${mach.num && mach.num > 0 ? ' #' + mach.num : ''}`
+      : mach ? `Machine-sheet date — ${mName(mach.machine!)}${mach.num && mach.num > 0 ? ' #' + mach.num : ''} · change it on the machine sheet (click to open)`
       : suggestion ? 'What ⚙ Generate will give' : canEdit ? 'Click to type a date (🔒 kept)' : undefined
     return (
       <span key={code} title={title} style={style}
-        onClick={() => { if (canEdit && v.st !== 'hold' && !isEdit) startEdit({ uuid: r.uuid, code, text: ddmmyyyy(r.locks[code] || saved || fresh) }) }}>
+        onClick={() => {
+          if (mach) { window.open(`/machines/${mach.machine}`, '_blank'); return }
+          if (editable && !isEdit) startEdit({ uuid: r.uuid, code, text: ddmmyyyy(r.locks[code] || saved || fresh) })
+        }}>
         <span style={{ fontSize: 9.5, opacity: 0.8, fontWeight: 600 }}>{isDone ? '✓ ' : ''}{locked ? '🔒 ' : ''}{nameOf(code)}</span>
         {isEdit ? (
           <input autoFocus value={editing!.text} placeholder="dd/mm/yyyy" style={{ width: 86, fontSize: 12, padding: '1px 4px', border: '1px solid #93C5FD', borderRadius: 4 }}
@@ -520,7 +528,7 @@ export default function DateCalculatorPage() {
       case 'late': return <><span className="spl-stg bad">Late</span><div className="ord-tiny" style={{ marginTop: 2 }}>dispatch {ddmm(r.dates.Dispatch)} passed</div></>
       case 'hold': return <><span className="spl-stg grey">⏸ On hold</span><div className="ord-tiny" style={{ marginTop: 2 }}>dates removed — back when released</div></>
       case 'planned': {
-        const n = Object.keys(r.locks).length
+        const n = Object.keys(freeLocks(r)).length
         return <><span className="spl-stg ok">✓ Planned</span>{n ? <div className="ord-tiny" style={{ marginTop: 2 }}>🔒 {n} date{n > 1 ? 's' : ''} typed</div> : null}
           {r.repairStart ? <div className="ord-tiny">🔁 repair</div> : null}</>
       }
@@ -671,7 +679,7 @@ export default function DateCalculatorPage() {
         </table>
       </div>
       <div className="ord-legend" style={{ flexShrink: 0 }}>
-        Blue = machine-sheet date · green = worked out · dashed = what ⚙ Generate will give · 🔒 = typed by hand, kept (click a date to type one; empty = unlock) · <s>crossed</s> = old date, 🔄 Update gives the new one · ✓ = step done · ⛓ = collab group · drag a column edge to resize
+        Blue = machine-sheet date (hours per day — change it on the machine sheet; click to open) · green = worked out · dashed = what ⚙ Generate will give · 🔒 = typed by hand, kept (click a date to type one; empty = unlock) · <s>crossed</s> = old date, 🔄 Update gives the new one · ✓ = step done · ⛓ = collab group · drag a column edge to resize
       </div>
 
       {showPD && (

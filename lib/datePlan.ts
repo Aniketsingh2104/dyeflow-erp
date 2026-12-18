@@ -90,7 +90,7 @@ export interface PlanInput {
   orderDate: string               // YYYY-MM-DD
   repairStart: string             // '' = not a repair batch
   hold: boolean
-  locks: Record<string, string>   // typed dates, kept
+  locks: Record<string, string>   // typed dates, kept (not on machine steps)
   done?: Record<string, string>   // steps already done → the day they were done
 }
 export type PlanStatus = 'planned' | 'waiting' | 'hold' | 'skip'
@@ -160,7 +160,8 @@ export function planBatch(inp: PlanInput, kg: number, maps: DayMaps, holidaySet:
         if (!dates[c] || dates[c] < min) dates[c] = min
       }
     }
-    for (const [c, d] of Object.entries(inp.locks || {})) if (d && full.includes(c)) dates[c] = d
+    // typed dates are kept — but never on a machine step (its date is the machine sheet's, by hours per day)
+    for (const [c, d] of Object.entries(inp.locks || {})) if (d && full.includes(c) && !isMachineStep(c)) dates[c] = d
     addLoad(load, dates, kg)
     return { status: 'planned', dates, src }
   }

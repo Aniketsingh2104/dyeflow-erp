@@ -71,3 +71,11 @@ test('steps already done keep their day; the next ones are not before today', ()
   assert.equal(p.dates.Packing, '2026-12-19')
   assert.equal(p.dates.Dispatch, '2026-12-21') // Sunday skipped
 })
+
+test('a typed date on a machine step is ignored — the machine sheet date wins', () => {
+  const inp = { route: R('D/F/Packing/Dispatch'), machineSteps: [{ code: 'D', machine: 'j28', num: 4, date: '2026-12-23' }],
+    orderDate: '2026-12-10', repairStart: '', hold: false, locks: { D: '2026-12-22', F: '2026-12-26' } }
+  const p = planBatch(inp, 100, maps, hol, T, rules)
+  assert.equal(p.dates.D, '2026-12-23')
+  assert.equal(p.dates.F, '2026-12-26')
+})
