@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useIsMobile } from '@/lib/useIsMobile'
 
 interface Batch {
@@ -86,8 +86,14 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
   const [joins,           setJoins]           = useState<Record<string, string>>({})
   const [anyColour,       setAnyColour]       = useState(false)
 
+  // Start clean only when the popup OPENS. It used to start again whenever
+  // availableBatches changed — and the machine page passes a new list on every
+  // render, so its 30-second auto refresh wiped the collab groups being made.
+  const wasOpen = useRef(false)
   useEffect(() => {
-    if (isOpen) {
+    const opening = isOpen && !wasOpen.current
+    wasOpen.current = isOpen
+    if (opening) {
       setCollabGroups([])
       setSelectedIds(new Set())
       setSelectedProcess('')
@@ -95,7 +101,7 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
       setJoins({})
       setAnyColour(false)
     }
-  }, [isOpen, availableBatches])
+  }, [isOpen, availableBatches])   // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!isOpen) return null
 
