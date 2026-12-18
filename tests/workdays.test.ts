@@ -44,3 +44,16 @@ test('banner: the latest cleaning day up to today', () => {
   assert.equal(latestCleaningDue(c, '2026-12-16', hol), '2026-12-02')
   assert.equal(latestCleaningDue({ days: [13, 28], hours: 4 }, '2026-12-17', hol), '2026-12-14')   // 13/12 is a Sunday
 })
+
+import { buildShadeIndex, shadeOf, shadeRank } from '@/lib/shadeOf'
+test('shade from Shade Master, then without codes, then parts, else a guess', () => {
+  const idx = buildShadeIndex([{ shade_name: 'Silver', shade_group: 'Light' }, { shade_name: 'V ALMONDINE', shade_group: 'Light' },
+    { shade_name: 'grey', shade_group: 'Medium' }, { shade_name: 'NAVY', shade_group: 'Dark' }, { shade_name: 'jet black', shade_group: 'extra dark' }])
+  assert.deepEqual(shadeOf(' SILVER ', idx), { shade: 'Light', guess: false })
+  assert.deepEqual(shadeOf('V ALMONDINE CKU-23348', idx), { shade: 'Light', guess: false })
+  assert.deepEqual(shadeOf('QUITE SHADE/ GREY', idx), { shade: 'Medium', guess: false })
+  assert.deepEqual(shadeOf('JET BLACK', idx), { shade: 'Extra Dark', guess: false })
+  assert.deepEqual(shadeOf('DARK SHADOW', idx), { shade: 'Dark', guess: true })
+  assert.deepEqual(shadeOf('APC', idx), { shade: 'Medium', guess: true })
+  assert.equal(shadeRank('Extra Dark'), 4)
+})

@@ -20,25 +20,9 @@ import { collabBlockMessage } from '@/lib/collab'
 import { markProcessDone, getCurrentUser } from '@/lib/db'
 import { useIsMobile } from '@/lib/useIsMobile'
 import MobileMachineSheet from '@/components/MobileMachineSheet'
+import { buildShadeIndex, shadeOf, shadeRank } from '@/lib/shadeOf'
 
-// Helper functions
-const getShadeTypeByColor = (color: string): string => {
-  const c = (color || '').toLowerCase()
-  if (c.includes('white') || c.includes('bleach') || c.includes('optical')) return 'White'
-  if (c.includes('light') || c.includes('pale') || c.includes('cream') || c.includes('beige') || c.includes('pastel')) return 'Light'
-  if (c.includes('dark') || c.includes('black') || c.includes('navy') || c.includes('deep')) return 'Dark'
-  if (c.includes('medium') || c.includes('normal')) return 'Medium'
-  return 'Medium'
-}
-
-const getShadeTypeRank = (color: string): number => {
-  const shade = getShadeTypeByColor(color)
-  if (shade === 'Light') return 1
-  if (shade === 'Medium') return 2
-  if (shade === 'Dark') return 3
-  if (shade === 'Extra Dark') return 4
-  return 99  // For White and others
-}
+// Shade of a colour: Setup → Shade Master (lib/shadeOf.ts), guessed from the name only when it is not there
 
 
 const formatDate = (dateStr: string) => {
@@ -258,7 +242,7 @@ export default function MachinePage() {
   const loadData = async () => {
     try {
       // Fetch machine, batches, and orders from Supabase APIs
-      const [machRes, batchRes, orderRes, procRes, holRes0, repairRes, factoryRes] = await Promise.all([
+      const [machRes, batchRes, orderRes, procRes, holRes0, repairRes, factoryRes, shadeRes] = await Promise.all([
         fetch('/api/machines', { cache: 'no-store' }).then(r => r.json()),
         fetch('/api/batches', { cache: 'no-store' }).then(r => r.json()),
         fetch('/api/orders', { cache: 'no-store' }).then(r => r.json()),
@@ -266,6 +250,7 @@ export default function MachinePage() {
         fetch(`/api/holidays?machine_id=${machineId}`, { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
         fetch('/api/repairing-orders', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
         fetch('/api/setup/settings?key=factory', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ value: null })),
+        fetch('/api/shade-master', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
       ])
       // Build set of batch UUIDs in repairing_orders with status='pending' (not yet split)
       const repairPendingUUIDs = new Set(
@@ -279,6 +264,7 @@ export default function MachinePage() {
       const allBatches:   any[] = batchRes.data  || []
       const allOrders:    any[] = orderRes.data  || []
       const processes:    any[] = procRes.data   || []
+      const shadeIdx = buildShadeIndex(shadeRes?.data || [])   // Setup → Shade Master
 
       // Resolve machine from URL param (could be UUID or name-slug)
       const foundMachine = machinesList.find((m: any) => {
@@ -326,7 +312,8 @@ export default function MachinePage() {
         const o = oMap[b.order_id] || {}
         const processRoute: string[] = (b.process_route?.length ? b.process_route : null)
           || (o.process_route?.length ? o.process_route : null) || []
-        const shadeType = getShadeTypeByColor(o.color || '')
+        const sh = shadeOf(o.color || '', shadeIdx)
+        const shadeType = sh.shade
 
         // Which processes of THIS batch run on THIS machine — from the batch's
         // own machine-per-process map (lib/machineMap.ts). A batch whose D runs
@@ -412,6 +399,7 @@ export default function MachinePage() {
             displayProcess,
             shadeType,
             shadeMasterType: shadeType,
+            shadeGuess:     sh.guess,     // not in Shade Master — guessed from the colour name
           })
         }
       }
@@ -533,17 +521,25 @@ export default function MachinePage() {
       if (!row || used.has(row.rowKey)) continue
       used.add(row.rowKey); join.push({ batch: row.id, code: row.currentProcess, num: j.num })
     }
-    for (const group of collabGroups) {
-      const g: { batch: string; code: string }[] = []
-      for (const item of group.batches || []) {
-        const row = rowFor(item.batchId)
-        if (!row || used.has(row.rowKey)) continue
-        used.add(row.rowKey); g.push({ batch: row.id, code: row.currentProcess })
+    // Numbers go in the order the popup shows (Run Numbering's shade cycle):
+    // a collab group takes its number where its first batch stands
+    const groupOf = new Map<string, any>()
+    for (const group of collabGroups) for (const item of group.batches || []) { const row = rowFor(item.batchId); if (row) groupOf.set(row.rowKey, group) }
+    const order = [...collabBatches, ...batches.filter(b => !collabBatches.some(c => c.rowKey === b.rowKey))]
+    for (const b of order) {
+      if (used.has(b.rowKey)) continue
+      const group = groupOf.get(b.rowKey)
+      if (group) {
+        const g: { batch: string; code: string }[] = []
+        for (const item of group.batches || []) {
+          const row = rowFor(item.batchId)
+          if (!row || used.has(row.rowKey)) continue
+          used.add(row.rowKey); g.push({ batch: row.id, code: row.currentProcess })
+        }
+        if (g.length) groups.push(g)
+        continue
       }
-      if (g.length) groups.push(g)
-    }
-    for (const b of batches) {
-      if (b.planNumber || b.procDone || b.orderHold || used.has(b.rowKey)) continue
+      if (b.planNumber || b.procDone || b.orderHold) continue
       if (skipBatchIds.includes(b.rowKey) || skipBatchIds.includes(b.batchId)) continue
       used.add(b.rowKey); groups.push([{ batch: b.id, code: b.currentProcess }])
     }
@@ -565,7 +561,7 @@ export default function MachinePage() {
     // This ensures Run Numbering assigns numbers in shade sequence
     const maxExisting = Math.max(0, ...batches.map(b => b.planNumber || 0))
     const lastNumberedBatch = batches.find(b => b.planNumber === maxExisting)
-    const lastShadeRank = lastNumberedBatch ? getShadeTypeRank(lastNumberedBatch.color) : 1
+    const lastShadeRank = lastNumberedBatch ? shadeRank(lastNumberedBatch.shadeType) : 1
     const shadeCycle = [1, 2, 3, 4]
     const circularWeight = (rank: number) => {
       if (!shadeCycle.includes(rank)) return 99
@@ -576,8 +572,11 @@ export default function MachinePage() {
 
     const sorted = [...unnumbered].sort((a, b) => {
       // Primary: shade sequence (circular from last numbered shade)
-      const shadeDiff = circularWeight(getShadeTypeRank(a.color)) - circularWeight(getShadeTypeRank(b.color))
+      const shadeDiff = circularWeight(shadeRank(a.shadeType)) - circularWeight(shadeRank(b.shadeType))
       if (shadeDiff !== 0) return shadeDiff
+      // same shade → the same colour together
+      const colDiff = String(a.color || '').trim().toUpperCase().localeCompare(String(b.color || '').trim().toUpperCase())
+      if (colDiff !== 0) return colDiff
       // Secondary: same shade → group by process (SCQ before Dyeing within same shade)
       const procA = a.currentProcess || ''
       const procB = b.currentProcess || ''
@@ -951,7 +950,9 @@ export default function MachinePage() {
         const dark = /dark/i.test(s)
         return <span style={{ padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap',
           background: /extra/i.test(s) ? '#111827' : dark ? '#374151' : /light/i.test(s) ? '#DBEAFE' : '#E0E7FF',
-          color: dark ? '#fff' : /light/i.test(s) ? '#1E40AF' : '#3730A3' }}>{s || '—'}</span>
+          color: dark ? '#fff' : /light/i.test(s) ? '#1E40AF' : '#3730A3' }}
+          title={batch.shadeGuess ? `${batch.color} is not in Shade Master — shade guessed from the name. Add it in Setup → Shade Master.` : 'From Shade Master'}>
+          {s || '—'}{batch.shadeGuess ? ' ?' : ''}</span>
       }
       case 'timeStamp': return batch.timeStamp ? formatDate(batch.timeStamp) : <span className="ord-nil">—</span>
       case 'color': return <b>{batch.color || '—'}</b>
@@ -1156,7 +1157,7 @@ export default function MachinePage() {
         </table>
       </div>
       <div className="ord-legend" style={{ flexShrink: 0 }}>
-        Rows in plan order{groupDay ? ', one band per planned day (hours per batch, cleaning hours taken off)' : ''} · ⛓ purple bar = collab group (one number) · ➕ = add to this group (kg of room left, up to {groupCap} kg) · red date = date passed · drag a column edge to resize (remembered on this computer) · ↵ Wrap text on/off · colours must be in Shade Master
+        Rows in plan order{groupDay ? ', one band per planned day (hours per batch, cleaning hours taken off)' : ''} · ⛓ purple bar = collab group (one number) · ➕ = add to this group (kg of room left, up to {groupCap} kg) · red date = date passed · drag a column edge to resize (remembered on this computer) · ↵ Wrap text on/off · shade from Shade Master ("?" = not there, guessed from the name)
       </div>
 
       {/* Batch Collaboration Modal */}
