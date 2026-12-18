@@ -5,13 +5,13 @@ import { BatchTextCell } from '@/components/BatchTextCell'
 import MachineNav from '@/components/MachineNav'
 import { withSubProd } from '@/lib/subProd'
 import { batchMachineMap } from '@/lib/machineMap'
-import { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
 import { useParams, useRouter } from 'next/navigation'
 import BatchCollaborationModal, { OpenGroup, GroupJoin } from '@/components/BatchCollaborationModal'
 import { usePermission, useSupervisorFilter } from '@/lib/permissions'
 import { AccessDenied } from '@/lib/AccessDenied'
-import { buildHolidaySet, plannedDateForNumber, sundayOffFrom, scheduleDates, hoursSettingsFrom, HoursSettings, DEFAULT_HOURS, cleaningPlanFrom } from '@/lib/workdays'
+import { buildHolidaySet, plannedDateForNumber, sundayOffFrom, scheduleDates, hoursSettingsFrom, HoursSettings, DEFAULT_HOURS, cleaningPlanFrom, isCleaningDay } from '@/lib/workdays'
 import { todayIST } from '@/lib/istDate'
 import { machinePaths } from '@/lib/pageAccess'
 import { isBatchFinished } from '@/lib/batchStatus'
@@ -60,35 +60,38 @@ const getPlannedDateByNumber = (planNumber: number, baseDate: string, holidaySet
   plannedDateForNumber(planNumber, baseDate || todayIST(), holidaySet)
 
 // Column definitions
+// Machine sheet columns — NO. and PLANNED DATE first (numbering is what this sheet is for),
+// STATUS last (pinned on the right). Widths are dragged per column and kept per machine.
 const COLUMNS = [
-  { key: 'batchId', label: 'BATCH ID', defaultWidth: 120, canHide: false },
-  { key: 'subProdNo', label: 'SUB PROD NO.', defaultWidth: 110, canHide: true },
-  { key: 'shadeType', label: 'SHADE', defaultWidth: 100, canHide: true },
-  { key: 'timeStamp', label: 'TIME STAMP', defaultWidth: 110, canHide: true },
-  { key: 'orderNo', label: 'ORDER NUMBER', defaultWidth: 130, canHide: true },
-  { key: 'party', label: 'PARTY', defaultWidth: 150, canHide: true },
+  { key: 'planNumber', label: 'NO.', defaultWidth: 112, canHide: false },
+  { key: 'plannedDate', label: 'PLANNED DATE', defaultWidth: 112, canHide: true },
+  { key: 'batchId', label: 'BATCH ID', defaultWidth: 132, canHide: false },
+  { key: 'subProdNo', label: 'SUB PROD NO.', defaultWidth: 104, canHide: true },
+  { key: 'shadeType', label: 'SHADE', defaultWidth: 92, canHide: true },
+  { key: 'timeStamp', label: 'TIME STAMP', defaultWidth: 96, canHide: true },
+  { key: 'orderNo', label: 'ORDER NUMBER', defaultWidth: 108, canHide: true },
+  { key: 'party', label: 'PARTY', defaultWidth: 120, canHide: true },
   { key: 'subParty', label: 'SUB PARTY', defaultWidth: 150, canHide: true },
-  { key: 'salesPerson', label: 'SALES PERSON', defaultWidth: 140, canHide: true },
-  { key: 'article', label: 'ARTICLE', defaultWidth: 180, canHide: true },
-  { key: 'color', label: 'COLOR', defaultWidth: 150, canHide: true },
-  { key: 'labNo', label: 'LAB NO.', defaultWidth: 100, canHide: true },
-  { key: 'lotNo', label: 'LOT NO.', defaultWidth: 100, canHide: true },
-  { key: 'challanNo', label: 'CHALLAN NO.', defaultWidth: 110, canHide: true },
-  { key: 'kg', label: 'QTY (KG)', defaultWidth: 90, canHide: true },
-  { key: 'qtyMtr', label: 'QTY (MTR.)', defaultWidth: 100, canHide: true },
-  { key: 'noOfTaka', label: 'NO. OF TA', defaultWidth: 90, canHide: true },
-  { key: 'typeOfFinish', label: 'TYPE OF FINISH', defaultWidth: 180, canHide: true },
-  { key: 'typeOfPacking', label: 'TYPE OF PACKING', defaultWidth: 180, canHide: true },
-  { key: 'remarks', label: 'REMARKS', defaultWidth: 200, canHide: true },
-  { key: 'supervisor', label: 'SUPERVISOR', defaultWidth: 120, canHide: true },
-  { key: 'processName', label: 'PROCESS NAME', defaultWidth: 150, canHide: true },
-  { key: 'params', label: 'NOZZLE · PUMP · PRESS.', defaultWidth: 150, canHide: true },
-  { key: 'plannedDate', label: 'PLANNED DATE', defaultWidth: 120, canHide: true },
-  { key: 'planNumber', label: 'NO.', defaultWidth: 80, canHide: false },
-  { key: 'status', label: 'STATUS', defaultWidth: 170, canHide: true },
-  { key: 'bookNo', label: 'BOOK NO.', defaultWidth: 120, canHide: true },
-  { key: 'planningNo', label: 'PLANNING NO.', defaultWidth: 130, canHide: true }
+  { key: 'salesPerson', label: 'SALES PERSON', defaultWidth: 110, canHide: true },
+  { key: 'article', label: 'ARTICLE', defaultWidth: 170, canHide: true },
+  { key: 'color', label: 'COLOR', defaultWidth: 130, canHide: true },
+  { key: 'labNo', label: 'LAB NO.', defaultWidth: 92, canHide: true },
+  { key: 'lotNo', label: 'LOT NO.', defaultWidth: 84, canHide: true },
+  { key: 'challanNo', label: 'CHALLAN NO.', defaultWidth: 96, canHide: true },
+  { key: 'kg', label: 'QTY (KG)', defaultWidth: 76, canHide: true },
+  { key: 'qtyMtr', label: 'QTY (MTR.)', defaultWidth: 84, canHide: true },
+  { key: 'noOfTaka', label: 'NO. OF TAKA', defaultWidth: 74, canHide: true },
+  { key: 'typeOfFinish', label: 'TYPE OF FINISH', defaultWidth: 170, canHide: true },
+  { key: 'typeOfPacking', label: 'TYPE OF PACKING', defaultWidth: 110, canHide: true },
+  { key: 'remarks', label: 'REMARKS', defaultWidth: 180, canHide: true },
+  { key: 'supervisor', label: 'SUPERVISOR', defaultWidth: 100, canHide: true },
+  { key: 'processName', label: 'PROCESS NAME', defaultWidth: 104, canHide: true },
+  { key: 'params', label: 'NOZZLE · PUMP · PRESS.', defaultWidth: 140, canHide: true },
+  { key: 'bookNo', label: 'BOOK NO.', defaultWidth: 110, canHide: true },
+  { key: 'planningNo', label: 'PLANNING NO.', defaultWidth: 120, canHide: true },
+  { key: 'status', label: 'STATUS', defaultWidth: 132, canHide: true },
 ]
+const WIDTHS_KEY = 'machine.widths.v3'   // { machineId: { columnKey: px } }
 
 
 export default function MachinePage() {
@@ -142,6 +145,43 @@ export default function MachinePage() {
   const [joinFor, setJoinFor] = useState<OpenGroup | null>(null)   // ➕ Add to group popup
   const [joinBusy, setJoinBusy] = useState(false)
   const isAdmin = getCurrentUser()?.role === 'admin'
+  // ── desktop look: tabs, search, wrap text, day bands, column widths ──
+  const [tab, setTab] = useState<'waiting' | 'unnumbered' | 'numbered' | 'done'>('waiting')
+  const [search, setSearch] = useState('')
+  const pref = (k: string, d: boolean) => { try { const v = localStorage.getItem('machine.' + k); return v === null ? d : v === '1' } catch { return d } }
+  const [wrap, setWrap] = useState<boolean>(() => pref('wrap', true))
+  const [groupDay, setGroupDay] = useState<boolean>(() => pref('groupDay', true))
+  const [filterRow, setFilterRow] = useState<boolean>(() => pref('filterRow', false))
+  const setPref = (k: string, v: boolean, set: (v: boolean) => void) => { set(v); try { localStorage.setItem('machine.' + k, v ? '1' : '0') } catch {} }
+  const [colsMenu, setColsMenu] = useState(false)
+  const [moreMenu, setMoreMenu] = useState(false)
+  const [widths, setWidths] = useState<Record<string, number>>({})
+  const [resizing, setResizing] = useState<{ key: string; startX: number; startW: number } | null>(null)
+  const colW = (c: { key: string; defaultWidth: number }) => widths[c.key] || c.defaultWidth
+  const saveWidths = (w: Record<string, number>) => {
+    try { const all = JSON.parse(localStorage.getItem(WIDTHS_KEY) || '{}'); all[machineId] = w; localStorage.setItem(WIDTHS_KEY, JSON.stringify(all)) } catch {}
+  }
+  useEffect(() => {
+    if (!resizing) return
+    const onMove = (e: MouseEvent) => setWidths(p => ({ ...p, [resizing.key]: Math.max(48, Math.round(resizing.startW + e.pageX - resizing.startX)) }))
+    const onUp = () => { setResizing(null); setWidths(p => { saveWidths(p); return p }) }
+    document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp)
+    document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none'
+    return () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); document.body.style.cursor = ''; document.body.style.userSelect = '' }
+  }, [resizing])   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!colsMenu && !moreMenu) return
+    const close = (e: Event) => {
+      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return
+      if (e.type === 'mousedown' && (e.target as HTMLElement | null)?.closest?.('.ord-colsmenu, .mc-colsbtn, .mc-morebtn')) return
+      setColsMenu(false); setMoreMenu(false)
+    }
+    document.addEventListener('mousedown', close); document.addEventListener('keydown', close)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close) }
+  }, [colsMenu, moreMenu])
+  // where the batch is right now, as text (print, filter row)
+  const statusText = (b: any) => b.reprocessedTo ? `Reprocessed → ${b.reprocessedTo}` : b.procDone ? 'Done' : b.faulty ? 'Faulty'
+    : (b.status === 'hold' || b.orderHold) ? 'On hold' : b.current_process ? `${processNames[b.current_process] || b.current_process} sheet` : 'Not sent'
   const [processNames, setProcessNames] = useState<Record<string, string>>({})
   // Print: shrink the print table so all columns fit the page width (app/globals.css @media print)
   useEffect(() => {
@@ -210,60 +250,10 @@ export default function MachinePage() {
   }
 
   const loadColumnWidths = () => {
-    try {
-      const stored = localStorage.getItem('dyeflow_col_widths')
-      if (stored) {
-        const state = JSON.parse(stored)
-        const key = `machines::${machineId}`
-        if (state[key]) {
-          // widths are kept by column position: once, move the ones saved before the
-          // SUB PROD NO. column (position 1) was added one place to the right
-          if (!state[`${key}::v2`]) {
-            const moved: Record<string, number> = {}
-            for (const [i, w] of Object.entries(state[key] as Record<string, number>)) moved[Number(i) >= 1 ? Number(i) + 1 : Number(i)] = w
-            state[key] = moved; state[`${key}::v2`] = true
-            localStorage.setItem('dyeflow_col_widths', JSON.stringify(state))
-          }
-          setColumnWidths(state[key])
-        }
-      }
-    } catch (e) {
-      console.error('Failed to load column widths:', e)
-    }
+    try { setWidths((JSON.parse(localStorage.getItem(WIDTHS_KEY) || '{}') || {})[machineId] || {}) } catch { setWidths({}) }
   }
 
-  const saveColumnWidth = (colIndex: number, width: number) => {
-    try {
-      const stored = localStorage.getItem('dyeflow_col_widths')
-      const state = stored ? JSON.parse(stored) : {}
-      const key = `machines::${machineId}`
-      if (!state[key]) { state[key] = {}; state[`${key}::v2`] = true }
-      state[key][colIndex] = width
-      localStorage.setItem('dyeflow_col_widths', JSON.stringify(state))
-      setColumnWidths(prev => ({ ...prev, [colIndex]: width }))
-    } catch (e) {
-      console.error('Failed to save column width:', e)
-    }
-  }
 
-  const handleColumnResize = (colIndex: number, startX: number, startWidth: number) => {
-    const onMouseMove = (e: MouseEvent) => {
-      const newWidth = Math.max(60, startWidth + (e.clientX - startX))
-      saveColumnWidth(colIndex, newWidth)
-    }
-
-    const onMouseUp = () => {
-      document.removeEventListener('mousemove', onMouseMove)
-      document.removeEventListener('mouseup', onMouseUp)
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-    }
-
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
-    document.addEventListener('mousemove', onMouseMove)
-    document.addEventListener('mouseup', onMouseUp)
-  }
 
   const loadData = async () => {
     try {
@@ -659,9 +649,7 @@ export default function MachinePage() {
     )
   }
 
-  const getColumnWidth = (index: number, defaultWidth: number = 120) => {
-    return columnWidths[index] || defaultWidth
-  }
+
 
   const visibleColumns = COLUMNS.filter(col => !hiddenColumns.has(col.key))
 
@@ -841,498 +829,331 @@ export default function MachinePage() {
     )
   }
 
+  // ── Desktop (new look): one scroll area (the table), tabs, day bands ─────
+  const kgOf = (r: any) => parseFloat(r.kg) || 0
+  const activeRows = batches.filter(b => !b.procDone)
+  const kpiNumbered = activeRows.filter(b => b.planNumber > 0)
+  const kpiUnnumbered = activeRows.filter(b => !(b.planNumber > 0))
+  const busyUntil = kpiNumbered.reduce((m, r) => (r.plannedDate && r.plannedDate > m ? r.plannedDate : m), '')
+  const q = search.trim().toLowerCase()
+  const SEARCH_KEYS = ['batchId', 'subProdNo', 'orderNo', 'party', 'subParty', 'article', 'color', 'lotNo', 'labNo', 'challanNo', 'supervisor']
+  const baseRows = batches.filter(b => {
+    if (shadeFilter !== 'all' && String(b.shadeType || '').toLowerCase() !== shadeFilter) return false
+    if (q && !SEARCH_KEYS.some(k => String(b[k] ?? '').toLowerCase().includes(q))) return false
+    for (const [k, v] of Object.entries(filters)) {
+      const fv = String(v || '').trim().toLowerCase()
+      if (fv && !String(k === 'status' ? statusText(b) : b[k] ?? '').toLowerCase().includes(fv)) return false
+    }
+    return true
+  })
+  const inTab = (b: any, t: string) => t === 'done' ? !!b.procDone : b.procDone ? false
+    : t === 'numbered' ? b.planNumber > 0 : t === 'unnumbered' ? !(b.planNumber > 0) : true
+  const tabCount = (t: string) => baseRows.filter(b => inTab(b, t)).length
+  // plan order: numbered rows by number (then date), the rest after
+  const deskRows = baseRows.filter(b => inTab(b, tab)).sort((a, b) =>
+    ((a.planNumber > 0 ? 0 : 1) - (b.planNumber > 0 ? 0 : 1))
+    || ((a.planNumber || 0) - (b.planNumber || 0))
+    || String(a.batchId).localeCompare(String(b.batchId), undefined, { numeric: true }))
+  // collab groups: the same number on the same process
+  const groupSize = new Map<string, number>()
+  for (const r of batches) if (r.planNumber > 0) { const k = `${r.planNumber}|${r.currentProcess}`; groupSize.set(k, (groupSize.get(k) || 0) + 1) }
+  const cleanPlan = cleaningPlanFrom(machine, factory)
+  const dayLabel = (ymd: string) => { const d = new Date(ymd + 'T00:00:00Z'); return `${d.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })} ${ymd.slice(8, 10)}/${ymd.slice(5, 7)}` }
+  const bandFor = (rows: any[], key: string) => {
+    if (key === 'none') {
+      const kg = rows.reduce((t, r) => t + kgOf(r), 0)
+      return <><b>⏳ Not numbered</b><span className="ord-tiny" style={{ marginLeft: 8 }}>{rows.length} batch{rows.length === 1 ? '' : 'es'} · {Math.round(kg).toLocaleString('en-IN')} kg{canEdit && tab !== 'done' ? ' — press 🔢 Run Numbering' : ''}</span></>
+    }
+    if (key === 'nodate') return <><b>📅 No date yet</b></>
+    const nums = new Map<number, string>()
+    for (const r of rows) if (r.planNumber > 0 && !nums.has(r.planNumber)) nums.set(r.planNumber, r.currentProcess)
+    const hrs = [...nums.values()].reduce((t, c) => t + (hoursInfo.hoursByCode[c] || hoursInfo.defaultBatchHours), 0)
+    const kg = rows.reduce((t, r) => t + kgOf(r), 0)
+    const cl = isCleaningDay(cleanPlan, key, holidaySet)
+    return <><b>📅 {dayLabel(key)}</b><span className="ord-tiny" style={{ marginLeft: 8 }}>
+      {rows.length} batch{rows.length === 1 ? '' : 'es'}{nums.size !== rows.length ? ` · ${nums.size} number${nums.size === 1 ? '' : 's'}` : ''} · {Math.round(kg).toLocaleString('en-IN')} kg · {Math.round(hrs * 10) / 10} h
+      {key < today && tab !== 'done' ? <b style={{ color: '#B91C1C' }}> · date passed</b> : null}</span>
+      {cl && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 700, color: '#92400E' }}>🧹 cleaning {cleanPlan?.hours} h</span>}</>
+  }
+  // rows with their day bands
+  const blocks: { key: string; rows: any[] }[] = []
+  if (groupDay) {
+    for (const r of deskRows) {
+      const key = r.planNumber > 0 ? (r.plannedDate || 'nodate') : 'none'
+      const last = blocks[blocks.length - 1]
+      if (last && last.key === key) last.rows.push(r); else blocks.push({ key, rows: [r] })
+    }
+  } else blocks.push({ key: '', rows: deskRows })
+  const visCols = visibleColumns
+  const tableW = visCols.reduce((t, c) => t + colW(c), 0)
+  const activeColFilters = Object.values(filters).filter(v => String(v || '').trim()).length
+  const machineNo = (() => { const m = (machine.name || '').match(/\d+$/); return m ? '#' + m[0] : (machine.name || 'M').substring(0, 2).toUpperCase() })()
+  const hoursText = (() => {
+    const codes = [...new Set(batches.map(b => b.displayProcess).filter(Boolean))] as string[]
+    const own = machine.hours_by_code || {}
+    const parts = codes.map(c => `${c} ${hoursInfo.hoursByCode[c] || hoursInfo.defaultBatchHours} h${parseFloat(own[c]) > 0 ? ' (this machine)' : ''}`)
+    return parts.length ? parts.join(' · ') : `${hoursInfo.defaultBatchHours} h per batch`
+  })()
+
+  const renderCell = (col: typeof COLUMNS[number], batch: any, idx: number): React.ReactNode => {
+    switch (col.key) {
+      case 'planNumber': {
+        const g = openByKey.get(`${batch.planNumber}|${batch.currentProcess}`)
+        const inGroup = (groupSize.get(`${batch.planNumber}|${batch.currentProcess}`) || 0) > 1
+        return <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <input type="number" min="1"
+              key={batch.rowKey + '-' + (batch.planNumber || 'empty')}
+              defaultValue={batch.planNumber || ''}
+              data-plan-idx={idx} data-batch-id={batch.id} data-process={batch.currentProcess}
+              disabled={!canEdit || batch.procDone || (batch.orderHold && !batch.planNumber)}
+              onBlur={(e) => {
+                if (enterSaved.current.delete(batch.rowKey)) return
+                const val = e.target.value
+                if (val !== String(batch.planNumber || '')) updatePlanNumber(batch.id, batch.currentProcess, val, batch.date_calc_plan_raw)
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return
+                e.preventDefault()
+                const val = (e.target as HTMLInputElement).value
+                if (val !== String(batch.planNumber || '')) { enterSaved.current.add(batch.rowKey); updatePlanNumber(batch.id, batch.currentProcess, val, batch.date_calc_plan_raw) }
+                const nextInput = document.querySelector<HTMLInputElement>(`input[data-plan-idx="${idx + 1}"]`)
+                if (nextInput && !nextInput.disabled) { nextInput.focus(); nextInput.select() }
+                enterSaved.current.delete(batch.rowKey)
+              }}
+              placeholder={batch.orderHold ? '⏸' : '—'}
+              style={{ width: 46, padding: '3px 4px', fontSize: 13, fontWeight: 800, textAlign: 'center', borderRadius: 5,
+                color: batch.planNumber ? '#047857' : '#94A3B8', border: `1px solid ${batch.planNumber ? '#10B981' : 'var(--border-medium)'}`, background: 'var(--bg-primary)' }} />
+            {inGroup && <span title="Collab group — these batches share one number" style={{ color: '#7C3AED', fontWeight: 700 }}>⛓</span>}
+            {canEdit && g && <button onClick={() => setJoinFor(g)} title={`➕ Add a waiting ${g.color} batch to #${g.num} — ${g.kg} / ${groupCap} Kg, room ${Math.max(0, groupCap - g.kg).toFixed(0)} kg`}
+              style={{ padding: '1px 5px', fontSize: 10.5, fontWeight: 700, border: '1px solid #BFDBFE', borderRadius: 4, background: '#EFF6FF', color: '#1D4ED8', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+              ➕{Math.max(0, groupCap - g.kg).toFixed(0)}</button>}
+          </div>
+        </>
+      }
+      case 'plannedDate': return batch.plannedDate
+        ? <b style={{ color: batch.plannedDate < today && !batch.procDone ? '#B91C1C' : '#047857' }}>{formatDate(batch.plannedDate)}</b>
+        : <span className="ord-nil">—</span>
+      case 'batchId': return <b style={{ color: 'var(--accent)' }}>{batch.batchId}</b>
+      case 'subProdNo': return <SubProdCell value={batch.subProdNo} />
+      case 'bookNo': case 'planningNo': {
+        const field = col.key === 'bookNo' ? 'book_no' : 'planning_no'
+        return <BatchTextCell batchId={batch.id} field={field} value={batch[col.key]} canEdit={canEdit && !batch.procDone} width={Math.max(70, colW(col) - 20)}
+          onSaved={v => setBatches(prev => prev.map(r => r.id === batch.id ? { ...r, [col.key]: v || '' } : r))} />
+      }
+      case 'shadeType': {
+        const s = String(batch.shadeType || '')
+        const dark = /dark/i.test(s)
+        return <span style={{ padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap',
+          background: /extra/i.test(s) ? '#111827' : dark ? '#374151' : /light/i.test(s) ? '#DBEAFE' : '#E0E7FF',
+          color: dark ? '#fff' : /light/i.test(s) ? '#1E40AF' : '#3730A3' }}>{s || '—'}</span>
+      }
+      case 'timeStamp': return batch.timeStamp ? formatDate(batch.timeStamp) : <span className="ord-nil">—</span>
+      case 'color': return <b>{batch.color || '—'}</b>
+      case 'subParty': return <span style={{ color: 'var(--text-secondary)' }}>{batch.subParty && batch.subParty !== '-' ? batch.subParty : '—'}</span>
+      case 'kg': return <b>{batch.kg}</b>
+      case 'processName': return <b style={{ color: '#2563EB' }}>{batch.processName || '—'}</b>
+      case 'status': {
+        const cur = batch.current_process
+        const curName = cur ? (processNames[cur] || cur) : ''
+        const pill = (bg: string, fg: string, text: string, href?: string) => href
+          ? <a href={href} title={`Open the ${curName} sheet`} style={{ display: 'inline-block', padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700, background: bg, color: fg, textDecoration: 'none', whiteSpace: 'nowrap' }}>{text}</a>
+          : <span style={{ display: 'inline-block', padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700, background: bg, color: fg, whiteSpace: 'nowrap' }}>{text}</span>
+        return batch.reprocessedTo ? pill('#E5E7EB', '#4B5563', `⟳ Reprocessed → ${batch.reprocessedTo}`, `/batches/${encodeURIComponent(batch.reprocessedTo)}`)
+          : batch.procDone ? pill('#DCFCE7', '#166534', '✓ Done')
+          : batch.faulty ? pill('#FEE2E2', '#991B1B', `⚠ Faulty${cur ? ` at ${curName}` : ''}`, cur ? `/fms/${encodeURIComponent(cur)}` : undefined)
+          : batch.status === 'hold' || batch.orderHold ? pill('#F3F4F6', '#6B7280', '⏸ On hold')
+          : cur ? pill(batch.atThisProcess ? '#DBEAFE' : '#EEF2FF', batch.atThisProcess ? '#1E40AF' : '#3730A3', `● ${curName} sheet`, `/fms/${encodeURIComponent(cur)}`)
+          : pill('#FEF3C7', '#92400E', 'Not sent yet', '/first-process-batch')
+      }
+    }
+    const v = batch[col.key]
+    return v === null || v === undefined || v === '' || v === '-' ? <span className="ord-nil">—</span> : String(v)
+  }
+
   return (
-    <div className="content machine-sheet-page">
+    <div className="content machine-sheet-page" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 42px)', padding: '12px 20px 0', overflow: 'hidden' }}>
       {/* Print view: only this is printed (app/globals.css @media print) — the rows and columns shown on screen */}
       <div className="print-only">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
           <div style={{ fontSize: 16, fontWeight: 800 }}>{machine.name} — Machine Sheet</div>
           <div style={{ fontSize: 10, color: '#555' }}>
-            Capacity {machine.capacity} Kg · {filteredBatches.length} rows · printed {new Date().toLocaleString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+            Capacity {machine.capacity} Kg · {deskRows.length} rows · printed {new Date().toLocaleString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
           </div>
         </div>
         <table className="print-table">
-          <thead><tr>{visibleColumns.map(col => <th key={col.key}>{col.label}</th>)}</tr></thead>
+          <thead><tr>{visCols.map(col => <th key={col.key}>{col.label}</th>)}</tr></thead>
           <tbody>
-            {filteredBatches.map(batch => (
+            {deskRows.map(batch => (
               <tr key={batch.rowKey}>
-                {visibleColumns.map(col => {
+                {visCols.map(col => {
                   let v: any = batch[col.key]
-                  if (col.key === 'status') v = batch.reprocessedTo ? `Reprocessed → ${batch.reprocessedTo}` : batch.procDone ? 'Done' : batch.faulty ? 'Faulty' : batch.current_process ? `${processNames[batch.current_process] || batch.current_process} sheet` : 'Not sent'
-                  else if (col.key === 'batchId') v = withSubProd(batch.batchId, '')
+                  if (col.key === 'status') v = statusText(batch)
                   else if (col.key === 'timeStamp' || col.key === 'plannedDate') v = batch[col.key] ? formatDate(batch[col.key]) : ''
-                  const wrap = ['typeOfFinish', 'typeOfPacking', 'remarks', 'article', 'party', 'subParty', 'color'].includes(col.key)
-                  return <td key={col.key} className={wrap ? 'wrap' : ''}>{v == null || v === '' ? '' : String(v)}</td>
+                  const wrapCell = ['typeOfFinish', 'typeOfPacking', 'remarks', 'article', 'party', 'subParty', 'color'].includes(col.key)
+                  return <td key={col.key} className={wrapCell ? 'wrap' : ''}>{v == null || v === '' ? '' : String(v)}</td>
                 })}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {/* Machine Header */}
-      <div className="card" style={{ marginBottom: '12px', background: 'linear-gradient(135deg, #FFF5F5 0%, #FED7D7 100%)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-            <div style={{
-              width: '48px',
-              height: '48px',
-              borderRadius: '8px',
-              background: '#FC8181',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'white',
-              fontSize: '13px',
-              fontWeight: 700,
-              textAlign: 'center',
-              lineHeight: 1.2,
-            }}>
-              {(() => {
-                // Extract number from name e.g. "Long Tube Jet No. 28" → "28"
-                const match = (machine.name || '').match(/\d+$/)
-                return match ? '#' + match[0] : (machine.name || 'M').substring(0, 2).toUpperCase()
-              })()}
-            </div>
-            <div>
-              <div style={{ fontSize: '18px', fontWeight: 700, color: '#2D3748', marginBottom: '4px' }}>
-                {machine.name}
-              </div>
-              <div style={{ fontSize: '12px', color: '#718096' }}>
-                Type: {machine.type || 'N/A'} &nbsp;•&nbsp; Capacity: {machine.capacity} Kg &nbsp;•&nbsp;
-                <span title="Hours per batch: this machine's own (Machine Master → ⏱ Hours), else Process Master · working hours per day (Factory Settings)">
-                  {hoursInfo.hoursPerDay} h/day · {(() => {
-                    const codes = [...new Set(batches.map(b => b.displayProcess).filter(Boolean))] as string[]
-                    const own = machine.hours_by_code || {}
-                    const parts = codes.map(c => `${c} ${hoursInfo.hoursByCode[c] || hoursInfo.defaultBatchHours} h${parseFloat(own[c]) > 0 ? ' (this machine)' : ''}`)
-                    return parts.length ? parts.join(' · ') : `${hoursInfo.defaultBatchHours} h per batch`
-                  })()}
-                </span>
-                {cleaning?.days?.length ? <span style={{ color: '#92400E', fontWeight: 600 }}> &nbsp;•&nbsp; 🧹 Cleaning {cleaning.days.join(' & ')} of the month · {cleaning.hours} h</span> : null}
-              </div>
-            </div>
+
+      {/* Header: the machine, its numbers, the machine switcher */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+        <div style={{ width: 42, height: 42, borderRadius: 10, background: '#0F766E', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 800, fontSize: 13 }}>{machineNo}</div>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 17, fontWeight: 800 }}>{machine.name}</div>
+          <div className="ord-tiny" style={{ fontSize: 12 }} title="Hours per batch: this machine's own (Machine Master → ⏱ Hours), else Process Master · working hours per day (Factory Settings)">
+            {[machine.machine_type || machine.type, `${machine.capacity} kg`, `group limit ${groupCap} kg (${loadPct} %)`, `${hoursInfo.hoursPerDay} h/day`, hoursText].filter(Boolean).join(' · ')}
+            {cleaning?.days?.length ? <span style={{ color: '#92400E', fontWeight: 600 }}> · 🧹 Cleaning {cleaning.days.join(' & ')} · {cleaning.hours} h</span> : null}
           </div>
-          <div style={{ display: 'flex', gap: '20px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <MachineNav currentId={machine.id} />
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: '24px', fontWeight: 700, color: '#FC8181' }}>{totalBatches}</div>
-              <div style={{ fontSize: '11px', color: '#718096', textTransform: 'uppercase' }}>BATCHES</div>
+        </div>
+        <div style={{ display: 'flex', marginLeft: 12 }}>
+          {[
+            [activeRows.length, 'waiting', ''],
+            [kpiNumbered.length, 'numbered', '#047857'],
+            [kpiUnnumbered.length, 'not numbered', kpiUnnumbered.length ? '#B45309' : ''],
+            [Math.round(activeRows.reduce((t, r) => t + kgOf(r), 0)).toLocaleString('en-IN'), 'kg waiting', ''],
+            [busyUntil ? `${busyUntil.slice(8, 10)}/${busyUntil.slice(5, 7)}` : '—', 'busy until', ''],
+          ].map(([v, l, c]) => (
+            <div key={String(l)} style={{ display: 'flex', flexDirection: 'column', padding: '2px 12px', borderLeft: '1px solid var(--border-light)' }}>
+              <b style={{ fontSize: 17, lineHeight: 1.1, color: (c as string) || undefined }}>{v}</b>
+              <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>{l}</span>
             </div>
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: '24px', fontWeight: 700, color: '#48BB78' }}>{activeBatches}</div>
-              <div style={{ fontSize: '11px', color: '#718096', textTransform: 'uppercase' }}>ACTIVE</div>
-            </div>
-          </div>
+          ))}
+        </div>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <MachineNav currentId={machine.id} />
+          <button className="ord-btn" onClick={() => router.push('/machines')} title="All machines">← Machines</button>
         </div>
       </div>
 
-      {cleaningBanner}
+      {cleaningBanner && <div style={{ flexShrink: 0 }}>{cleaningBanner}</div>}
 
-      {/* Controls */}
-      <div className="card" style={{ marginBottom: '12px', padding: '12px 16px' }}>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <div style={{ fontSize: '11px', fontWeight: 700, color: '#718096', marginRight: '8px' }}>
-              Shade sequence:
-            </div>
-            {['all', 'light', 'medium', 'dark'].map(filter => (
-              <button
-                key={filter}
-                onClick={() => setShadeFilter(filter)}
-                style={{
-                  padding: '6px 14px',
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  borderRadius: '20px',
-                  border: '1px solid #E2E8F0',
-                  background: shadeFilter === filter ? (filter === 'all' ? '#2D3748' : filter === 'dark' ? '#2D3748' : '#DBEAFE') : 'white',
-                  color: shadeFilter === filter ? (filter === 'all' || filter === 'dark' ? 'white' : '#1E40AF') : '#718096',
-                  cursor: 'pointer',
-                  textTransform: 'capitalize'
-                }}
-              >
-                {filter === 'dark' ? 'Extra Dark' : filter}
-              </button>
-            ))}
-          </div>
-          
-          <div style={{ display: 'flex', gap: '8px', position: 'relative' }}>
-            <button
-              onClick={() => setShowColumnMenu(!showColumnMenu)}
-              style={{
-                padding: '6px 14px',
-                fontSize: '11px',
-                fontWeight: 600,
-                borderRadius: '4px',
-                border: '1px solid #E2E8F0',
-                background: 'white',
-                color: '#718096',
-                cursor: 'pointer'
-              }}
-            >
-              ⚙️ Columns ({visibleColumns.length}/{COLUMNS.length})
-            </button>
-            {showColumnMenu && (
-              <div style={{
-                position: 'absolute',
-                top: '100%',
-                right: 0,
-                marginTop: '4px',
-                background: 'white',
-                border: '1px solid #E2E8F0',
-                borderRadius: '6px',
-                boxShadow: '0 4px 6px rgba(0,0,0,0.1)',
-                padding: '8px',
-                zIndex: 100,
-                minWidth: '200px'
-              }}>
-                {COLUMNS.filter(col => col.canHide).map(col => (
-                  <label key={col.key} style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    padding: '6px 8px',
-                    cursor: 'pointer',
-                    fontSize: '11px',
-                    borderRadius: '4px'
-                  }}>
-                    <input
-                      type="checkbox"
-                      checked={!hiddenColumns.has(col.key)}
-                      onChange={() => toggleColumnVisibility(col.key)}
-                      style={{ marginRight: '8px' }}
-                    />
-                    {col.label}
-                  </label>
-                ))}
-              </div>
-            )}
-            <label style={{ fontSize: '11px', color: '#718096', display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-              <input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} />
-              Show done ({doneRows})
-            </label>
-            <RefreshStamp />
-            {canEdit && <button
-              onClick={runNumbering}
-              style={{
-                padding: '6px 14px',
-                fontSize: '11px',
-                fontWeight: 600,
-                borderRadius: '4px',
-                border: 'none',
-                background: unnumberedBatches > 0 ? '#48BB78' : '#94A3B8',
-                color: 'white',
-                cursor: unnumberedBatches > 0 ? 'pointer' : 'not-allowed'
-              }}
-              disabled={unnumberedBatches === 0}
-            >
-              🔢 Run Numbering {unnumberedBatches > 0 ? `(${unnumberedBatches})` : ''}
-            </button>}
-            {canEdit && numberedBatches > 0 && <button
-              onClick={async () => {
-                const r = await fetch('/api/batches', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ action: 'redate_machine', machine_id: machine.id }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
-                if (!r.ok) { alert('Dates not recalculated: ' + (r.error || 'Unknown error')); return }
-                await loadData()
-              }}
-              title="Work out the planned date of every numbered row again (after changing Hours per batch or Factory Settings)"
-              style={{ padding: '6px 12px', fontSize: '11px', fontWeight: 600, borderRadius: '4px', border: '1px solid #CBD5E0', background: 'white', color: '#2D3748', cursor: 'pointer' }}>
-              📅 Recalculate dates
-            </button>}
-            {canEdit && numberedBatches > 0 && (
-              <button
-                onClick={clearNumbering}
-                style={{
-                  padding: '6px 14px',
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  borderRadius: '4px',
-                  border: '1px solid #E2E8F0',
-                  background: 'white',
-                  color: '#718096',
-                  cursor: 'pointer'
-                }}
-              >
-                Clear All
-              </button>
-            )}
-            <button onClick={() => { (window as any).__dfFitPrint?.(); setTimeout(() => window.print(), 50) }} title="Print this sheet (the rows and columns shown now)"
-              style={{ padding: '6px 12px', fontSize: '11px', fontWeight: 600, borderRadius: '4px', border: '1px solid #CBD5E0', background: 'white', color: '#2D3748', cursor: 'pointer' }}>
-              🖨 Print
-            </button>
-          </div>
+      {/* Tabs + shade chips */}
+      <div className="ord-top" style={{ flexShrink: 0 }}>
+        <div className="ord-tabs">
+          {([['waiting', 'Waiting'], ['unnumbered', 'Not numbered'], ['numbered', 'Numbered'], ['done', 'Done']] as const).map(([k, l]) => (
+            <button key={k} className={'ord-tab' + (tab === k ? ' cur' : '')} onClick={() => setTab(k)}><b>{tabCount(k)}</b>{l}</button>
+          ))}
         </div>
-        <div style={{ fontSize: '11px', color: '#718096', marginTop: '8px' }}>
-          {numberedBatches} numbered • {unnumberedBatches} pending • Drag column edges to resize • Colors must be in Shade Master
+        <div style={{ display: 'flex', gap: 4, alignItems: 'center', marginLeft: 14, flexWrap: 'wrap' }}>
+          <span className="ord-tiny">Shade</span>
+          {['all', 'light', 'medium', 'dark', 'extra dark'].map(s => (
+            <button key={s} className={'ord-btn' + (shadeFilter === s ? ' on' : '')} style={{ padding: '4px 10px' }} onClick={() => setShadeFilter(s)}>
+              {s === 'all' ? 'All' : s.replace(/\b\w/g, c => c.toUpperCase())}</button>
+          ))}
         </div>
       </div>
 
-      {/* Batch Register - (Rest of the table code remains the same as before) */}
-      <div className="card">
-        <div className="card-header" style={{ background: '#FC8181', color: 'white', padding: '10px 16px' }}>
-          <span style={{ fontSize: '13px', fontWeight: 700 }}>📋 Batch Register - {filteredBatches.length} batches</span>
-          <button 
-            onClick={() => router.push('/machines')}
-            style={{
-              padding: '6px 12px',
-              fontSize: '11px',
-              fontWeight: 600,
-              borderRadius: '4px',
-              border: 'none',
-              background: 'rgba(255,255,255,0.2)',
-              color: 'white',
-              cursor: 'pointer'
-            }}
-          >
-            ← Back
-          </button>
+      {/* Toolbar */}
+      <div className="ord-bar" style={{ flexShrink: 0 }}>
+        <input value={search} onChange={e => setSearch(e.target.value)} className="ord-search" placeholder="Search batch, sub prod no, order, party, article, colour, lot…" />
+        <button className={'ord-btn' + (filterRow || activeColFilters ? ' on' : '')} onClick={() => setPref('filterRow', !filterRow, setFilterRow)}>⏷ Filter{activeColFilters ? ` (${activeColFilters})` : ''}</button>
+        {activeColFilters > 0 && <button className="ord-btn" onClick={() => setFilters({})} title="Clear the column filters">✕</button>}
+        <button className={'ord-btn' + (wrap ? ' on' : '')} onClick={() => setPref('wrap', !wrap, setWrap)} title="Long text wraps onto more lines (on) or is cut with … (off)">↵ Wrap text</button>
+        <button className={'ord-btn' + (groupDay ? ' on' : '')} onClick={() => setPref('groupDay', !groupDay, setGroupDay)} title="One band per planned day">📅 Group by day</button>
+        <div style={{ position: 'relative' }}>
+          <button className={'ord-btn mc-colsbtn' + (colsMenu ? ' on' : '')} onClick={() => setColsMenu(v => !v)}>▦ Columns ({visCols.length}/{COLUMNS.length})</button>
+          {colsMenu && (
+            <div className="ord-colsmenu" style={{ maxHeight: 420, overflowY: 'auto' }}>
+              <div className="ord-mhead">Show columns</div>
+              {COLUMNS.map(c => (
+                <label key={c.key} style={{ opacity: c.canHide ? 1 : 0.5 }}>
+                  <input type="checkbox" checked={!hiddenColumns.has(c.key)} disabled={!c.canHide} onChange={() => toggleColumnVisibility(c.key)} />
+                  {c.label.charAt(0) + c.label.slice(1).toLowerCase()}
+                </label>
+              ))}
+              <div className="ord-mhead" style={{ cursor: 'pointer' }} onClick={() => { setWidths({}); saveWidths({}) }}>↺ Reset column widths</div>
+            </div>
+          )}
         </div>
-
-        {filteredBatches.length === 0 ? (
-          <div className="empty-state" style={{ padding: '40px' }}>
-            <div style={{ fontSize: '28px', marginBottom: '8px' }}>📋</div>
-            <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '4px' }}>No batches found</div>
-            <div style={{ fontSize: '12px', color: 'var(--text-tertiary)' }}>Try adjusting your filters</div>
-          </div>
-        ) : (
-          <div className="table-wrap" style={{ maxHeight: '70vh', overflow: 'auto' }}>
-            <table style={{ width: 'max-content', minWidth: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
-              <thead style={{ position: 'sticky', top: 0, background: '#F7FAFC', zIndex: 10 }}>
-                <tr>
-                  {visibleColumns.map((col, visIdx) => {
-                    const realIdx = COLUMNS.indexOf(col)
-                    return (
-                      <th key={col.key} style={{ ...filterHeaderStyle, width: `${getColumnWidth(realIdx, col.defaultWidth)}px`, position: 'relative' }}>
-                        <input 
-                          placeholder="Filter" 
-                          style={filterInputStyle}
-                          onChange={(e) => handleFilterChange(col.key, e.target.value)}
-                        />
-                        {visIdx < visibleColumns.length - 1 && (
-                          <div
-                            style={{
-                              position: 'absolute',
-                              top: 0,
-                              right: -4,
-                              width: 8,
-                              height: '100%',
-                              cursor: 'col-resize',
-                              zIndex: 3
-                            }}
-                            onMouseDown={(e) => {
-                              e.preventDefault()
-                              const th = e.currentTarget.parentElement as HTMLElement
-                              const startX = e.clientX
-                              const startWidth = th.getBoundingClientRect().width
-                              handleColumnResize(realIdx, startX, startWidth)
-                            }}
-                          >
-                            <div style={{
-                              position: 'absolute',
-                              top: '20%',
-                              bottom: '20%',
-                              right: 3,
-                              width: 2,
-                              background: 'rgba(24,95,165,0.35)',
-                              borderRadius: 2
-                            }} />
-                          </div>
-                        )}
-                      </th>
-                    )
-                  })}
-                </tr>
-                <tr style={{ background: '#EDF2F7' }}>
-                  {visibleColumns.map((col, visIdx) => {
-                    const realIdx = COLUMNS.indexOf(col)
-                    return (
-                      <th key={col.key} style={{ ...thStyle, width: `${getColumnWidth(realIdx, col.defaultWidth)}px` }}>
-                        {col.label}
-                      </th>
-                    )
-                  })}
-                </tr>
-              </thead>
-              <tbody>
-                {filteredBatches.map((batch, idx) => (
-                  <tr 
-                    key={batch.rowKey || batch.batchId + idx}
-                    style={{
-                      background: idx % 2 === 0 ? 'white' : '#F7FAFC',
-                      borderBottom: '1px solid #E2E8F0'
-                    }}
-                  >
-                    {visibleColumns.map((col, visIdx) => {
-                      const realIdx = COLUMNS.indexOf(col)
-                      const width = getColumnWidth(realIdx, col.defaultWidth)
-                      
-                      if (col.key === 'planNumber') {
-                        return (
-                          <td key={col.key} style={{ ...tdStyle, width: `${width}px` }}>
-                            <input
-                              type="number"
-                              min="1"
-                              key={batch.rowKey + '-' + (batch.planNumber || 'empty')}
-                              defaultValue={batch.planNumber || ''}
-                              data-plan-idx={idx}
-                              data-batch-id={batch.id}
-                              data-process={batch.currentProcess}
-                              disabled={!canEdit || batch.procDone || (batch.orderHold && !batch.planNumber)}
-                              onBlur={(e) => {
-                                // Enter already saved this cell (focus moving on blurs it)
-                                if (enterSaved.current.delete(batch.rowKey)) return
-                                const val = e.target.value
-                                if (val !== String(batch.planNumber || '')) {
-                                  updatePlanNumber(batch.id, batch.currentProcess, val, batch.date_calc_plan_raw)
-                                }
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault()
-                                  const val = (e.target as HTMLInputElement).value
-                                  if (val !== String(batch.planNumber || '')) {
-                                    enterSaved.current.add(batch.rowKey)
-                                    updatePlanNumber(batch.id, batch.currentProcess, val, batch.date_calc_plan_raw)
-                                  }
-                                  const nextInput = document.querySelector<HTMLInputElement>(
-                                    `input[data-plan-idx="${idx + 1}"]`
-                                  )
-                                  // moving focus fires this cell's blur right now (skipped by the flag);
-                                  // the flag is then cleared so a LATER edit here saves normally
-                                  if (nextInput && !nextInput.disabled) { nextInput.focus(); nextInput.select() }
-                                  enterSaved.current.delete(batch.rowKey)
-                                }
-                              }}
-                              placeholder={batch.orderHold ? '⏸' : '-'}
-                              style={{
-                                width: '100%',
-                                padding: '4px 6px',
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                color: batch.planNumber ? '#10B981' : '#94A3B8',
-                                border: '1px solid #E2E8F0',
-                                borderRadius: '3px',
-                                textAlign: 'center',
-                                background: 'white'
-                              }}
-                            />
-                            {canEdit && openByKey.get(`${batch.planNumber}|${batch.currentProcess}`) && (() => {
-                              const g = openByKey.get(`${batch.planNumber}|${batch.currentProcess}`)!
-                              return <button onClick={() => setJoinFor(g)} title={`Add a waiting ${g.color} batch to #${g.num} — ${g.kg} / ${groupCap} Kg`}
-                                style={{ display: 'block', marginTop: 3, width: '100%', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', padding: '2px 3px', fontSize: 10, fontWeight: 600, border: '1px solid #BFDBFE', borderRadius: 4, background: '#EFF6FF', color: '#1D4ED8', cursor: 'pointer', whiteSpace: 'nowrap' }}>
-                                ➕ {Math.max(0, groupCap - g.kg).toFixed(0)} kg</button>
-                            })()}
-                          </td>
-                        )
-                      }
-                      
-                      if (col.key === 'subProdNo') {
-                        return <td key={col.key} style={{ ...tdStyle, width: `${width}px` }}><SubProdCell value={batch.subProdNo} /></td>
-                      }
-                      if (col.key === 'bookNo' || col.key === 'planningNo') {
-                        const field = col.key === 'bookNo' ? 'book_no' : 'planning_no'
-                        return <td key={col.key} style={{ ...tdStyle, width: `${width}px` }}>
-                          <BatchTextCell batchId={batch.id} field={field} value={batch[col.key]} canEdit={canEdit && !batch.procDone} width={Math.max(70, width - 16)}
-                            onSaved={v => setBatches(prev => prev.map(r => r.id === batch.id ? { ...r, [col.key]: v || '' } : r))} />
-                        </td>
-                      }
-                      if (col.key === 'batchId') {
-                        return <td key={col.key} style={{ ...tdStyle, fontWeight: 700, color: '#E53E3E', width: `${width}px` }}>{batch.batchId}</td>
-                      }
-                      
-                      if (col.key === 'shadeType') {
-                        return (
-                          <td key={col.key} style={{ ...tdStyle, width: `${width}px` }}>
-                            <span style={{
-                              padding: '2px 8px',
-                              borderRadius: '12px',
-                              fontSize: '10px',
-                              fontWeight: 600,
-                              background: batch.shadeType === 'Light' ? '#DBEAFE' : batch.shadeType === 'Dark' ? '#2D3748' : '#DBEAFE',
-                              color: batch.shadeType === 'Light' ? '#1E40AF' : batch.shadeType === 'Dark' ? 'white' : '#1E40AF'
-                            }}>
-                              {batch.shadeType}
-                            </span>
-                          </td>
-                        )
-                      }
-                      
-                      if (col.key === 'timeStamp' || col.key === 'plannedDate') {
-                        return (
-                          <td key={col.key} style={{ 
-                            ...tdStyle, 
-                            fontSize: col.key === 'timeStamp' ? '10px' : '11px',
-                            fontWeight: col.key === 'plannedDate' && batch.planNumber ? 600 : 400,
-                            color: col.key === 'plannedDate' && batch.planNumber ? '#10B981' : '#2D3748',
-                            width: `${width}px`
-                          }}>
-                            {formatDate(batch[col.key])}
-                          </td>
-                        )
-                      }
-                      
-                      if (col.key === 'status') {
-                        // where the batch is right now: the process sheet it sits on (link), done, faulty, or not sent yet
-                        const cur = batch.current_process
-                        const curName = cur ? (processNames[cur] || cur) : ''
-                        const pill = (bg: string, fg: string, text: string, href?: string) => href
-                          ? <a href={href} title={`Open the ${curName} sheet`} style={{ display: 'inline-block', padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700, background: bg, color: fg, textDecoration: 'none', whiteSpace: 'nowrap' }}>{text}</a>
-                          : <span style={{ display: 'inline-block', padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700, background: bg, color: fg, whiteSpace: 'nowrap' }}>{text}</span>
-                        return <td key={col.key} style={{ ...tdStyle, width: `${width}px` }}>
-                          {batch.reprocessedTo !== undefined && batch.reprocessedTo !== '' ? pill('#E5E7EB', '#4B5563', `⟳ Reprocessed → ${batch.reprocessedTo}`, `/batches/${encodeURIComponent(batch.reprocessedTo)}`)
-                            : batch.procDone ? pill('#DCFCE7', '#166534', '✓ Done')
-                            : batch.faulty ? pill('#FEE2E2', '#991B1B', `⚠ Faulty${cur ? ` at ${curName}` : ''}`, cur ? `/fms/${encodeURIComponent(cur)}` : undefined)
-                            : batch.status === 'hold' || batch.orderHold ? pill('#F3F4F6', '#6B7280', '⏸ On hold')
-                            : cur ? pill(batch.atThisProcess ? '#DBEAFE' : '#EEF2FF', batch.atThisProcess ? '#1E40AF' : '#3730A3', `● ${curName} sheet`, `/fms/${encodeURIComponent(cur)}`)
-                            : pill('#FEF3C7', '#92400E', 'Not sent yet', '/first-process-batch')}
-                        </td>
-                      }
-                      
-                      // long texts wrap inside the column, so the column can be dragged narrower
-                      if (col.key === 'remarks' || col.key === 'typeOfFinish' || col.key === 'typeOfPacking') {
-                        return (
-                          <td key={col.key} style={{ 
-                            ...tdStyle, 
-                            width: `${width}px`,
-                            maxWidth: `${width}px`,
-                            whiteSpace: 'normal',
-                            wordWrap: 'break-word',
-                            ...(col.key !== 'remarks' ? { fontSize: '10px' } : {})
-                          }}>
-                            {batch[col.key] || '-'}
-                          </td>
-                        )
-                      }
-                      
-                      if (col.key === 'article' || col.key === 'processName') {
-                        return (
-                          <td key={col.key} style={{ 
-                            ...tdStyle, 
-                            fontWeight: col.key === 'article' ? 500 : 600,
-                            color: col.key === 'processName' ? '#2563EB' : '#2D3748',
-                            width: `${width}px`
-                          }}>
-                            {batch[col.key] || '-'}
-                          </td>
-                        )
-                      }
-                      
-                      if (col.key === 'kg') {
-                        return <td key={col.key} style={{ ...tdStyle, fontWeight: 600, width: `${width}px` }}>{batch.kg}</td>
-                      }
-                      
-                      if (['labNo', 'lotNo', 'challanNo'].includes(col.key)) {
-                        return <td key={col.key} style={{ ...tdStyle, fontSize: '10px', width: `${width}px` }}>{batch[col.key] || '-'}</td>
-                      }
-                      
-                      return <td key={col.key} style={{ ...tdStyle, width: `${width}px` }}>{batch[col.key] || '-'}</td>
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <span className="ord-meta"><b>{deskRows.length}</b> batch{deskRows.length === 1 ? '' : 'es'} · <b>{Math.round(deskRows.reduce((t, r) => t + kgOf(r), 0)).toLocaleString('en-IN')}</b> kg</span>
+        {canEdit && <button className="ord-btn" onClick={runNumbering} disabled={unnumberedBatches === 0}
+          style={unnumberedBatches ? { background: '#16A34A', borderColor: '#16A34A', color: '#fff', fontWeight: 700 } : { opacity: 0.55 }}>
+          🔢 Run Numbering{unnumberedBatches ? ` (${unnumberedBatches})` : ''}</button>}
+        {canEdit && numberedBatches > 0 && <button className="ord-btn" title="Work out the planned date of every numbered row again (after changing hours, cleaning or Factory Settings)"
+          onClick={async () => {
+            const r = await fetch('/api/batches', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'redate_machine', machine_id: machine.id }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+            if (!r.ok) { alert('Dates not recalculated: ' + (r.error || 'Unknown error')); return }
+            await loadData()
+          }}>📅 Recalculate dates</button>}
+        <button className="ord-btn" onClick={() => { (window as any).__dfFitPrint?.(); setTimeout(() => window.print(), 50) }} title="Print this sheet (the rows and columns shown now)">🖨 Print</button>
+        {canEdit && numberedBatches > 0 && (
+          <div style={{ position: 'relative' }}>
+            <button className={'ord-btn mc-morebtn' + (moreMenu ? ' on' : '')} onClick={() => setMoreMenu(v => !v)} title="More">⋯</button>
+            {moreMenu && (
+              <div className="ord-colsmenu" style={{ right: 0, left: 'auto', minWidth: 210 }}>
+                <div className="ord-mhead" style={{ cursor: 'pointer', color: '#B91C1C', textTransform: 'none', fontSize: 13 }}
+                  onClick={() => { setMoreMenu(false); clearNumbering() }}>✕ Clear all numbers on this machine</div>
+              </div>
+            )}
           </div>
         )}
+        <RefreshStamp />
+        <button className="ord-btn" onClick={() => loadData()} title="Refresh">⟳</button>
       </div>
-      
+
+      {/* The table — the only part that scrolls */}
+      <div style={{ flex: 1, minHeight: 0, background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 10, overflow: 'auto' }}>
+        <table className={'ord-grid mc-grid' + (wrap ? '' : ' mc-nowrap')} style={{ borderCollapse: 'separate', borderSpacing: 0, tableLayout: 'fixed', width: tableW, minWidth: '100%' }}>
+          <colgroup>{visCols.map(c => <col key={c.key} style={{ width: colW(c) }} />)}</colgroup>
+          <thead>
+            <tr className="h">
+              {visCols.map(c => (
+                <th key={c.key} className={(c.key === 'status' ? 'stkR ' : '') + (['kg', 'qtyMtr', 'noOfTaka'].includes(c.key) ? 'num' : '')} title={c.label}>
+                  {c.label}
+                  <div className="ord-rz" onMouseDown={e => { e.preventDefault(); e.stopPropagation(); setResizing({ key: c.key, startX: e.pageX, startW: colW(c) }) }} />
+                </th>
+              ))}
+            </tr>
+            {(filterRow || activeColFilters > 0) && (
+              <tr className="f">
+                {visCols.map(c => (
+                  <th key={`f-${c.key}`} className={c.key === 'status' ? 'stkR' : ''}>
+                    {c.key !== 'planNumber' && <input value={filters[c.key] || ''} placeholder="Filter…" onChange={e => handleFilterChange(c.key, e.target.value)} />}
+                  </th>
+                ))}
+              </tr>
+            )}
+          </thead>
+          <tbody>
+            {deskRows.length === 0 ? (
+              <tr><td colSpan={visCols.length} style={{ padding: 48, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>
+                {batches.length === 0 ? 'No batches on this machine.' : 'No batches here — try another tab, shade or filter.'}</td></tr>
+            ) : (() => {
+              let idx = -1
+              return blocks.map(bl => (
+                <React.Fragment key={'b-' + bl.key + '-' + (bl.rows[0]?.rowKey || '')}>
+                  {groupDay && <tr className="spl-grp"><td colSpan={visCols.length}>{bandFor(bl.rows, bl.key)}</td></tr>}
+                  {bl.rows.map(batch => {
+                    idx++
+                    const i = idx
+                    const inGroup = (groupSize.get(`${batch.planNumber}|${batch.currentProcess}`) || 0) > 1
+                    const cls = [batch.procDone ? 'spl-done' : batch.orderHold ? 'ord-hold' : '', i % 2 ? 'odd' : ''].filter(Boolean).join(' ')
+                    return (
+                      <tr key={batch.rowKey} className={cls}>
+                        {visCols.map((c, ci) => (
+                          <td key={c.key} className={(c.key === 'status' ? 'stkR ' : '') + (['kg', 'qtyMtr', 'noOfTaka'].includes(c.key) ? 'num' : '')}
+                            style={ci === 0 && inGroup ? { boxShadow: 'inset 4px 0 0 #7C3AED' } : undefined}>
+                            {renderCell(c, batch, i)}
+                          </td>
+                        ))}
+                      </tr>
+                    )
+                  })}
+                </React.Fragment>
+              ))
+            })()}
+          </tbody>
+        </table>
+      </div>
+      <div className="ord-legend" style={{ flexShrink: 0 }}>
+        Rows in plan order{groupDay ? ', one band per planned day (hours per batch, cleaning hours taken off)' : ''} · ⛓ purple bar = collab group (one number) · ➕ = add to this group (kg of room left, up to {groupCap} kg) · red date = date passed · drag a column edge to resize (remembered on this computer) · ↵ Wrap text on/off · colours must be in Shade Master
+      </div>
+
       {/* Batch Collaboration Modal */}
       <BatchCollaborationModal
         isOpen={showCollabModal}
