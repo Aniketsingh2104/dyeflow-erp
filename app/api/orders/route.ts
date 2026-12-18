@@ -11,7 +11,7 @@ import { deriveMachineMap } from '@/lib/machineMap'
 import { rpc, rpcFail } from '@/lib/rpc'
 import { ensureTail } from '@/lib/routeTail'
 import { SHEET_FIELDS, diffFields, holdText, logOrderChanges, syncSheetRow, normVal, type ChangeLine } from '@/lib/orderChanges'
-import { clearHeldPlans } from '@/lib/planNumbers'
+import { clearHeldPlans, clearDatePlans } from '@/lib/planNumbers'
 
 const BEFORE_COLS = 'id,order_number,status,hold_reason,' + SHEET_FIELDS.join(',')
 /** office change lines for one order: the sheet fields that changed, and Hold */
@@ -172,6 +172,8 @@ export async function POST(req: NextRequest) {
         for (const b of bs) maps[b.id] = deriveMachineMap(newRoute, newMachines, b.machine_id || null)
         const r = await rpc<any>('df_change_route', { p_order: id, p_route: newRoute, p_machines: newMachines, p_maps: maps })
         if (r.error) return rpcFail(r)
+        // Date Calculator: the route / machines changed → the batches' dates are removed
+        await clearDatePlans(Object.keys(maps))
       } else {
         patch.process_route = newRoute
         patch.process_machines = newMachines
@@ -504,6 +506,11 @@ export async function POST(req: NextRequest) {
     for (const x of (d.restarted || []) as any[])
       lines.push({ ...by, field: 'restart', old_value: `${x.batch_id} (at ${x.at || '—'})`, new_value: `starts again as ${x.repair_batch_id} — in Repairing`, note: why })
     await logOrderChanges(lines)
+    // Date Calculator: batches whose steps changed (or that started again) lose their dates
+    // (a batch that started again is kept as reprocessed — finished, so it has no dates anyway)
+    const changedIds = ((d.rerouted || []) as any[]).filter(x => (x.old_route || []).join('/') !== (x.new_route || []).join('/')
+      || JSON.stringify(x.old_map || {}) !== JSON.stringify(x.new_map || {})).map(x => x.batch).filter(Boolean)
+    await clearDatePlans(changedIds)
     if ((d.restarted || []).length) await refreshOrderStatus(id)
     return NextResponse.json({ ok: true, data: d })
   }

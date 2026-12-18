@@ -8,14 +8,15 @@
  *  joinCheck       may a waiting batch join a numbered group (collab top-up)?
  *  clearHeldPlans  an order put on Hold loses its plan numbers
  */
-import { dbSelect, dbSelectAll, dbUpdate } from '@/lib/supabase'
+import { dbSelect, dbSelectAll, dbUpdate, sb } from '@/lib/supabase'
 import { rpc } from '@/lib/rpc'
 import { loadHolidaySet } from '@/lib/holidays'
 import { scheduleDates, hoursSettingsFrom, cleaningPlanFrom } from '@/lib/workdays'
 import { batchMachineMap } from '@/lib/machineMap'
 import { isBatchFinished } from '@/lib/batchStatus'
 import { todayIST } from '@/lib/istDate'
-import { canonicalCode, anchorColFor } from '@/lib/processCodes'
+import { canonicalCode, anchorColFor, DATE_COL } from '@/lib/processCodes'
+import { processDaysFrom, readyDate, stepDone, routeOf } from '@/lib/datePlan'
 
 export interface PlanMachine {
   id: string; name?: string; capacity?: any; numbering_base_date?: string | null
@@ -40,16 +41,16 @@ export async function loadPlanMachine(id: string): Promise<PlanMachine | null> {
 // written if nobody renumbered it in the meantime).
 export async function redateMachine(machine: PlanMachine,
   changes: { batch: string; code: string; num: number | null; keep?: boolean }[]) {
-  const [holidaySet, bRes, oRes, pRes, fRes] = await Promise.all([
+  const [holidaySet, bRes, oRes, pRes, fRes, pdRes] = await Promise.all([
     loadHolidaySet(machine.id),
-    // every batch with a plan number — finished ones too: their numbers still
-    // take their slot in the day, so later numbers keep their dates (only the
-    // unfinished rows are written back)
+    // every batch with a plan number; rows whose step is finished keep their
+    // date and take no slot (planning starts today)
     dbSelectAll('batches', { date_calc_plan: 'not.is.null', order: 'created_at.asc' },
-      'id,order_id,machine_id,process_route,process_machine_map,date_calc_plan,status,is_done'),
-    dbSelectAll('orders', {}, 'id,process_route,process_machines'),
+      'id,order_id,machine_id,process_route,process_machine_map,date_calc_plan,status,is_done,current_process,batch_processes(process_code,status)'),
+    dbSelectAll('orders', {}, 'id,process_route,process_machines,created_at'),
     dbSelect('process_list', { limit: '500' }, 'code,hours_per_batch'),
     dbSelect('settings', { key: 'eq.factory', limit: '1' }, 'value'),
+    dbSelect('settings', { key: 'eq.processDurations', limit: '1' }, 'value'),
   ])
   const factory = fRes.data?.[0]?.value
   const hs = hoursSettingsFrom(factory, pRes.data || [], machine.hours_by_code)
@@ -58,10 +59,12 @@ export async function redateMachine(machine: PlanMachine,
   for (const o of (oRes.data || []) as any[]) oMap[o.id] = o
   const changed = new Map<string, { num: number | null; keep?: boolean }>()
   for (const c of changes) changed.set(`${c.batch}|${c.code}`, { num: c.num, keep: c.keep })
-  const rows: { batch: string; code: string; num: number; keep?: boolean; finished?: boolean }[] = []
+  const today = todayIST()
+  const { dayMap } = processDaysFrom(pdRes.data?.[0]?.value)
+  const rows: { batch: string; code: string; num: number; keep?: boolean; finished?: boolean; ready?: string }[] = []
   for (const b of (bRes.data || []) as any[]) {
-    const finished = isBatchFinished(b)
     const o = oMap[b.order_id] || {}
+    const route = routeOf(b, o)
     const pm = batchMachineMap(b, o)
     const codes = Object.keys(pm).filter(c => pm[c] === machine.id)
     if (!codes.length && b.machine_id === machine.id && !Object.keys(pm).length && b.date_calc_plan?.byProcess)
@@ -72,14 +75,18 @@ export async function redateMachine(machine: PlanMachine,
       const num = ch ? ch.num : parseInt(b.date_calc_plan?.byProcess?.[code], 10)
       if (ch) changed.delete(key)
       if (!num || num < 1) continue
-      rows.push({ batch: b.id, code, num, keep: ch ? ch.keep : true, finished: finished && !ch })
+      // this step finished on the machine (✓ Done / FOB / batch past it) → keeps its date, no slot
+      const finished = isBatchFinished(b) || stepDone(b, route, code)
+      rows.push({ batch: b.id, code, num, keep: ch ? ch.keep : true, finished: finished && !ch,
+        ready: readyDate(b, o, code, dayMap, holidaySet, today).date })
     }
   }
   // changes for rows this query did not reach (e.g. a batch just moved here) are still numbered
   for (const [key, ch] of changed) { const [batch, code] = key.split('|'); if (ch.num) rows.push({ batch, code, num: ch.num, keep: ch.keep }) }
   const baseYMD = machine.numbering_base_date ? String(machine.numbering_base_date).slice(0, 10) : todayIST()
-  const dates = scheduleDates(rows, baseYMD, holidaySet, hs, cleaning)
-  const out = rows.filter(r => !r.finished).map(({ finished: _f, ...r }) => ({ ...r, date: dates.get(r.num) || null }))
+  // ready days (earlier steps still to do) and never before today — lib/workdays.ts
+  const dates = scheduleDates(rows.filter(r => !r.finished), baseYMD, holidaySet, hs, cleaning, today)
+  const out = rows.filter(r => !r.finished).map(({ finished: _f, ready: _r, ...r }) => ({ ...r, date: dates.get(r.num) || null }))
   // cleared numbers (num null) must still reach df_plan_set_many so the number is removed
   for (const c of changes) if (!c.num) out.push({ batch: c.batch, code: c.code, num: null as any, date: null, keep: false })
   return out
@@ -173,9 +180,36 @@ export async function clearHeldPlans(orderId: string): Promise<number> {
       else cleared += changes.length
     }
     for (const [batchId, cols] of anchors) await dbUpdate('batch_date_plans', { batch_id: batchId }, cols)
+    // Date Calculator: a held batch has no dates
+    await clearDatePlans(await openBatchIds(orderId))
     return cleared
   } catch (e) {
     console.error('[hold] clearHeldPlans', e)
     return 0
   }
+}
+
+/**
+ * Date Calculator: remove every date of these batches (Hold, route changed).
+ * The rows stay; Generate plans them again by the rules. Errors are only
+ * logged — this must never stop the Hold / route change itself.
+ */
+export async function clearDatePlans(batchIds: string[]): Promise<void> {
+  const ids = [...new Set(batchIds.filter(Boolean))]
+  if (!ids.length) return
+  try {
+    const row: Record<string, any> = { dc_generated_once: false, dc_regenerate: false, pushed: false, updated_at: new Date().toISOString() }
+    for (const col of new Set(Object.values(DATE_COL))) row[col] = null
+    const where = { batch_id: `in.(${ids.join(',')})` }
+    const r = await sb('/batch_date_plans', { method: 'PATCH', body: JSON.stringify({ ...row, plan_src: null, locks: null }), params: where, headers: { Prefer: 'return=minimal' } })
+    if (r.error && /plan_src|locks/.test(r.error)) {          // section46 not run yet
+      await sb('/batch_date_plans', { method: 'PATCH', body: JSON.stringify(row), params: where, headers: { Prefer: 'return=minimal' } })
+    } else if (r.error) console.error('[dates] not cleared', r.error)
+  } catch (e) { console.error('[dates] clearDatePlans', e) }
+}
+
+/** every not-finished batch of an order */
+export async function openBatchIds(orderId: string): Promise<string[]> {
+  const { data } = await dbSelect('batches', { order_id: `eq.${orderId}` }, 'id,status,is_done')
+  return ((data || []) as any[]).filter(b => !isBatchFinished(b)).map(b => b.id)
 }

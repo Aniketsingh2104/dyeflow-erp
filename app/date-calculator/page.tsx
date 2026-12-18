@@ -1,1022 +1,730 @@
 'use client'
 
-import { SubProdCell } from '@/components/SubProd'
-import { machineLines, machineText } from '@/lib/machineMap'
+// Date Calculator — every open batch's date for each step of its route.
+//  • a numbered machine step keeps its machine-sheet date (Machine sheet → planned date)
+//  • steps before it: back from it (never before today) · steps after it: forward
+//  • a machine step without a number → no dates yet ("Waiting for machine number")
+//  • no machine step → forward from the order date · repair batch → repair rule
+//  • order on hold → no dates (removed by the server) · route changed → dates removed
+//  • a machine date moved after Generate → "⚠ Needs update" with the reason; old dates
+//    stay (crossed) until 🔄 Update · a date typed by hand is 🔒 locked and kept
+// The plan itself: lib/datePlan.ts (planBatch / planReasons).
+
 import { canonicalCode } from '@/lib/processCodes'
 import { buildHolidaySet, sundayOffFrom } from '@/lib/workdays'
 import { todayIST, ymdIST } from '@/lib/istDate'
-import { useEffect, useState, useRef, useCallback } from 'react'
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { fetchProcessList } from '@/lib/processMap'
 import { isBatchFinished } from '@/lib/batchStatus'
 import { usePageEdit } from '@/components/PageGuard'
+import { batchMachineMap } from '@/lib/machineMap'
+import {
+  isMachineStep, processDaysFrom, routeOf, stepDone, planBatch, planReasons, withFinal, addLoad,
+  MachineStep, PlanSource, LoadMap, RepairRules,
+} from '@/lib/datePlan'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
-interface BatchRow {
-  batchId:     string   // e.g. DYE26-0004-B1
-  subProd:     string | null   // Sub Prod No. (e.g. P-5201-A)
-  batchUUID:   string   // Supabase UUID
-  orderId:     string   // orders.id
-  kg:          number
-  color:       string
-  orderNumber: string
-  route:       string[]
-  machine:     string
-  machineLines: { code: string; names: string[] }[]
-  // Anchor dates from machine numbering (READ ONLY — engine uses these as input)
-  anchors:     Record<string, string>  // { S: '2026-08-04', D: '2026-08-07' }
-  // Generated dates (written by engine)
-  dates:       Record<string, string>  // { C: '2026-08-06', S: '2026-08-07', ... }
-  dcGeneratedOnce: boolean
-  dcRegenerate:    boolean
-  pushed:          boolean
-  // where the dates start when there is no machine date (see runEngine)
-  orderDate:   string          // the day the order came in (orders.created_at, India date)
-  repairStart: string          // repair batch: the day it came out of Repairing (Split / Full Split); '' = not a repair batch
+interface Row {
+  uuid: string; batchId: string; subProd: string; party: string
+  orderId: string; orderNumber: string; kg: number; color: string
+  route: string[]                       // standard codes + Packing / Dispatch (Final Dispatch added by the plan)
+  steps: MachineStep[]                  // machine steps with a machine
+  done: string[]                        // steps already done
+  doneAt: Record<string, string>        // … and the day each was done (when known)
+  hold: boolean; repairStart: string; orderDate: string
+  dates: Record<string, string>         // saved plan
+  src: PlanSource | null                // what the saved plan was built from (section46)
+  locks: Record<string, string>         // 🔒 typed dates
+  generated: boolean
 }
-
-// Repair batch delivery rule (Process Days box → settings key 'dateRules'):
-// Dispatch = the day it came out of Repairing + N working days,
-// N = with a machine process in its route / without one
-interface DateRules { repairMachineDays: number; repairNoMachineDays: number }
-const DEFAULT_RULES: DateRules = { repairMachineDays: 5, repairNoMachineDays: 3 }
-
+type Status = 'needs' | 'waiting' | 'planned' | 'update' | 'late' | 'hold' | 'skip'
+interface View { st: Status; reasons: string[]; preview: Record<string, string>; late: boolean }
 interface ProcessDuration { code: string; name: string; days: number; capacity?: number }
 
-// ── Constants ─────────────────────────────────────────────────────────────────
-// Codes follow Process Master (lib/processCodes.ts): 'Lev' and 'Qa' — the old 'Level'/'QA'
-// spelling never matched batch routes, so Levelling lost its anchor and dates.
+const DEFAULT_RULES: RepairRules = { repairMachineDays: 5, repairNoMachineDays: 3 }
 const ALL_PROCS = ['C','S','H','D','S2','Rx','O','G','F','Co','Tu','Add','Lev','Rc','Fix','Wash','Dry','B','R','K','Qa','Packing','Dispatch','FinalDispatch']
-const ANCHOR_PROCS = ['S','D','S2','Add','Lev','Fix','Wash','Rc']  // machine process types
-const PNAMES: Record<string,string> = {
-  C:'CBR',S:'SCQ',H:'Heat-Set',D:'Dyeing',S2:'SCQ2',Rx:'Relax',O:'Opener',
-  G:'Ghanti',F:'Finish',Co:'Compactor',Tu:'Tubler',Add:'Addition',Lev:'Levelling',
-  Rc:'RC',Fix:'Fixing',Wash:'Washing',Dry:'Dry',B:'Brushing',R:'Raising',K:'Kundi',
-  Qa:'QA',Packing:'Packing',Dispatch:'Dispatch',FinalDispatch:'Final Dispatch'
+const PNAMES: Record<string, string> = {
+  C:'CBR',S:'SCQ',H:'Heat-Set',D:'Dyeing',S2:'SCQ2',Rx:'Relax',O:'Opener',G:'Ghanti',F:'Finish',Co:'Compactor',Tu:'Tubler',
+  Add:'Addition',Lev:'Levelling',Rc:'RC',Fix:'Fixing',Wash:'Washing',Dry:'Dry',B:'Brushing',R:'Raising',K:'Kundi',
+  Qa:'QA',Packing:'Packing',Dispatch:'Dispatch',FinalDispatch:'Final Dispatch',
 }
-let _procNameCache: Record<string,string> = { ...PNAMES }
-const getPN = (c: string) => _procNameCache[c] || c
+const DATE_COLS: Record<string, string> = {
+  C:'d_c',S:'d_s',H:'d_h',D:'d_d',S2:'d_s2',Rx:'d_rx',O:'d_o',G:'d_g',F:'d_f',Co:'d_co',Tu:'d_tu',Add:'d_add',Lev:'d_level',
+  Rc:'d_rc',Fix:'d_fix',Wash:'d_wash',Dry:'d_dry',B:'d_b',R:'d_r',K:'d_k',Qa:'d_qa',Packing:'d_packing',Dispatch:'d_dispatch',FinalDispatch:'d_finaldispatch',
+}
+const TABS: [string, string][] = [['all', 'All'], ['needs', 'Needs dates'], ['waiting', 'Waiting for number'], ['planned', 'Planned'],
+  ['update', 'Needs update'], ['late', 'Late'], ['hold', 'On hold'], ['repair', 'Repair']]
+const WIDTHS_KEY = 'dc.widths.v1'
+const COLS = [
+  { key: 'ck', label: '', w: 34 },
+  { key: 'batch', label: 'Batch', w: 150 },
+  { key: 'color', label: 'Colour', w: 130 },
+  { key: 'kg', label: 'Kg', w: 64 },
+  { key: 'route', label: 'Process route', w: 190 },
+  { key: 'machine', label: 'Machine', w: 150 },
+  { key: 'plan', label: 'Plan (route steps)', w: 500 },
+  { key: 'dispatch', label: 'Dispatch', w: 104 },
+  { key: 'final', label: 'Final disp.', w: 84 },
+  { key: 'status', label: 'Status', w: 210 },
+]
 
 // ── Date helpers ──────────────────────────────────────────────────────────────
-const dateToYMD = (d: Date): string =>
-  `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
-
-const ymdToDate = (s: string): Date | null => {
-  if (!s) return null
-  const p = s.split('-')
-  if (p.length !== 3) return null
-  const d = new Date(+p[0], +p[1]-1, +p[2])
-  return isNaN(d.getTime()) ? null : d
-}
-
-const toDisplay = (ymd: string): string => {
-  const p = ymd?.split('-')
-  return p?.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : (ymd || '')
-}
-
-const fromDisplay = (s: string): string => {
-  if (!s) return ''
-  if (s.match(/^\d{4}-\d{2}-\d{2}$/)) return s
-  if (s.match(/^\d{2}\/\d{2}\/\d{4}$/)) {
-    const [d,m,y] = s.split('/'); return `${y}-${m}-${d}`
-  }
-  return ''
-}
-
-// A typed cell is saved only when it is empty or a real date (dd/mm/yyyy):
-// half-typed values like "1/1" stay on screen (red) and are never sent.
-const validTyped = (s: string): string | null => {
+const ddmm = (ymd: string) => ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}` : ''
+const ddmmyyyy = (ymd: string) => ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${ymd.slice(0, 4)}` : ''
+const wkd = (ymd: string) => new Date(ymd + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })
+/** dd/mm/yyyy (or dd/mm → this year) → yyyy-mm-dd; '' = empty; null = not a date */
+const typedDate = (s: string): string | null => {
   const t = (s || '').trim()
   if (!t) return ''
-  const ymd = fromDisplay(t)
-  if (!ymd) return null
-  const d = ymdToDate(ymd)
-  return d && dateToYMD(d) === ymd ? ymd : null
+  let m = t.match(/^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?$/)
+  if (!m) { const iso = t.match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!iso) return null; m = [t, iso[3], iso[2], iso[1]] as any }
+  const y = m![3] ? (m![3].length === 2 ? '20' + m![3] : m![3]) : todayIST().slice(0, 4)
+  const ymd = `${y}-${m![2].padStart(2, '0')}-${m![1].padStart(2, '0')}`
+  const d = new Date(ymd + 'T00:00:00Z')
+  return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === ymd ? ymd : null
+}
+const withTail = (route: string[]) => {
+  const r = [...new Set(route.map(c => canonicalCode(c)).filter(Boolean))]
+  for (const c of ['Packing', 'Dispatch']) if (!r.includes(c)) r.push(c)
+  return r.filter(c => c !== 'FinalDispatch')
 }
 
-// Non-working days: lib/workdays.ts (Holiday Master + "Sunday is a holiday")
-
-// ── Engine helpers ────────────────────────────────────────────────────────────
-const nextWD = (d: Date, holidaySet: Set<string>, fwd = true): Date => {
-  const r = new Date(d); const step = fwd ? 1 : -1
-  do { r.setDate(r.getDate() + step) } while (holidaySet.has(dateToYMD(r)))
-  return r
-}
-
-const addPD = (date: Date, n: number, holidaySet: Set<string>, fwd = true): Date => {
-  let d = new Date(date)
-  for (let i = 0; i < Math.max(1, n); i++) d = nextWD(d, holidaySet, fwd)
-  return d
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Date Calculator Engine — exact logic from reference HTML
-// ─────────────────────────────────────────────────────────────────────────────
-function runEngine(
-  rows: BatchRow[],
-  dayMap: Record<string, number>,
-  capMap: Record<string, number>,
-  holidaySet: Set<string>,
-  todayYMD: string,
-  rules: DateRules = DEFAULT_RULES,
-): { generated: number; pushed: number; skipped: number; generatedIds: string[]; provisional: number } {
-  // loadMap: proc → { YYYY-MM-DD → kg } — tracks committed capacity
-  const loadMap: Record<string, Record<string, number>> = {}
-
-  // Pre-load already-generated batches (not re-generating) into loadMap
-  for (const row of rows) {
-    if (row.dcGeneratedOnce && !row.dcRegenerate) {
-      const qty = row.kg
-      for (const [proc, ymd] of Object.entries(row.dates)) {
-        if (!ymd) continue
-        if (!loadMap[proc]) loadMap[proc] = {}
-        loadMap[proc][ymd] = (loadMap[proc][ymd] || 0) + qty
-      }
-    }
-  }
-
-  // fitDate forward: find first date >= candidate with available capacity
-  const fitDate = (proc: string, candidateYMD: string, qty: number): string => {
-    if (!candidateYMD) return ''
-    let cur = ymdToDate(candidateYMD)
-    if (!cur) return candidateYMD
-    while (holidaySet.has(dateToYMD(cur))) cur = nextWD(cur, holidaySet, true)
-    const cap = capMap[proc]
-    if (!cap || qty <= 0) return dateToYMD(cur)
-    if (!loadMap[proc]) loadMap[proc] = {}
-    for (let i = 0; i < 730; i++) {
-      const ymd = dateToYMD(cur)
-      if (holidaySet.has(ymd)) { cur = nextWD(cur, holidaySet, true); continue }
-      const existing = loadMap[proc][ymd] || 0
-      if (existing + qty <= cap + 0.001) {
-        loadMap[proc][ymd] = existing + qty
-        return ymd
-      }
-      cur = nextWD(cur, holidaySet, true)
-    }
-    return dateToYMD(cur)
-  }
-
-  // QA is planned only when the batch's route has it (some articles skip QA)
-  const TAIL = ['Packing', 'Dispatch', 'FinalDispatch']
-  let generated = 0, pushed = 0, skipped = 0, provisional = 0
-  const generatedIds: string[] = []
-
-  for (const row of rows) {
-    const qty = row.kg || 0
-    const workSeq = [...new Set(row.route)]
-      .map(c => ALL_PROCS.find(p => p.toLowerCase() === c.toLowerCase()) || c)
-      .filter(Boolean)
-    if (!workSeq.length) { skipped++; continue }
-
-    // Build anchor map from machine anchor dates (SEPARATE from generated dates)
-    // anchors = { S: '2026-08-04', D: '2026-08-07' }
-    const anchorsInRoute: Record<string, string> = {}
-    for (const c of workSeq) {
-      if (row.anchors[c]) anchorsInRoute[c] = row.anchors[c]
-    }
-
-    // A repair batch numbered on its machine later is re-planned on its own
-    // once its machine date differs from the planned one
-    const repairAnchorMoved = !!row.repairStart && Object.entries(anchorsInRoute)
-      .some(([c, ymd]) => ymd >= row.repairStart && row.dates[c] !== ymd)
-    if (row.dcGeneratedOnce && !row.dcRegenerate && !repairAnchorMoved) { skipped++; continue }
-
-    // ── RULE 3: repair batch — Dispatch = day it came out of Repairing + 5 / 3 working days
-    if (row.repairStart) {
-      planRepair(row, workSeq, anchorsInRoute, dayMap, holidaySet, rules)
-      row.pushed = false
-      row.dcGeneratedOnce = true
-      row.dcRegenerate    = false
-      generated++
-      generatedIds.push(row.batchUUID)
-      continue
-    }
-
-    // ── RULE 2: no machine date — start from the day the order came in.
-    //   Route without a machine process (C/F, F, H/F): these ARE its dates (kept
-    //   even when already past — shown red as overdue, never pushed).
-    //   Route with a machine process but not numbered yet: the same dates as a
-    //   PROVISIONAL plan — not marked generated, so the next Generate after
-    //   machine numbering plans it from the machine date (RULE 1).
-    if (!Object.keys(anchorsInRoute).length) {
-      if (!row.orderDate) { skipped++; continue }
-      const planned: Record<string, string> = {}
-      let fwd = ymdToDate(row.orderDate)!
-      for (let i = 0; i < workSeq.length; i++) {
-        const c = workSeq[i]
-        fwd = addPD(fwd, i === 0 ? (dayMap[c]||1) : (dayMap[workSeq[i-1]]||1), holidaySet, true)
-        planned[c] = fitDate(c, dateToYMD(fwd), qty)
-        fwd = ymdToDate(planned[c]) || fwd
-      }
-      const lower = workSeq.map(x => x.toLowerCase())
-      let endDate = ymdToDate(planned[workSeq[workSeq.length-1]])!
-      for (const c of TAIL) {
-        if (lower.includes(c.toLowerCase())) continue
-        endDate = addPD(endDate, dayMap[c]||1, holidaySet, true)
-        planned[c] = fitDate(c, dateToYMD(endDate), qty)
-        endDate = ymdToDate(planned[c]) || endDate
-      }
-      row.dates = { ...row.dates, ...planned }
-      const isProvisional = workSeq.some(c => ANCHOR_PROCS.includes(c))
-      row.pushed = false
-      row.dcGeneratedOnce = !isProvisional
-      row.dcRegenerate    = false
-      if (isProvisional) provisional++
-      generated++
-      generatedIds.push(row.batchUUID)
-      continue
-    }
-
-    // ── RULE 1: machine date (numbering on the machine sheet) — as before
-
-    // STEP 1: Pick anchor = LATEST date among anchors in route
-    let anchorProc = '', anchorYMD = ''
-    for (const [proc, ymd] of Object.entries(anchorsInRoute)) {
-      if (!anchorYMD || ymd > anchorYMD) { anchorYMD = ymd; anchorProc = proc }
-    }
-    const anchorIdx = workSeq.indexOf(anchorProc)
-    if (anchorIdx < 0) { skipped++; continue }
-
-    const planned: Record<string, string> = { [anchorProc]: anchorYMD }
-
-    // STEP 2: Walk BACKWARD from anchor
-    // Backward dates are estimates, but we still need to respect capacity
-    // so multiple batches don't pile up on the same day for pre-anchor processes (e.g. C)
-    let back = ymdToDate(anchorYMD)!
-    for (let i = anchorIdx - 1; i >= 0; i--) {
-      const c = workSeq[i]
-      back = addPD(back, dayMap[c] || 1, holidaySet, false)
-      const candidateYMD = dateToYMD(back)
-      // Check capacity — if full, go further back
-      const cap = capMap[c]
-      if (cap && qty > 0) {
-        if (!loadMap[c]) loadMap[c] = {}
-        let cur = new Date(back)
-        for (let j = 0; j < 730; j++) {
-          const ymd = dateToYMD(cur)
-          if (holidaySet.has(ymd)) { cur = nextWD(cur, holidaySet, false); continue }
-          const existing = loadMap[c][ymd] || 0
-          if (existing + qty <= cap + 0.001) {
-            loadMap[c][ymd] = existing + qty
-            planned[c] = ymd
-            back = cur
-            break
-          }
-          cur = nextWD(cur, holidaySet, false)  // go further back if full
-        }
-        if (!planned[c]) planned[c] = candidateYMD  // fallback
-      } else {
-        planned[c] = candidateYMD
-      }
-    }
-
-    // STEP 3: Check if first planned date < today → ALL IN PAST
-    const firstYMD = planned[workSeq[0]]
-    const isPast = firstYMD < todayYMD
-
-    if (isPast) {
-      // STEP 3A: Recalculate ALL forward from today with capacity check
-      let fwd = ymdToDate(todayYMD)!
-      for (let i = 0; i < workSeq.length; i++) {
-        const c = workSeq[i]
-        const prev = i > 0 ? workSeq[i-1] : null
-        fwd = addPD(fwd, i === 0 ? (dayMap[c]||1) : (dayMap[prev!]||1), holidaySet, true)
-        planned[c] = fitDate(c, dateToYMD(fwd), qty)
-        fwd = ymdToDate(planned[c]) || fwd
-      }
-      row.pushed = true; pushed++
-    } else {
-      // STEP 3B: Future → keep backward dates, walk FORWARD from anchor with capacity check
-      let fwd = ymdToDate(anchorYMD)!
-      for (let i = anchorIdx + 1; i < workSeq.length; i++) {
-        const c = workSeq[i]
-        const prev = workSeq[i-1]
-        fwd = addPD(fwd, dayMap[prev]||1, holidaySet, true)
-        planned[c] = fitDate(c, dateToYMD(fwd), qty)
-        fwd = ymdToDate(planned[c]) || fwd
-      }
-    }
-
-    // STEP 4: Append tail (QA/Packing/Dispatch) only if NOT already in route
-    const workSeqLower = workSeq.map(x => x.toLowerCase())
-    let endDate = ymdToDate(planned[workSeq[workSeq.length-1]])!
-    for (const c of TAIL) {
-      if (workSeqLower.includes(c.toLowerCase())) continue  // already in route
-      endDate = addPD(endDate, dayMap[c]||1, holidaySet, true)
-      planned[c] = fitDate(c, dateToYMD(endDate), qty)
-      endDate = ymdToDate(planned[c]) || endDate
-    }
-
-    // Write ALL planned dates to row.dates (including anchor processes)
-    // This is the key difference: anchor dates from machine are INPUT only
-    // The engine freely writes calculated dates for ALL processes including D and S
-    for (const [c, ymd] of Object.entries(planned)) {
-      if (ymd) row.dates[c] = ymd
-    }
-    for (const c of TAIL) {
-      if (planned[c]) row.dates[c] = planned[c]
-    }
-
-    row.dcGeneratedOnce = true
-    row.dcRegenerate    = false
-    generated++
-    generatedIds.push(row.batchUUID)
-  }
-
-  return { generated, pushed, skipped, generatedIds, provisional }
-}
-
-/** full route incl. the tail the engine adds (QA only when in the route) */
-const withTail = (workSeq: string[]) => {
-  const lower = workSeq.map(x => x.toLowerCase())
-  return [...workSeq, ...['Packing', 'Dispatch', 'FinalDispatch'].filter(c => !lower.includes(c.toLowerCase()))]
-}
-
-/** Repair delivery date: the day it came out of Repairing + 5 (machine) / 3 (no machine) working days */
-function repairDue(route: string[], start: string, holidaySet: Set<string>, rules: DateRules): string {
-  const hasMachine = route.some(c => ANCHOR_PROCS.some(a => a.toLowerCase() === String(c).toLowerCase()))
-  const n = Math.max(1, hasMachine ? rules.repairMachineDays : rules.repairNoMachineDays)
-  const d = ymdToDate(start)
-  return d ? dateToYMD(addPD(d, n, holidaySet, true)) : ''
-}
-
-// RULE 3 — repair batch. Dispatch = repairDue; the processes before it are
-// counted BACK from Dispatch with their process days (never before the day it
-// came out of Repairing); Final Dispatch after it. A machine date (numbering)
-// fills in its machine process; if that is later than planned, the dates after
-// it move later too (the batch is then late — shown red).
-function planRepair(row: BatchRow, workSeq: string[], anchors: Record<string, string>,
-                    dayMap: Record<string, number>, holidaySet: Set<string>, rules: DateRules) {
-  const full = withTail(workSeq)
-  const start = row.repairStart
-  const due = repairDue(workSeq, start, holidaySet, rules)
-  const di = full.findIndex(c => c.toLowerCase() === 'dispatch')
-  const planned: Record<string, string> = {}
-  planned[full[di]] = due
-  let back = ymdToDate(due)!
-  for (let i = di - 1; i >= 0; i--) {
-    back = addPD(back, dayMap[full[i]] || 1, holidaySet, false)
-    const ymd = dateToYMD(back)
-    planned[full[i]] = ymd < start ? start : ymd
-  }
-  let fwd = ymdToDate(due)!
-  for (let i = di + 1; i < full.length; i++) {
-    fwd = addPD(fwd, dayMap[full[i-1]] || 1, holidaySet, true)
-    planned[full[i]] = dateToYMD(fwd)
-  }
-  // machine dates (only ones on/after the repair start — older ones belong to the original batch)
-  for (let i = 0; i < full.length; i++) {
-    const a = anchors[full[i]]
-    if (!a || a < start) continue
-    planned[full[i]] = a
-    for (let j = i + 1; j < full.length; j++) {
-      const min = dateToYMD(addPD(ymdToDate(planned[full[j-1]])!, dayMap[full[j-1]] || 1, holidaySet, true))
-      if (planned[full[j]] < min) planned[full[j]] = min
-    }
-  }
-  row.dates = { ...row.dates, ...planned }
-}
-
-// ── Page Component ────────────────────────────────────────────────────────────
 export default function DateCalculatorPage() {
-  const [rows,            setRows]            = useState<BatchRow[]>([])
-  const [processDurations,setProcessDurations]= useState<ProcessDuration[]>([])
-  const [holidays,        setHolidays]        = useState<any[]>([])
-  const [dateRules,       setDateRules]       = useState<DateRules>(DEFAULT_RULES)
-  const [tempRules,       setTempRules]       = useState<DateRules>(DEFAULT_RULES)
-  const [sundayOff,       setSundayOff]       = useState(true)
-  const [selectedBatches, setSelectedBatches] = useState<Set<string>>(new Set())
-  const [showPDModal,     setShowPDModal]     = useState(false)
-  const [tempDurations,   setTempDurations]   = useState<Record<string,{days:number;capacity:string}>>({})
-  const [saveStatus,      setSaveStatus]      = useState<'idle'|'saving'|'saved'>('idle')
-  const [saveError,       setSaveError]       = useState('')
-  // only ONE row shows input boxes (24 per row × every batch was very slow)
-  const [editingId,       setEditingId]       = useState<string | null>(null)
-  const [drafts,          setDrafts]          = useState<Record<string, string>>({})
-  const [generating,      setGenerating]      = useState(false)
   const { canEdit } = usePageEdit()
-  const [loadStatus,      setLoadStatus]      = useState<'loading'|'ready'|'error'>('loading')
-  const pendingSaves = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  const [rows, setRows] = useState<Row[]>([])
+  const [durations, setDurations] = useState<ProcessDuration[]>([])
+  const [holidays, setHolidays] = useState<any[]>([])
+  const [sundayOff, setSundayOff] = useState(true)
+  const [rules, setRules] = useState<RepairRules>(DEFAULT_RULES)
+  const [names, setNames] = useState<Record<string, string>>(PNAMES)
+  const [machName, setMachName] = useState<Record<string, string>>({})
+  const [loadStatus, setLoadStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [busy, setBusy] = useState('')
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  // look
+  const [tab, setTab] = useState('all')
+  const [search, setSearch] = useState('')
+  const [machineF, setMachineF] = useState('')
+  const [stepF, setStepF] = useState('')
+  const pref = (k: string, d: boolean) => { try { const v = localStorage.getItem('dc.' + k); return v === null ? d : v === '1' } catch { return d } }
+  const [wrap, setWrap] = useState<boolean>(() => pref('wrap', true))
+  const [filterRow, setFilterRow] = useState(false)
+  const [filters, setFilters] = useState<Record<string, string>>({})
+  const [hidden, setHidden] = useState<Set<string>>(() => { try { return new Set(JSON.parse(localStorage.getItem('dc.hidden') || '[]')) } catch { return new Set() } })
+  const [colsMenu, setColsMenu] = useState(false)
+  const [widths, setWidths] = useState<Record<string, number>>(() => { try { return JSON.parse(localStorage.getItem(WIDTHS_KEY) || '{}') || {} } catch { return {} } })
+  const [resizing, setResizing] = useState<{ key: string; startX: number; startW: number } | null>(null)
+  // 🔒 typing a date
+  const [editing, setEditing] = useState<{ uuid: string; code: string; text: string } | null>(null)
+  const skipBlur = useRef(false)   // Enter / Esc already handled the cell
+  const startEdit = (e: { uuid: string; code: string; text: string }) => { skipBlur.current = false; setEditing(e) }
+  // Process Days box
+  const [showPD, setShowPD] = useState(false)
+  const [tempDur, setTempDur] = useState<Record<string, { days: number; capacity: string }>>({})
+  const [tempRules, setTempRules] = useState<RepairRules>(DEFAULT_RULES)
 
-  const buildMaps = () => {
-    const dayMap: Record<string,number> = {}
-    const capMap: Record<string,number> = {}
-    ALL_PROCS.forEach(c => { dayMap[c] = 1 })
-    for (const d of processDurations) {
-      if (!d.code) continue
-      dayMap[d.code] = d.days > 0 ? d.days : 1
-      if (d.capacity && d.capacity > 0) capMap[d.code] = d.capacity
+  useEffect(() => { const t = new URLSearchParams(window.location.search).get('tab'); if (t && TABS.some(([k]) => k === t)) setTab(t) }, [])
+  useEffect(() => {
+    if (!resizing) return
+    const onMove = (e: MouseEvent) => setWidths(p => ({ ...p, [resizing.key]: Math.max(40, Math.round(resizing.startW + e.pageX - resizing.startX)) }))
+    const onUp = () => { setResizing(null); setWidths(p => { try { localStorage.setItem(WIDTHS_KEY, JSON.stringify(p)) } catch {} ; return p }) }
+    document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp)
+    document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none'
+    return () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); document.body.style.cursor = ''; document.body.style.userSelect = '' }
+  }, [resizing])
+  useEffect(() => {
+    if (!colsMenu) return
+    const close = (e: Event) => {
+      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return
+      if (e.type === 'mousedown' && (e.target as HTMLElement | null)?.closest?.('.ord-colsmenu, .dc-colsbtn')) return
+      setColsMenu(false)
     }
-    return { dayMap, capMap }
-  }
+    document.addEventListener('mousedown', close); document.addEventListener('keydown', close)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close) }
+  }, [colsMenu])
 
-  // ── Load data ───────────────────────────────────────────────────────────────
-  const loadData = useCallback(async () => {
-    setLoadStatus('loading')
+  // ── Load ──────────────────────────────────────────────────────────────────
+  const loadData = useCallback(async (quiet = false) => {
+    if (!quiet) setLoadStatus('loading')
     try {
-      const [oRes, bRes, dpRes, hRes, pdRes, procList, factoryRes, machRes] = await Promise.all([
-        fetch('/api/orders',  { cache:'no-store' }).then(r=>r.json()),
-        fetch('/api/batches',{ cache:'no-store' }).then(r=>r.json()),
-        fetch('/api/date-plans',          { cache:'no-store' }).then(r=>r.json()),
-        fetch('/api/setup/holidays',      { cache:'no-store' }).then(r=>r.json()).catch(()=>({data:[]})),
-        fetch('/api/setup/settings?key=processDurations',{ cache:'no-store' }).then(r=>r.json()).catch(()=>({value:[]})),
+      const [oRes, bRes, dpRes, hRes, pdRes, procList, factoryRes, machRes, rulesRes, repairRes] = await Promise.all([
+        fetch('/api/orders', { cache: 'no-store' }).then(r => r.json()),
+        fetch('/api/batches', { cache: 'no-store' }).then(r => r.json()),
+        fetch('/api/date-plans', { cache: 'no-store' }).then(r => r.json()),
+        fetch('/api/setup/holidays', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
+        fetch('/api/setup/settings?key=processDurations', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ value: [] })),
         fetchProcessList(),
-        fetch('/api/setup/settings?key=factory', { cache:'no-store' }).then(r=>r.json()).catch(()=>({value:null})),
-        fetch('/api/machines', { cache:'no-store' }).then(r=>r.json()).catch(()=>({data:[]})),
+        fetch('/api/setup/settings?key=factory', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ value: null })),
+        fetch('/api/machines', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
+        fetch('/api/setup/settings?key=dateRules', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ value: null })),
+        fetch('/api/repairing-orders', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
       ])
-      const rulesRes = await fetch('/api/setup/settings?key=dateRules', { cache:'no-store' }).then(r=>r.json()).catch(()=>({value:null}))
+      if (!bRes?.data || !oRes?.data) throw new Error(bRes?.error || oRes?.error || 'Not loaded')
       const rv = rulesRes?.value || {}
-      setDateRules({
-        repairMachineDays:   Number(rv.repairMachineDays)   > 0 ? Number(rv.repairMachineDays)   : DEFAULT_RULES.repairMachineDays,
+      setRules({
+        repairMachineDays: Number(rv.repairMachineDays) > 0 ? Number(rv.repairMachineDays) : DEFAULT_RULES.repairMachineDays,
         repairNoMachineDays: Number(rv.repairNoMachineDays) > 0 ? Number(rv.repairNoMachineDays) : DEFAULT_RULES.repairNoMachineDays,
       })
-      // repair batches: the day each came out of Repairing (its repair order was completed by Split / Full Split)
-      const repairRes = await fetch('/api/repairing-orders', { cache: 'no-store' })
-        .then(r => r.json()).catch(() => ({ data: [] }))
+      setSundayOff(sundayOffFrom(factoryRes?.value))
+      setHolidays(hRes.data || [])
+      setDurations(((pdRes?.value || []) as any[]).map(d => ({ ...d, code: canonicalCode(d.code) })))
+      const nm: Record<string, string> = { ...PNAMES }
+      for (const p of (procList || []) as any[]) if (p?.code) nm[canonicalCode(p.code)] = p.name || p.code
+      setNames(nm)
+      const mn: Record<string, string> = {}
+      for (const m of (machRes?.data || []) as any[]) mn[m.id] = m.name
+      setMachName(mn)
+
+      // repair batches: the day each came out of Repairing (Split / Full Split)
       const splitAt: Record<string, string> = {}
-      for (const r of (repairRes.data || []) as any[]) {
+      const repairPending = new Set<string>()
+      for (const r of (repairRes?.data || []) as any[]) {
+        if (r.status === 'pending' && r.batch_id) repairPending.add(r.batch_id)
         if (r.status !== 'completed' || !r.batch_id || !r.updated_at) continue
         if (!splitAt[r.batch_id] || r.updated_at > splitAt[r.batch_id]) splitAt[r.batch_id] = r.updated_at
       }
-      setSundayOff(sundayOffFrom(factoryRes?.value))
-
-      procList.forEach((p: any) => { _procNameCache[p.code] = p.name })
-      setHolidays(hRes.data || [])
-      // Saved durations may still use the old 'Level' / 'QA' codes
-      setProcessDurations((pdRes.value || []).map((d: any) => ({ ...d, code: canonicalCode(d.code) })))
-
-      const orders:    any[] = oRes.data  || []
-      const batches:   any[] = bRes.data  || []
-      const datePlans: any[] = dpRes.data || []
-
-      // Build lookup maps
-      const orderMap: Record<string,any> = {}
-      for (const o of orders) orderMap[o.id] = o
-
-      const dpMap: Record<string,any> = {}
-      for (const dp of datePlans) dpMap[dp.batch_id] = dp
-
-      const machName: Record<string, string> = {}
-      for (const m of (machRes?.data || []) as any[]) machName[m.id] = m.name
+      const orders: Record<string, any> = {}
+      for (const o of oRes.data as any[]) orders[o.id] = o
+      const dps: Record<string, any> = {}
+      for (const dp of (dpRes?.data || []) as any[]) dps[dp.batch_id] = dp
       const idByName: Record<string, string> = {}
-      for (const b of batches) idByName[b.batch_id] = b.id
-      // a split part (B2-R-S1) came out of Repairing with its repair batch (B2-R)
-      const repairStartOf = (b: any): string => {
+      for (const b of bRes.data as any[]) idByName[b.batch_id] = b.id
+      const repairStartOf = (b: any) => {
         const ts = splitAt[b.id] || splitAt[idByName[String(b.batch_id || '').replace(/-S\d+$/, '')] || '']
         return ts ? ymdIST(ts) : ''
       }
-      const batchRows: BatchRow[] = []
-      for (const b of batches) {
-        const o = orderMap[b.order_id] || {}
-        const dp = dpMap[b.id] || {}
 
-        // Extract anchor dates from batch_date_plans.anchor_* columns
-        const anchors: Record<string,string> = {}
-        if (dp.anchor_s)   anchors['S']     = dp.anchor_s
-        if (dp.anchor_d)   anchors['D']     = dp.anchor_d
-        if (dp.anchor_s2)  anchors['S2']    = dp.anchor_s2
-        if (dp.anchor_add) anchors['Add']   = dp.anchor_add
-        if (dp.anchor_lev) anchors['Lev']   = dp.anchor_lev
-        if (dp.anchor_fix) anchors['Fix']   = dp.anchor_fix
-        if (dp.anchor_wash)anchors['Wash']  = dp.anchor_wash
-        if (dp.anchor_rc)  anchors['Rc']    = dp.anchor_rc
-
-        // Extract generated dates from batch_date_plans.d_* columns
-        const dates: Record<string,string> = {}
-        const PROC_MAP: Record<string,string> = {
-          C:'d_c',S:'d_s',H:'d_h',D:'d_d',S2:'d_s2',Rx:'d_rx',O:'d_o',
-          G:'d_g',F:'d_f',Co:'d_co',Tu:'d_tu',Add:'d_add',Lev:'d_level',
-          Rc:'d_rc',Fix:'d_fix',Wash:'d_wash',Dry:'d_dry',B:'d_b',R:'d_r',
-          K:'d_k',Qa:'d_qa',Packing:'d_packing',Dispatch:'d_dispatch',FinalDispatch:'d_finaldispatch'
+      const out: Row[] = []
+      for (const b of bRes.data as any[]) {
+        if (b.status === 'repairing' || repairPending.has(b.id) || isBatchFinished(b)) continue
+        const o = orders[b.order_id] || {}
+        const base = routeOf(b, o)
+        if (!base.length) continue
+        const route = withTail(base)
+        const dp = dps[b.id] || {}
+        const mmap = batchMachineMap(b, o)
+        const byNum = b.date_calc_plan?.byProcess || {}, byDate = b.date_calc_plan?.byProcessDates || {}
+        const done = route.filter(c => stepDone(b, base, c))
+        const doneAt: Record<string, string> = {}
+        for (const x of (b.batch_processes || []) as any[])
+          if ((x.status === 'done' || x.status === 'fob') && x.done_at && done.includes(canonicalCode(x.process_code))) doneAt[canonicalCode(x.process_code)] = ymdIST(x.done_at)
+        const steps: MachineStep[] = []
+        for (const c of route) {
+          if (!isMachineStep(c)) continue
+          const mv = mmap[c] ?? Object.entries(mmap).find(([k]) => canonicalCode(k) === c)?.[1]
+          const machine = Array.isArray(mv) ? mv[0] : mv
+          if (!machine) continue
+          let num = Number(byNum[c]) > 0 ? Number(byNum[c]) : null
+          let date = (byDate[c] || '').slice(0, 10) || null
+          // a machine step already done keeps the day it was done
+          if (done.includes(c) && (!num || !date)) {
+            const bp = (b.batch_processes || []).find((x: any) => canonicalCode(x.process_code) === c)
+            num = num || -1; date = date || (bp?.done_at ? ymdIST(bp.done_at) : todayIST())
+          }
+          steps.push({ code: c, machine: String(machine), num, date })
         }
-        for (const [proc, col] of Object.entries(PROC_MAP)) {
-          if (dp[col]) dates[proc] = dp[col].slice(0,10)
-        }
-
-        batchRows.push({
-          batchId:     b.batch_id || b.id,
-          subProd:     b.sub_prod_no || null,
-          batchUUID:   b.id,
-          orderId:     b.order_id || '',
-          kg:          parseFloat(b.kg) || 0,
-          color:       o.color || '',
-          orderNumber: o.order_number || '',
-          route:       b.process_route || o.process_route || [],
-          // per-process machines (batch map set at split / Edit machine, else the order's), else the single batch machine
-          machine:     machineText(machineLines(b, o, machName)),
-          machineLines: machineLines(b, o, machName),
-          anchors,
-          dates,
-          dcGeneratedOnce: dp.dc_generated_once || false,
-          dcRegenerate:    dp.dc_regenerate     || false,
-          pushed:          dp.pushed            || false,
-          orderDate:       o.created_at ? ymdIST(o.created_at) : '',
-          repairStart:     repairStartOf(b),
+        const dates: Record<string, string> = {}
+        for (const [c, col] of Object.entries(DATE_COLS)) if (dp[col]) dates[c] = String(dp[col]).slice(0, 10)
+        out.push({
+          uuid: b.id, batchId: b.batch_id || b.id, subProd: b.sub_prod_no || '', party: o.party || '',
+          orderId: b.order_id || '', orderNumber: o.order_number || '', kg: parseFloat(b.kg) || 0, color: o.color || '',
+          route, steps, done, doneAt,
+          hold: o.status === 'hold' || b.status === 'hold',
+          repairStart: repairStartOf(b), orderDate: o.created_at ? ymdIST(o.created_at) : '',
+          dates, src: dp.plan_src || null, locks: dp.locks || {}, generated: !!dp.dc_generated_once,
         })
       }
-
-      // Build set of batch UUIDs in repairing_orders with status='pending' (not yet split)
-      const repairPendingUUIDs = new Set(
-        ((repairRes.data || []) as any[])
-          .filter((r: any) => r.status === 'pending')
-          .map((r: any) => r.batch_id)
-          .filter(Boolean)
-      )
-      // Exclude: repairing status + pending repair batches (not yet split),
-      // and finished batches (done / written-off) — nothing left to plan
-      const batchById: Record<string, any> = {}
-      for (const b of batches) batchById[b.id] = b
-      const filteredRows = batchRows.filter(r =>
-        r.route.length > 0 &&
-        batchById[r.batchUUID]?.status !== 'repairing' &&
-        !isBatchFinished(batchById[r.batchUUID]) &&
-        !repairPendingUUIDs.has(r.batchUUID)
-      )
-      setRows(filteredRows)
+      out.sort((a, c) => a.batchId.localeCompare(c.batchId, undefined, { numeric: true }))
+      setRows(out)
       setLoadStatus('ready')
     } catch (err) {
-      console.error('Date calc loadData error:', err)
+      console.error('Date Calculator load error:', err)
       setLoadStatus('error')
     }
   }, [])
-
   useEffect(() => { loadData() }, [loadData])
 
-  // ── Persist a date change ───────────────────────────────────────────────────
-  const persistRow = useCallback((row: BatchRow) => {
-    const key = row.batchUUID
-    if (pendingSaves.current[key]) clearTimeout(pendingSaves.current[key])
-    pendingSaves.current[key] = setTimeout(async () => {
-      const res = await fetch('/api/date-plans', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'upsert', batch_id: row.batchUUID, batch_id_str: row.batchId,
-          dates: row.dates,
-          dc_generated_once: row.dcGeneratedOnce, dc_regenerate: row.dcRegenerate, pushed: row.pushed,
-        })
-      }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
-      delete pendingSaves.current[key]
-      if (!res.ok) setSaveError(`${row.batchId} not saved: ${res.error || 'Unknown error'}`)
-      else setSaveError(prev => prev.startsWith(row.batchId + ' ') ? '' : prev)
-    }, 400)
-  }, [])
-
-  const handleDateChange = (rowIdx: number, proc: string, value: string) => {
-    const row0 = rows[rowIdx]; if (!row0) return
-    const dkey = `${row0.batchUUID}|${proc}`
-    const ymd = validTyped(value)
-    if (ymd === null) { setDrafts(prev => ({ ...prev, [dkey]: value })); return }   // still typing
-    setDrafts(prev => { const n = { ...prev }; delete n[dkey]; return n })
-    setRows(prev => {
-      const updated = [...prev]
-      const row = { ...updated[rowIdx], dates: { ...updated[rowIdx].dates } }
-      row.dates[proc] = ymd          // '' = cleared (saved as empty)
-      updated[rowIdx] = row
-      persistRow(row)
-      return updated
-    })
-  }
-
-  // leaving a cell with a half-typed date puts the saved value back
-  const handleDateBlur = (row: BatchRow, proc: string) => {
-    const dkey = `${row.batchUUID}|${proc}`
-    if (drafts[dkey] === undefined) return
-    setDrafts(prev => { const n = { ...prev }; delete n[dkey]; return n })
-    setSaveError(`${row.batchId} ${proc}: "${drafts[dkey]}" is not a date (use dd/mm/yyyy) — not saved`)
-  }
-
-  const handleRegenerateToggle = (rowIdx: number, checked: boolean) => {
-    setRows(prev => {
-      const updated = [...prev]
-      const row = { ...updated[rowIdx], dcRegenerate: checked }
-      updated[rowIdx] = row
-      persistRow(row)
-      return updated
-    })
-  }
-
-  // ── Generate Dates ──────────────────────────────────────────────────────────
-  // Only the rows the engine really generated are saved — in one bulk call —
-  // and the real result (saved / failed) is shown.
-  const generateDates = async () => {
-    if (generating) return
-    const { dayMap, capMap } = buildMaps()
-    const holidaySet = buildHolidaySet(holidays, sundayOff)
-    const todayYMD   = todayIST()
-
-    // Deep clone rows for engine
-    const workRows = rows.map(r => ({
-      ...r, dates: { ...r.dates }, anchors: { ...r.anchors }
-    }))
-
-    const result = runEngine(workRows, dayMap, capMap, holidaySet, todayYMD, dateRules)
-    const genSet = new Set(result.generatedIds)
-    const toSave = workRows.filter(r => genSet.has(r.batchUUID))
-    if (!toSave.length) {
-      alert(`Nothing to generate.\nSkipped: ${result.skipped} (already generated — tick RE-GEN to redo)`)
-      return
+  // ── The plan for each row (what Generate / Update would give) ─────────────
+  const holidaySet = useMemo(() => buildHolidaySet(holidays, sundayOff), [holidays, sundayOff])
+  const maps = useMemo(() => processDaysFrom(durations), [durations])
+  const today = todayIST()
+  const nameOf = useCallback((c: string) => names[c] || c, [names])
+  const mName = useCallback((id: string) => machName[id] || 'a machine', [machName])
+  const inputOf = (r: Row) => ({ route: r.route, machineSteps: r.steps, orderDate: r.orderDate, repairStart: r.repairStart, hold: r.hold, locks: r.locks, done: r.doneAt })
+  const views = useMemo(() => {
+    const v = new Map<string, View>()
+    for (const r of rows) {
+      const p = planBatch(inputOf(r), r.kg, maps, holidaySet, today, rules, {})
+      const saved = Object.values(r.dates).some(Boolean)
+      let st: Status, reasons: string[] = []
+      if (r.hold) st = 'hold'
+      else if (p.status === 'skip') st = 'skip'
+      else if (!saved) st = p.status === 'waiting' ? 'waiting' : 'needs'
+      else {
+        reasons = r.src ? planReasons(r.src, r.route, r.steps, nameOf, mName)
+          // plans made before "Needs update" existed: compare the machine dates
+          : r.steps.filter(s => s.num && s.date && r.dates[s.code] && r.dates[s.code] !== s.date && !r.locks[s.code])
+              .map(s => `${nameOf(s.code)} date moved ${ddmm(r.dates[s.code])} → ${ddmm(s.date!)} (${mName(s.machine!)}${s.num! > 0 ? ' #' + s.num : ''})`)
+              .concat(r.steps.some(s => !s.num || !s.date) ? r.steps.filter(s => !s.num || !s.date).map(s => `${nameOf(s.code)} number removed on ${mName(s.machine!)}`) : [])
+        st = reasons.length ? 'update' : 'planned'
+      }
+      const disp = r.dates.Dispatch || ''
+      const late = (st === 'planned' || st === 'update') && !!disp && disp < today && !r.done.includes('Dispatch')
+      if (st === 'planned' && late) st = 'late'
+      v.set(r.uuid, { st, reasons, preview: p.status === 'planned' ? p.dates : {}, late })
     }
+    return v
+  }, [rows, maps, holidaySet, today, rules, nameOf, mName])   // eslint-disable-line react-hooks/exhaustive-deps
+  const viewOf = (r: Row) => views.get(r.uuid)!
 
-    setGenerating(true)
-    setSaveStatus('saving')
+  // ── Save helpers ──────────────────────────────────────────────────────────
+  const post = (url: string, body: any) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
+
+  // orders.planned_dates = per step the LATEST date over the order's batches
+  const saveToOrders = async (changed: Row[], all: Row[]): Promise<{ updated: number; error: string }> => {
+    const touched = new Set(changed.map(r => r.orderId).filter(Boolean))
+    const plan: Record<string, Record<string, string>> = {}
+    for (const r of all) {
+      if (!touched.has(r.orderId)) continue
+      const p = plan[r.orderId] ||= {}
+      for (const [c, d] of Object.entries(r.dates)) if (d && (!p[c] || d > p[c])) p[c] = d
+    }
+    for (const p of Object.values(plan)) if (!p.Dispatch) { const l = Object.values(p).filter(Boolean).sort(); if (l.length) p.Dispatch = l[l.length - 1] }
+    const updates = Object.entries(plan).filter(([, d]) => Object.keys(d).length).map(([id, planned_dates]) => ({ id, planned_dates }))
+    if (!updates.length) return { updated: 0, error: '' }
+    const res = await post('/api/orders', { action: 'update_planned_dates', updates })
+    return res.ok ? { updated: updates.length, error: '' } : { updated: 0, error: res.error || 'Save failed' }
+  }
+
+  // Generate (rows without dates) / Update (rows to plan again): one bulk save, then the orders
+  const planAndSave = async (target: Row[], what: 'Generated' | 'Updated') => {
+    if (!target.length || busy) return
+    setBusy(what === 'Generated' ? 'Generating…' : 'Updating…'); setNotice(null)
     try {
-      const res = await fetch('/api/date-plans', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'bulk_upsert', rows: toSave.map(row => ({
-          batch_id: row.batchUUID, batch_id_str: row.batchId, dates: row.dates,
-          dc_generated_once: row.dcGeneratedOnce, dc_regenerate: row.dcRegenerate, pushed: row.pushed,
-        })) })
-      }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
-      if (!res.ok) {
-        setSaveStatus('idle')
-        alert('Generated dates were NOT saved: ' + (res.error || 'Unknown error') + '\nNothing was changed — try again.')
-        return
+      const ids = new Set(target.map(r => r.uuid))
+      // capacity: the plans that stay as they are count first
+      const load: LoadMap = {}
+      for (const r of rows) if (!ids.has(r.uuid) && Object.values(r.dates).some(Boolean)) addLoad(load, r.dates, r.kg)
+      const firstDay = (r: Row) => r.steps.map(s => s.date || '').filter(Boolean).sort()[0] || r.repairStart || r.orderDate || '9999'
+      const order = [...target].sort((a, c) => firstDay(a).localeCompare(firstDay(c)) || a.batchId.localeCompare(c.batchId, undefined, { numeric: true }))
+      const next: Row[] = []
+      let planned = 0, cleared = 0
+      for (const r of order) {
+        const p = planBatch(inputOf(r), r.kg, maps, holidaySet, today, rules, load)
+        if (p.status === 'planned') { planned++; next.push({ ...r, dates: p.dates, src: p.src, generated: true }) }
+        else { cleared++; next.push({ ...r, dates: {}, src: null, generated: false }) }
       }
-      setRows(workRows)
-      // the orders' planned dates follow (only the orders of these batches)
-      const ord = await savePlannedDatesToOrders(toSave, false)
-      setSaveStatus('saved')
-      setTimeout(() => setSaveStatus('idle'), 3000)
-      alert(`✓ Generated and saved: ${result.generated} batch(es)` +
-        (result.pushed ? ` (${result.pushed} pushed forward from today)` : '') +
-        (result.provisional ? `\n${result.provisional} provisional (from the order date — machine not numbered yet)` : '') +
-        `\nSkipped: ${result.skipped}` +
-        (ord.error ? `\n\n⚠ Orders' planned dates not saved: ${ord.error}` : `\nOrders updated: ${ord.updated}`))
-    } finally {
-      setGenerating(false)
-    }
+      const res = await post('/api/date-plans', { action: 'bulk_upsert', rows: next.map(r => ({
+        batch_id: r.uuid, batch_id_str: r.batchId, dates: r.dates, plan_src: r.src, locks: r.locks,
+        dc_generated_once: r.generated, dc_regenerate: false, pushed: false })) })
+      if (!res.ok) { setNotice({ kind: 'err', text: `${what === 'Generated' ? 'Generate' : 'Update'} NOT saved: ${res.error || 'Unknown error'} — nothing changed.` }); return }
+      const byId = new Map(next.map(r => [r.uuid, r]))
+      const all = rows.map(r => byId.get(r.uuid) || r)
+      setRows(all)
+      setTicked(new Set())
+      const ord = await saveToOrders(next, all)
+      setNotice({ kind: ord.error || res.warn ? 'err' : 'ok', text: `✓ ${what}: ${planned} batch${planned === 1 ? '' : 'es'}`
+        + (cleared ? ` · ${cleared} without dates (waiting for a machine number / on hold)` : '')
+        + (ord.error ? ` · ⚠ orders' planned dates not saved: ${ord.error}` : ord.updated ? ` · ${ord.updated} order${ord.updated === 1 ? '' : 's'} updated` : '')
+        + (res.warn ? ` · ⚠ ${res.warn}` : '') })
+    } finally { setBusy('') }
   }
 
-  // ── Save to orders ──────────────────────────────────────────────────────────
-  // orders.planned_dates = for each process the LATEST date over the order's
-  // batches (the order is ready for a step when its last batch is); Dispatch
-  // = the latest date of all when no batch has its own Dispatch date.
-  const savePlannedDatesToOrders = async (sourceRows = rows, showAlert = true): Promise<{ updated: number; error: string }> => {
-    setSaveStatus('saving')
-    try {
-      const touched = new Set(sourceRows.map(r => r.orderId).filter(Boolean))
-      const orderPlanMap: Record<string, Record<string,string>> = {}
-      // every batch of each touched order (not only the ones just generated)
-      const latest = new Map(sourceRows.map(r => [r.batchUUID, r]))
-      const all = rows.map(r => latest.get(r.batchUUID) || r)
-      for (const r of sourceRows) if (!rows.some(x => x.batchUUID === r.batchUUID)) all.push(r)
-      for (const row of all) {
-        if (!touched.has(row.orderId)) continue
-        const plan = orderPlanMap[row.orderId] || (orderPlanMap[row.orderId] = {})
-        for (const [proc, ymd] of Object.entries(row.dates)) {
-          if (ymd && (!plan[proc] || ymd > plan[proc])) plan[proc] = ymd
-        }
-      }
-      for (const plan of Object.values(orderPlanMap)) {
-        if (!plan['Dispatch']) {
-          const isos = Object.values(plan).filter(Boolean).sort()
-          if (isos.length) plan['Dispatch'] = isos[isos.length-1]
-        }
-      }
-
-      const updates = Object.entries(orderPlanMap)
-        .filter(([, planned_dates]) => Object.keys(planned_dates).length)
-        .map(([id, planned_dates]) => ({ id, planned_dates }))
-      if (!updates.length) { setSaveStatus('idle'); if (showAlert) alert('No planned dates to save.'); return { updated: 0, error: '' } }
-
-      const data = await fetch('/api/orders', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ action:'update_planned_dates', updates })
-      }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
-      if (!data.ok) throw new Error(data.error || 'Save failed')
-      setSaveStatus('saved')
-      if (showAlert) alert(`✅ Saved planned dates to ${updates.length} orders.`)
-      return { updated: updates.length, error: '' }
-    } catch (err: any) {
-      setSaveStatus('idle')
-      if (showAlert) alert('Save failed: ' + err.message)
-      return { updated: 0, error: err.message }
-    }
+  // 🔒 a typed date — kept by Generate / Update until unlocked
+  const saveLock = async (r: Row, code: string, text: string) => {
+    const ymd = typedDate(text)
+    if (ymd === null) { setNotice({ kind: 'err', text: `${r.batchId} ${nameOf(code)}: "${text}" is not a date (dd/mm/yyyy) — not saved` }); return false }
+    const locks = { ...r.locks }, dates = { ...r.dates }
+    if (ymd) { locks[code] = ymd; dates[code] = ymd } else delete locks[code]
+    const res = await post('/api/date-plans', { action: 'upsert', batch_id: r.uuid, batch_id_str: r.batchId, dates, locks, plan_src: r.src })
+    if (!res.ok) { setNotice({ kind: 'err', text: `${r.batchId} not saved: ${res.error || 'Unknown error'}` }); return false }
+    if (res.warn) setNotice({ kind: 'err', text: res.warn })
+    const nr = { ...r, locks, dates }
+    const all = rows.map(x => x.uuid === r.uuid ? nr : x)
+    setRows(all)
+    if (Object.values(dates).some(Boolean)) await saveToOrders([nr], all)
+    return true
   }
 
-  // ── Clear selected ──────────────────────────────────────────────────────────
-  const handleClearSelected = async () => {
-    if (!selectedBatches.size) { alert('Select batches first'); return }
-    if (!confirm(`Clear Date Calculator dates for ${selectedBatches.size} batch(es)?\nMachine plan numbers will NOT be cleared.`)) return
-
-    const selectedRows = rows.filter(r => selectedBatches.has(r.batchId))
-    let cleared = 0
+  const clearTicked = async () => {
+    const list = rows.filter(r => ticked.has(r.uuid))
+    if (!list.length) return
+    if (!confirm(`Clear the Date Calculator dates of ${list.length} batch(es)?\nMachine plan numbers stay. 🔒 locked dates are removed too.`)) return
+    setBusy('Clearing…')
     const failed: string[] = []
-
-    await Promise.all(selectedRows.map(async row => {
-      // Steps 1–3 in ONE server step (df_clear_dc_plan): the Date Calculator
-      // keys are wiped, the machine plan numbers stay — done in the database,
-      // so a plan number saved meanwhile on the machine sheet isn't undone
-      const res1 = await fetch('/api/batches', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ action:'clear_dc_plan', id: row.batchUUID })
-      })
-      const d1 = await res1.json().catch(() => ({ ok: false, error: 'Network error' }))
-      if (!d1.ok) { failed.push(`${row.batchId}: ${d1.error}`); return }
-
-      // Step 4: Clear batch_date_plans d_* columns directly via Supabase API
-      // Use update_anchors action but with empty dates to reset dc flags
-      const res2 = await fetch('/api/date-plans', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ action:'clear', batch_id: row.batchUUID })
-      })
-      const d2 = await res2.json().catch(() => ({ ok: false, error: 'Network error' }))
-      if (!d2.ok) { failed.push(`${row.batchId}: ${d2.error}`); return }
-
-      cleared++
+    await Promise.all(list.map(async r => {
+      const a = await post('/api/batches', { action: 'clear_dc_plan', id: r.uuid })
+      if (!a.ok) { failed.push(`${r.batchId}: ${a.error}`); return }
+      const b = await post('/api/date-plans', { action: 'clear', batch_id: r.uuid })
+      if (!b.ok) failed.push(`${r.batchId}: ${b.error}`)
     }))
-
-    setSelectedBatches(new Set())
-    await loadData()
-    alert(`✓ Cleared Date Calculator dates for ${cleared} batch(es).` +
-      (failed.length ? `\n\n⚠ ${failed.length} not cleared:\n` + failed.slice(0, 8).join('\n') : ''))
+    setTicked(new Set()); setBusy('')
+    await loadData(true)
+    setNotice({ kind: failed.length ? 'err' : 'ok', text: `✓ Cleared ${list.length - failed.length} batch(es)` + (failed.length ? ` · ⚠ not cleared: ${failed.slice(0, 5).join(' · ')}` : '') })
   }
 
-  // ── Process Days modal ──────────────────────────────────────────────────────
-  const openProcessDaysModal = () => {
-    const byCode: Record<string,ProcessDuration> = {}
-    processDurations.forEach(d => { if (d.code) byCode[d.code] = d })
-    const temp: Record<string,{days:number;capacity:string}> = {}
-    ALL_PROCS.forEach(c => {
-      temp[c] = { days: byCode[c]?.days ?? 1, capacity: byCode[c]?.capacity?.toString() || '' }
-    })
-    setTempDurations(temp); setTempRules(dateRules); setShowPDModal(true)
+  const saveAllToOrders = async () => {
+    setBusy('Saving…')
+    const r = await saveToOrders(rows, rows)
+    setBusy('')
+    setNotice(r.error ? { kind: 'err', text: 'Orders not saved: ' + r.error } : { kind: 'ok', text: `✓ Planned dates saved to ${r.updated} orders` })
   }
 
-  const saveProcessDays = async () => {
-    const newDurations: ProcessDuration[] = ALL_PROCS.map(c => ({
-      code: c, name: getPN(c),
-      days: Math.max(1, tempDurations[c]?.days || 1),
-      capacity: tempDurations[c]?.capacity ? parseFloat(tempDurations[c].capacity) : undefined,
-    }))
-    const res = await fetch('/api/setup/settings', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ key:'processDurations', value: newDurations })
-    }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
-    if (!res.ok) { alert('Process days NOT saved: ' + (res.error || 'Unknown error')); return }
-    setProcessDurations(newDurations)
-    const rules: DateRules = {
-      repairMachineDays:   Math.max(1, Math.round(tempRules.repairMachineDays)   || DEFAULT_RULES.repairMachineDays),
+  // ── Process Days box ──────────────────────────────────────────────────────
+  const openPD = () => {
+    const by: Record<string, ProcessDuration> = {}
+    for (const d of durations) if (d.code) by[d.code] = d
+    const t: Record<string, { days: number; capacity: string }> = {}
+    for (const c of ALL_PROCS) t[c] = { days: by[c]?.days ?? 1, capacity: by[c]?.capacity ? String(by[c].capacity) : '' }
+    setTempDur(t); setTempRules(rules); setShowPD(true)
+  }
+  const savePD = async () => {
+    const list: ProcessDuration[] = ALL_PROCS.map(c => ({ code: c, name: nameOf(c), days: Math.max(1, tempDur[c]?.days || 1),
+      capacity: tempDur[c]?.capacity ? parseFloat(tempDur[c].capacity) : undefined }))
+    const a = await post('/api/setup/settings', { key: 'processDurations', value: list })
+    if (!a.ok) { alert('Process Days NOT saved: ' + (a.error || 'Unknown error')); return }
+    setDurations(list)
+    const nr: RepairRules = {
+      repairMachineDays: Math.max(1, Math.round(tempRules.repairMachineDays) || DEFAULT_RULES.repairMachineDays),
       repairNoMachineDays: Math.max(1, Math.round(tempRules.repairNoMachineDays) || DEFAULT_RULES.repairNoMachineDays),
     }
-    const rr = await fetch('/api/setup/settings', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ key:'dateRules', value: rules })
-    }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
-    if (!rr.ok) { alert('Process days saved, but the repair delivery days were NOT saved: ' + (rr.error || 'Unknown error')); return }
-    setDateRules(rules)
-    setShowPDModal(false)
-    alert('✓ Process days saved!')
+    const b = await post('/api/setup/settings', { key: 'dateRules', value: nr })
+    if (!b.ok) { alert('Process Days saved, but the repair days were NOT saved: ' + (b.error || 'Unknown error')); return }
+    setRules(nr); setShowPD(false)
+    setNotice({ kind: 'ok', text: '✓ Process Days saved — 🔄 Update the planned batches to use them' })
   }
 
-  // ── Render ─────────────────────────────────────────────────────────────────
-  const holidaySetNow = buildHolidaySet(holidays, sundayOff)
-  const todayNow = todayIST()
+  // ── Render ────────────────────────────────────────────────────────────────
   if (loadStatus === 'loading') return (
-    <div className="content" style={{ textAlign:'center', padding:80 }}>
-      <div style={{ fontSize:32, marginBottom:12 }}>📅</div>
-      <div style={{ fontSize:14, color:'var(--text-tertiary)' }}>Loading from Supabase…</div>
+    <div className="content" style={{ textAlign: 'center', padding: 80 }}>
+      <div style={{ fontSize: 32, marginBottom: 12 }}>📅</div>
+      <div style={{ fontSize: 14, color: 'var(--text-tertiary)' }}>Loading the Date Calculator…</div>
     </div>
+  )
+  if (loadStatus === 'error') return (
+    <div className="content"><div className="card" style={{ textAlign: 'center', padding: 40 }}>
+      <div style={{ fontSize: 32, marginBottom: 12 }}>⚠️</div>
+      <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--danger)' }}>Failed to load data</div>
+      <button className="primary" style={{ marginTop: 16 }} onClick={() => loadData()}>Retry</button>
+    </div></div>
   )
 
-  if (loadStatus === 'error') return (
-    <div className="content">
-      <div className="card" style={{ textAlign:'center', padding:40 }}>
-        <div style={{ fontSize:32, marginBottom:12 }}>⚠️</div>
-        <div style={{ fontSize:14, fontWeight:600, color:'var(--danger)' }}>Failed to load data</div>
-        <button className="primary" style={{ marginTop:16 }} onClick={loadData}>Retry</button>
-      </div>
-    </div>
-  )
+  const inTab = (r: Row, t: string) => {
+    const v = viewOf(r)
+    if (t === 'all') return v.st !== 'skip'
+    if (t === 'repair') return !!r.repairStart && v.st !== 'skip'
+    if (t === 'late') return v.st === 'late' || (v.st === 'update' && v.late)
+    return v.st === t
+  }
+  const statusText = (r: Row) => {
+    const v = viewOf(r)
+    return v.st === 'needs' ? 'Needs dates' : v.st === 'waiting' ? 'Waiting for machine number' : v.st === 'planned' ? 'Planned'
+      : v.st === 'update' ? 'Needs update ' + v.reasons.join(' ') : v.st === 'late' ? 'Late' : v.st === 'hold' ? 'On hold' : ''
+  }
+  const machineTxt = (r: Row) => r.steps.map(s => `${s.code} ${mName(s.machine!)}${s.num && s.num > 0 ? ' #' + s.num : ''}`).join(' ')
+  const routeTxt = (r: Row) => r.route.map(nameOf).join(' / ')
+  const q = search.trim().toLowerCase()
+  const baseRows = rows.filter(r => {
+    if (machineF && !r.steps.some(s => s.machine === machineF)) return false
+    if (stepF && !r.route.includes(stepF)) return false
+    if (q && ![r.batchId, r.subProd, r.party, r.color, r.orderNumber, machineTxt(r)].some(x => String(x || '').toLowerCase().includes(q))) return false
+    for (const [k, val] of Object.entries(filters)) {
+      const f = String(val || '').trim().toLowerCase()
+      if (!f) continue
+      const txt = k === 'batch' ? `${r.batchId} ${r.subProd} ${r.party}` : k === 'color' ? r.color : k === 'kg' ? String(r.kg)
+        : k === 'route' ? routeTxt(r) : k === 'machine' ? machineTxt(r) : k === 'status' ? statusText(r)
+        : k === 'dispatch' ? ddmmyyyy(r.dates.Dispatch || '') : k === 'final' ? ddmmyyyy(r.dates.FinalDispatch || '') : ''
+      if (!txt.toLowerCase().includes(f)) return false
+    }
+    return true
+  })
+  const count = (t: string) => baseRows.filter(r => inTab(r, t)).length
+  const shown = baseRows.filter(r => inTab(r, tab))
+  const needRows = rows.filter(r => viewOf(r).st === 'needs')
+  const updRows = rows.filter(r => viewOf(r).st === 'update')
+  const tickedRows = rows.filter(r => ticked.has(r.uuid))
+  const tickedPlannable = tickedRows.filter(r => !r.hold)
+  const machinesInRows = [...new Set(rows.flatMap(r => r.steps.map(s => s.machine!)))].sort((a, b) => mName(a).localeCompare(mName(b), undefined, { numeric: true }))
+  const stepsInRows = [...new Set(rows.flatMap(r => r.route))]
+  const updMachines = [...new Set(updRows.flatMap(r => r.steps.filter(s => viewOf(r).reasons.some(x => x.startsWith(nameOf(s.code)))).map(s => mName(s.machine!))))]
+  // collab group: same number on the same machine step
+  const groupKey = new Map<string, number>()
+  for (const r of rows) for (const s of r.steps) if (s.num && s.num > 0) { const k = `${s.machine}|${s.code}|${s.num}`; groupKey.set(k, (groupKey.get(k) || 0) + 1) }
+  const hasDur = durations.some(d => (d.days || 1) !== 1 || (d.capacity || 0) > 0)
+  const visCols = COLS.filter(c => !hidden.has(c.key))
+  const colW = (c: { key: string; w: number }) => widths[c.key] || c.w
+  const tableW = visCols.reduce((t, c) => t + colW(c), 0)
+  const allTicked = shown.length > 0 && shown.every(r => ticked.has(r.uuid))
+  const tick = (id: string, on: boolean) => setTicked(p => { const s = new Set(p); if (on) s.add(id); else s.delete(id); return s })
+
+  const chip = (r: Row, code: string, v: View) => {
+    const mach = r.steps.find(s => s.code === code)
+    const saved = r.dates[code] || ''
+    const fresh = v.preview[code] || ''
+    const locked = !!r.locks[code]
+    const isDone = r.done.includes(code)
+    const showSaved = v.st === 'planned' || v.st === 'late' || v.st === 'update'
+    const date = showSaved ? saved : fresh
+    const moved = v.st === 'update' && !!fresh && fresh !== saved
+    const suggestion = v.st === 'needs'
+    const isEdit = editing?.uuid === r.uuid && editing.code === code
+    const base: React.CSSProperties = { display: 'inline-flex', flexDirection: 'column', alignItems: 'center', borderWidth: 1, borderStyle: 'solid', borderRadius: 7,
+      padding: '2px 7px', margin: '2px 0', lineHeight: 1.15, whiteSpace: 'nowrap', cursor: canEdit && v.st !== 'hold' ? 'pointer' : 'default' }
+    const style: React.CSSProperties = locked ? { ...base, background: '#FEF3C7', borderColor: '#FCD34D', color: '#78350F', fontWeight: 700 }
+      : mach ? { ...base, background: '#DBEAFE', borderColor: '#93C5FD', color: '#1E3A8A', fontWeight: 700 }
+      : { ...base, background: '#F0FDF4', borderColor: '#BBF7D0', color: '#14532D' }
+    if (suggestion) { style.borderStyle = 'dashed'; style.opacity = 0.75 }
+    if (isDone) style.opacity = 0.55
+    const label = (d: string) => mach || code === 'Dispatch' ? `${wkd(d)} ${ddmm(d)}` : ddmm(d)
+    const title = locked ? `🔒 typed by hand — kept by Generate / Update (click to change; empty = unlock)`
+      : mach ? `Machine date — ${mName(mach.machine!)}${mach.num && mach.num > 0 ? ' #' + mach.num : ''}`
+      : suggestion ? 'What ⚙ Generate will give' : canEdit ? 'Click to type a date (🔒 kept)' : undefined
+    return (
+      <span key={code} title={title} style={style}
+        onClick={() => { if (canEdit && v.st !== 'hold' && !isEdit) startEdit({ uuid: r.uuid, code, text: ddmmyyyy(r.locks[code] || saved || fresh) }) }}>
+        <span style={{ fontSize: 9.5, opacity: 0.8, fontWeight: 600 }}>{isDone ? '✓ ' : ''}{locked ? '🔒 ' : ''}{nameOf(code)}</span>
+        {isEdit ? (
+          <input autoFocus value={editing!.text} placeholder="dd/mm/yyyy" style={{ width: 86, fontSize: 12, padding: '1px 4px', border: '1px solid #93C5FD', borderRadius: 4 }}
+            onClick={e => e.stopPropagation()}
+            onChange={e => setEditing({ ...editing!, text: e.target.value })}
+            onKeyDown={async e => {
+              if (e.key === 'Escape') { skipBlur.current = true; setEditing(null) }
+              if (e.key === 'Enter') { skipBlur.current = true; const ok = await saveLock(r, code, editing!.text); if (ok) setEditing(null); else skipBlur.current = false }
+            }}
+            onBlur={async () => {
+              if (skipBlur.current) { skipBlur.current = false; return }
+              const ed = editing; setEditing(null)
+              if (ed && ed.text !== ddmmyyyy(r.locks[code] || saved || fresh)) await saveLock(r, code, ed.text)
+            }} />
+        ) : moved ? (
+          <span style={{ fontSize: 12 }}><s style={{ opacity: 0.55, fontWeight: 400 }}>{ddmm(saved) || '—'}</s> {label(fresh)}</span>
+        ) : (
+          <span style={{ fontSize: 12 }}>{date ? label(date) : mach && !(mach.num && mach.date) ? '#?' : '—'}</span>
+        )}
+      </span>
+    )
+  }
+
+  const statusCell = (r: Row, v: View) => {
+    const firstWait = r.steps.find(s => !s.num || !s.date)
+    switch (v.st) {
+      case 'needs': return <><span className="spl-stg grey">Needs dates</span>
+        <div className="ord-tiny" style={{ marginTop: 2 }}>{r.repairStart ? `🔁 repair · out of Repairing ${ddmm(r.repairStart)}` : r.steps.length ? 'from the machine date' : `from the order date ${ddmm(r.orderDate)}`}</div></>
+      case 'waiting': return <><span className="spl-stg wait">⏳ Waiting for machine number</span>
+        {firstWait && <div className="ord-tiny" style={{ marginTop: 2 }}>{nameOf(firstWait.code)} on <a href={`/machines/${firstWait.machine}`} style={{ color: 'var(--accent)' }}>{mName(firstWait.machine!)} →</a></div>}</>
+      case 'update': return <><span className="spl-stg bad">⚠ Needs update</span>
+        {v.reasons.slice(0, 3).map((x, i) => <div key={i} className="ord-tiny" style={{ marginTop: 2, color: '#991B1B' }}>{x}</div>)}
+        {v.late && <div className="ord-tiny" style={{ color: '#991B1B' }}>dispatch {ddmm(r.dates.Dispatch)} passed</div>}</>
+      case 'late': return <><span className="spl-stg bad">Late</span><div className="ord-tiny" style={{ marginTop: 2 }}>dispatch {ddmm(r.dates.Dispatch)} passed</div></>
+      case 'hold': return <><span className="spl-stg grey">⏸ On hold</span><div className="ord-tiny" style={{ marginTop: 2 }}>dates removed — back when released</div></>
+      case 'planned': {
+        const n = Object.keys(r.locks).length
+        return <><span className="spl-stg ok">✓ Planned</span>{n ? <div className="ord-tiny" style={{ marginTop: 2 }}>🔒 {n} date{n > 1 ? 's' : ''} typed</div> : null}
+          {r.repairStart ? <div className="ord-tiny">🔁 repair</div> : null}</>
+      }
+      default: return null
+    }
+  }
+
+  const cell = (c: { key: string }, r: Row) => {
+    const v = viewOf(r)
+    switch (c.key) {
+      case 'ck': return <input type="checkbox" checked={ticked.has(r.uuid)} onChange={e => tick(r.uuid, e.target.checked)} />
+      case 'batch': return <><b style={{ color: 'var(--accent)' }}>{r.batchId}</b>
+        <div className="ord-tiny">{[r.subProd, r.party].filter(Boolean).join(' · ')}</div></>
+      case 'color': return <b>{r.color || '—'}</b>
+      case 'kg': return <b>{r.kg || '—'}</b>
+      case 'route': return <span style={{ color: '#2563EB', fontWeight: 600, fontSize: 12 }}>{r.route.map(x => (r.done.includes(x) ? '✓' : '') + nameOf(x)).join(' / ')}</span>
+      case 'machine': return r.steps.length ? <>{r.steps.map(s => (
+        <div key={s.code} style={{ fontSize: 12 }}>{s.code} · {mName(s.machine!)} {s.num && s.num > 0 ? <b>#{s.num}</b> : s.num ? '✓' : <span style={{ color: '#B45309' }}>#?</span>}
+          {s.num && s.num > 0 && (groupKey.get(`${s.machine}|${s.code}|${s.num}`) || 0) > 1 ? ' ⛓' : ''}</div>))}</> : <span className="ord-nil">no machine step</span>
+      case 'plan': {
+        const codes = withFinal(r.route).filter(x => x !== 'Dispatch' && x !== 'FinalDispatch')
+        return <>{codes.map((x, i) => <React.Fragment key={x}>{i > 0 && <span style={{ color: '#CBD5E1', margin: '0 2px' }}>›</span>}{chip(r, x, v)}</React.Fragment>)}</>
+      }
+      case 'dispatch': case 'final': {
+        const code = c.key === 'dispatch' ? 'Dispatch' : 'FinalDispatch'
+        if (editing?.uuid === r.uuid && editing.code === code || r.locks[code]) return chip(r, code, v)
+        const saved = r.dates[code] || '', fresh = v.preview[code] || ''
+        const showSaved = v.st === 'planned' || v.st === 'late' || v.st === 'update'
+        const d = showSaved ? saved : v.st === 'needs' ? fresh : ''
+        if (!d) return <span className="ord-nil" style={{ cursor: canEdit && v.st !== 'hold' ? 'pointer' : 'default' }}
+          onClick={() => { if (canEdit && v.st !== 'hold') startEdit({ uuid: r.uuid, code, text: '' }) }}>—</span>
+        const late = code === 'Dispatch' && v.late
+        const moved = v.st === 'update' && fresh && fresh !== saved
+        const txt = code === 'Dispatch' ? `${wkd(d)} ${ddmm(d)}` : ddmm(d)
+        return <span title={canEdit ? 'Click to type a date (🔒 kept)' : undefined} style={{ cursor: canEdit ? 'pointer' : 'default', color: late ? '#B91C1C' : undefined, opacity: v.st === 'needs' ? 0.7 : 1 }}
+          onClick={() => { if (canEdit && v.st !== 'hold') startEdit({ uuid: r.uuid, code, text: ddmmyyyy(d) }) }}>
+          {moved ? <><s style={{ opacity: 0.55 }}>{ddmm(saved)}</s> {code === 'Dispatch' ? <b>{wkd(fresh)} {ddmm(fresh)}</b> : ddmm(fresh)}</>
+            : code === 'Dispatch' ? <b>{txt}</b> : txt}</span>
+      }
+      case 'status': return statusCell(r, v)
+    }
+    return null
+  }
 
   return (
-    <div className="content" style={{ height:'100vh', display:'flex', flexDirection:'column', overflow:'hidden', padding:0 }}>
-      <div className="card" style={{ flex:1, display:'flex', flexDirection:'column', overflow:'hidden', margin:0, borderRadius:0, border:'none' }}>
+    <div className="content" style={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: '12px 20px 10px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 6, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 17, fontWeight: 800 }}>📅 Date Calculator</div>
+        <span className="ord-tiny" style={{ fontSize: 12 }}>Machine step = machine-sheet date · steps before: back from it (not before today) · after: forward
+          · {hasDur ? 'Process Days set' : 'Process Days: 1 day each, no capacity set'}</span>
+      </div>
+      <div className="ord-top"><div className="ord-tabs">
+        {TABS.map(([k, l]) => (
+          <button key={k} className={'ord-tab' + (tab === k ? ' cur' : '')} onClick={() => setTab(k)}><b>{count(k)}</b>{l}
+            {(k === 'update' || k === 'late') && count(k) > 0 && <span className="ord-dot" />}</button>
+        ))}
+      </div></div>
 
-        {/* Header */}
-        <div className="card-header">
-          <span className="card-title">
-            Date Calculator Sheet
-            <span style={{ fontSize:11, fontWeight:400, color:'var(--text-tertiary)', marginLeft:8 }}>
-              Supabase · {rows.length} batches
-            </span>
-          </span>
-          <div style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap' }}>
-            <button className="small success edit-only" onClick={generateDates} disabled={generating}>{generating ? '⏳ Generating…' : '⚙ Generate Dates'}</button>
-            <button className="small edit-only"
-              style={{ background: saveStatus==='saved'?'#1D9E75':'var(--accent)', color:'#fff', border:'none', fontWeight:600 }}
-              onClick={() => savePlannedDatesToOrders(rows, true)}>
-              {saveStatus==='saving'?'⏳ Saving…':saveStatus==='saved'?'✓ Saved':'⬇ Save to Orders'}
-            </button>
-            <button className="small primary edit-only" onClick={openProcessDaysModal}>Process Days</button>
-            <button className="small edit-only"
-              style={{ background: selectedBatches.size>0?'#DC2626':'#E5E7EB', color: selectedBatches.size>0?'white':'#9CA3AF', border:'none' }}
-              onClick={handleClearSelected}>
-              Clear Selected ({selectedBatches.size})
-            </button>
-            <button className="small" onClick={loadData}>↻ Refresh</button>
-          </div>
+      {updRows.length > 0 && (
+        <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: 9, padding: '7px 12px', marginBottom: 8, fontSize: 13, color: '#991B1B', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <b>⚠ {updRows.length} batch{updRows.length === 1 ? ' needs' : 'es need'} new dates</b>
+          <span>— {updMachines.length ? `${updMachines.slice(0, 3).join(', ')}${updMachines.length > 3 ? ` +${updMachines.length - 3}` : ''}: machine dates moved or numbers changed` : 'machine dates moved or the route changed'}. Old dates stay until you update.</span>
+          {canEdit && <button className="ord-btn" disabled={!!busy} onClick={() => planAndSave(updRows, 'Updated')}
+            style={{ marginLeft: 'auto', background: '#DC2626', borderColor: '#DC2626', color: '#fff', fontWeight: 700 }}>🔄 Update these {updRows.length}</button>}
         </div>
-
-        <div style={{ fontSize:11, color:'var(--text-tertiary)', padding:'3px 16px', flexShrink:0, background:'var(--bg-secondary)' }}>
-          Machine batches: from the machine date · No machine (C/F, F, H/F): from the order date · Repair batches: Dispatch = out of Repairing + {dateRules.repairMachineDays} days (machine) / {dateRules.repairNoMachineDays} days (no machine) · Red Dispatch = late · Save pushes to orders · Click a row's dates to edit them (dd/mm/yyyy) · Finished batches are hidden
+      )}
+      {notice && (
+        <div style={{ fontSize: 12.5, padding: '6px 12px', borderRadius: 8, marginBottom: 8, display: 'flex', gap: 10, alignItems: 'center',
+          background: notice.kind === 'ok' ? '#DCFCE7' : '#FEE2E2', color: notice.kind === 'ok' ? '#166534' : '#991B1B' }}>
+          <span style={{ flex: 1 }}>{notice.text}</span><button className="ord-btn" onClick={() => setNotice(null)}>✕</button>
         </div>
-        {saveError && (
-          <div style={{ fontSize:12, color:'#991B1B', background:'#FEE2E2', padding:'6px 16px', flexShrink:0, display:'flex', justifyContent:'space-between' }}>
-            <span>⚠ {saveError}</span>
-            <button className="xs" onClick={() => setSaveError('')}>✕</button>
-          </div>
-        )}
+      )}
 
-        {/* Table */}
-        {rows.length === 0 ? (
-          <div style={{ flex:1, display:'flex', alignItems:'center', justifyContent:'center', flexDirection:'column', gap:12, color:'var(--text-tertiary)' }}>
-            <div style={{ fontSize:40 }}>📅</div>
-            <div style={{ fontSize:15, fontWeight:600 }}>No batches found</div>
-            <div style={{ fontSize:13 }}>Split some orders first, then number them on the machine sheet.</div>
-            <button className="small" onClick={loadData}>↻ Refresh</button>
-          </div>
-        ) : (
-          <div style={{ flex:1, overflowX:'auto', overflowY:'auto' }}>
-            <table style={{ width:'100%', borderCollapse:'collapse', fontSize:12 }}>
-              <thead>
-                <tr style={{ background:'#F9FAFB', position:'sticky', top:0, zIndex:10 }}>
-                  <th style={TH}>SELECT</th>
-                  <th style={TH}>COLOUR</th>
-                  <th style={TH}>BATCH</th>
-                  <th style={TH}>SUB PROD NO.</th>
-                  <th style={TH}>QTY(KG)</th>
-                  <th style={TH}>ROUTE</th>
-                  <th style={TH}>MACHINE</th>
-                  <th style={TH}>DATE (Anchors)</th>
-                  {ALL_PROCS.map(pc => (
-                    <th key={pc} style={{ ...TH, background: ANCHOR_PROCS.includes(pc)?'#DBEAFE':'#F9FAFB', color: ANCHOR_PROCS.includes(pc)?'#1D4ED8':'#6B7280' }}>
-                      {pc}
-                    </th>
-                  ))}
-                  <th style={TH}>STATUS</th>
-                  <th style={TH}>RE-GEN</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row, idx) => {
-                  const routeDisplay = row.route.map(c => getPN(c)).join('/')
-                  // Build anchor summary for DATE column
-                  const anchorSummary = Object.entries(row.anchors)
-                    .filter(([,v]) => v)
-                    .map(([k,v]) => `${k}:${toDisplay(v)}`)
-                    .join(' / ')
-                  const routeHas = (list: string[]) => row.route.some(c => list.some(a => a.toLowerCase() === String(c).toLowerCase()))
-                  const hasAnchor = row.route.some(c => Object.entries(row.anchors).some(([k, v]) => v && k.toLowerCase() === String(c).toLowerCase()))
-                  const ruleDue = row.repairStart ? repairDue(row.route, row.repairStart, holidaySetNow, dateRules) : ''
-                  const basis = row.repairStart
-                    ? { t: `🔁 Repair · ${routeHas(ANCHOR_PROCS) ? dateRules.repairMachineDays : dateRules.repairNoMachineDays}d from ${toDisplay(row.repairStart)}`, c: '#B45309' }
-                    : hasAnchor ? null
-                    : routeHas(ANCHOR_PROCS) ? { t: 'Provisional · order date (not numbered yet)', c: '#6B7280' }
-                    : { t: `Order date ${toDisplay(row.orderDate)}`, c: '#0F766E' }
-                  const dispatch = row.dates['Dispatch'] || ''
-                  const late = !!dispatch && (dispatch < todayNow || (!!ruleDue && dispatch > ruleDue))
-
-                  return (
-                    <tr key={row.batchId} style={{ borderBottom:'1px solid #E5E7EB', background: row.pushed?'#FFFBEB':'' }}>
-                      <td style={{ ...TD, textAlign:'center' }}>
-                        <input type="checkbox" checked={selectedBatches.has(row.batchId)}
-                          onChange={e => setSelectedBatches(prev => { const s=new Set(prev); e.target.checked?s.add(row.batchId):s.delete(row.batchId); return s })}
-                          style={{ cursor:'pointer' }} />
-                      </td>
-                      <td style={TD}>{row.color||'-'}</td>
-                      <td style={{ ...TD, fontWeight:700, color:'#2563EB' }}>{row.batchId}
-                        {basis && <div style={{ fontSize:10, fontWeight:600, color: basis.c, marginTop:1 }}>{basis.t}</div>}
-                      </td>
-                      <td style={TD}><SubProdCell value={row.subProd} /></td>
-                      <td style={{ ...TD, fontWeight:700 }}>{row.kg||'-'}</td>
-                      <td style={{ ...TD, color:'#2563EB', fontWeight:600, fontSize:11 }}>{routeDisplay||'-'}</td>
-                      <td style={TD}>{row.machineLines?.length ? row.machineLines.map(l => (
-                        <div key={l.code} style={{ display:'flex', gap:4, alignItems:'center', whiteSpace:'nowrap' }}>
-                          {l.code && <span style={{ fontSize:10, fontWeight:700, color:'var(--text-tertiary)', minWidth:18 }}>{l.code}</span>}
-                          <span>{l.names.join(' / ')}</span>
-                        </div>
-                      )) : '-'}</td>
-                      <td style={{ ...TD, fontSize:10, color:'#6B7280' }}>{anchorSummary||'-'}</td>
-                      {ALL_PROCS.map(pc => {
-                        const ymd = row.dates[pc] || ''
-                        const display = ymd ? toDisplay(ymd) : ''
-                        const isAnchorProc = ANCHOR_PROCS.includes(pc)
-                        const editing = editingId === row.batchUUID
-                        const draft = drafts[`${row.batchUUID}|${pc}`]
-                        return (
-                          <td key={pc} title={pc === 'Dispatch' && late ? (dispatch < todayNow ? 'Overdue' : `Late — repair rule date ${toDisplay(ruleDue)}`) : undefined}
-                            style={{ padding:0, borderRight:'1px solid #E5E7EB',
-                            color: pc === 'Dispatch' && late ? '#991B1B' : undefined, fontWeight: pc === 'Dispatch' && late ? 700 : undefined,
-                            background: draft !== undefined ? '#FEE2E2' : pc === 'Dispatch' && late ? '#FECACA' : display ? (isAnchorProc?'#DBEAFE':'#F0FDF4') : '' }}
-                            onClick={editing || !canEdit ? undefined : () => setEditingId(row.batchUUID)}>
-                            {editing ? (
-                              <input type="text" value={draft ?? display} placeholder="dd/mm/yyyy"
-                                onChange={e => handleDateChange(idx, pc, e.target.value)}
-                                onBlur={() => handleDateBlur(row, pc)}
-                                style={{ width:'100%', minWidth:100, height:32, border:0, background:'transparent',
-                                  padding:'2px 6px', fontSize:11, textAlign:'center', outline:'none' }} />
-                            ) : (
-                              <div title="Click to edit this row" style={{ minWidth:100, height:32, lineHeight:'32px', padding:'0 6px',
-                                fontSize:11, textAlign:'center', cursor:'text' }}>{display}</div>
-                            )}
-                          </td>
-                        )
-                      })}
-                      <td style={{ ...TD, textAlign:'center' }}>
-                        {row.pushed ? <span style={{ fontSize:10, background:'#FEF9C3', color:'#854D0E', padding:'2px 6px', borderRadius:4, fontWeight:700 }}>📅 Pushed</span>
-                          : row.dcGeneratedOnce ? <span style={{ fontSize:10, background:'#DCFCE7', color:'#166534', padding:'2px 6px', borderRadius:4, fontWeight:700 }}>✓ Done</span>
-                          : Object.values(row.dates).some(Boolean) ? <span style={{ fontSize:10, background:'#F3F4F6', color:'#4B5563', padding:'2px 6px', borderRadius:4, fontWeight:700 }}>Provisional</span>
-                          : <span style={{ fontSize:10, background:'#FEE2E2', color:'#991B1B', padding:'2px 6px', borderRadius:4, fontWeight:700 }}>Pending</span>}
-                      </td>
-                      <td style={{ ...TD, textAlign:'center' }}>
-                        <input type="checkbox" checked={row.dcRegenerate||false}
-                          onChange={e => handleRegenerateToggle(idx, e.target.checked)}
-                          style={{ cursor:'pointer' }} />
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+      <div className="ord-bar">
+        <input className="ord-search" placeholder="Search batch, sub prod no, colour, party, machine…" value={search} onChange={e => setSearch(e.target.value)} style={{ width: 300 }} />
+        <button className={'ord-btn' + (filterRow ? ' on' : '')} onClick={() => setFilterRow(v => !v)}>⏷ Filter{Object.values(filters).some(x => String(x || '').trim()) ? ' •' : ''}</button>
+        <select className="ord-sel" value={machineF} onChange={e => setMachineF(e.target.value)}>
+          <option value="">Machine: All</option>{machinesInRows.map(id => <option key={id} value={id}>{mName(id)}</option>)}</select>
+        <select className="ord-sel" value={stepF} onChange={e => setStepF(e.target.value)}>
+          <option value="">Step: All</option>{stepsInRows.map(c => <option key={c} value={c}>{nameOf(c)}</option>)}</select>
+        <button className={'ord-btn' + (wrap ? ' on' : '')} onClick={() => { setWrap(!wrap); try { localStorage.setItem('dc.wrap', wrap ? '0' : '1') } catch {} }}>↵ Wrap text</button>
+        <div style={{ position: 'relative' }}>
+          <button className={'ord-btn dc-colsbtn' + (colsMenu ? ' on' : '')} onClick={() => setColsMenu(v => !v)}>▦ Columns</button>
+          {colsMenu && <div className="ord-colsmenu" style={{ left: 0, right: 'auto' }}>
+            <div className="ord-mhead">Show columns</div>
+            {COLS.filter(c => c.key !== 'ck').map(c => (
+              <label key={c.key}><input type="checkbox" checked={!hidden.has(c.key)} onChange={e => setHidden(p => {
+                const s = new Set(p); if (e.target.checked) s.delete(c.key); else s.add(c.key)
+                try { localStorage.setItem('dc.hidden', JSON.stringify([...s])) } catch {}
+                return s })} />{c.label}</label>))}
+            <div className="ord-mhead" style={{ cursor: 'pointer', textTransform: 'none' }} onClick={() => { setWidths({}); try { localStorage.removeItem(WIDTHS_KEY) } catch {} }}>↺ Reset widths</div>
+          </div>}
+        </div>
+        <span className="ord-meta"><b>{shown.length}</b> shown{ticked.size ? <> · <b>{ticked.size}</b> ticked</> : null}</span>
+        {canEdit && <>
+          <button className="ord-btn" disabled={!!busy || !needRows.length} onClick={() => planAndSave(needRows, 'Generated')}
+            title="Give dates to every batch that has none and can have them (numbered, no machine step, or repair)"
+            style={needRows.length ? { background: '#16A34A', borderColor: '#16A34A', color: '#fff', fontWeight: 700 } : { opacity: 0.55 }}>
+            {busy && busy.startsWith('Generat') ? '⏳ ' + busy : `⚙ Generate dates (${needRows.length})`}</button>
+          <button className="ord-btn" disabled={!!busy || !tickedPlannable.length} onClick={() => planAndSave(tickedPlannable, 'Updated')}
+            title="Plan the ticked batches again (🔒 typed dates are kept)">🔄 Update ticked ({tickedPlannable.length})</button>
+          <button className="ord-btn" onClick={openPD}>⏱ Process Days</button>
+          <button className="ord-btn" disabled={!!busy} onClick={saveAllToOrders} title="Save every batch's dates to its order's planned dates again">⬇ Save to Orders</button>
+          <button className="ord-btn" disabled={!!busy || !ticked.size} onClick={clearTicked}>✕ Clear ticked</button>
+        </>}
+        <button className="ord-btn" onClick={() => loadData(true)} title="Refresh">⟳</button>
       </div>
 
-      {/* Process Days Modal */}
-      {showPDModal && (
-        <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.5)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:1000 }}
-          onClick={() => setShowPDModal(false)}>
-          <div style={{ background:'white', borderRadius:8, padding:24, maxWidth:620, width:'90%', maxHeight:'85vh', overflow:'auto' }}
-            onClick={e => e.stopPropagation()}>
-            <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:16 }}>
-              <h3 style={{ margin:0, fontSize:16, fontWeight:700 }}>Process Days & Capacity</h3>
-              <button onClick={() => setShowPDModal(false)} style={{ border:'none', background:'none', fontSize:20, cursor:'pointer' }}>✕</button>
+      <div style={{ flex: 1, minHeight: 0, background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 10, overflow: 'auto' }}>
+        <table className={'ord-grid mc-grid' + (wrap ? '' : ' mc-nowrap')} style={{ borderCollapse: 'separate', borderSpacing: 0, tableLayout: 'fixed', width: tableW, minWidth: '100%' }}>
+          <colgroup>{visCols.map(c => <col key={c.key} style={{ width: colW(c) }} />)}</colgroup>
+          <thead>
+            <tr className="h">
+              {visCols.map(c => (
+                <th key={c.key} className={c.key === 'status' ? 'stkR' : c.key === 'kg' ? 'num' : ''}>
+                  {c.key === 'ck' ? <input type="checkbox" checked={allTicked} title="Tick all shown"
+                    onChange={e => setTicked(p => { const s = new Set(p); for (const r of shown) { if (e.target.checked) s.add(r.uuid); else s.delete(r.uuid) } return s })} /> : c.label}
+                  {c.key !== 'ck' && <div className="ord-rz" onMouseDown={e => { e.preventDefault(); e.stopPropagation(); setResizing({ key: c.key, startX: e.pageX, startW: colW(c) }) }} />}
+                </th>
+              ))}
+            </tr>
+            {filterRow && (
+              <tr className="f">
+                {visCols.map(c => (
+                  <th key={'f-' + c.key} className={c.key === 'status' ? 'stkR' : ''}>
+                    {!['ck', 'plan'].includes(c.key) && <input value={filters[c.key] || ''} placeholder="Filter…" onChange={e => setFilters(p => ({ ...p, [c.key]: e.target.value }))} />}
+                  </th>
+                ))}
+              </tr>
+            )}
+          </thead>
+          <tbody>
+            {shown.length === 0 ? (
+              <tr><td colSpan={visCols.length} style={{ padding: 48, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>
+                {rows.length === 0 ? 'No open batches — split some orders first.' : 'Nothing here — try another tab or filter.'}</td></tr>
+            ) : shown.map((r, i) => {
+              const v = viewOf(r)
+              return (
+                <tr key={r.uuid} className={[v.st === 'hold' ? 'ord-hold' : '', i % 2 ? 'odd' : ''].filter(Boolean).join(' ')}
+                  style={v.st === 'update' ? { boxShadow: 'inset 4px 0 0 #DC2626' } : undefined}>
+                  {visCols.map(c => (
+                    <td key={c.key} className={(c.key === 'status' ? 'stkR ' : '') + (c.key === 'kg' ? 'num ' : '') + (c.key === 'ck' ? 'ck' : '')}>{cell(c, r)}</td>
+                  ))}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="ord-legend" style={{ flexShrink: 0 }}>
+        Blue = machine-sheet date · green = worked out · dashed = what ⚙ Generate will give · 🔒 = typed by hand, kept (click a date to type one; empty = unlock) · <s>crossed</s> = old date, 🔄 Update gives the new one · ✓ = step done · ⛓ = collab group · drag a column edge to resize
+      </div>
+
+      {showPD && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }} onClick={() => setShowPD(false)}>
+          <div style={{ background: 'white', borderRadius: 8, padding: 24, maxWidth: 620, width: '90%', maxHeight: '85vh', overflow: 'auto' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>⏱ Process Days & Capacity</h3>
+              <button onClick={() => setShowPD(false)} style={{ border: 'none', background: 'none', fontSize: 20, cursor: 'pointer' }}>✕</button>
             </div>
-            <div style={{ padding:'10px 14px', background:'#EFF6FF', borderRadius:8, fontSize:12, color:'#1D4ED8', marginBottom:16 }}>
-              💡 <strong>Days</strong> = how long this process takes before the next starts.<br/>
-              <strong>Capacity</strong> = max kg/day. Leave blank = no limit.
+            <div style={{ padding: '10px 14px', background: '#EFF6FF', borderRadius: 8, fontSize: 12, color: '#1D4ED8', marginBottom: 16 }}>
+              💡 <strong>Days</strong> = how long this step takes before the next starts (also used on the machine sheet: when a batch can reach the machine).<br />
+              <strong>Capacity</strong> = max kg a day. Empty = no limit.
             </div>
-            <div style={{ padding:'10px 14px', border:'1px solid #FCD34D', background:'#FFFBEB', borderRadius:8, fontSize:12, marginBottom:16 }}>
-              <div style={{ fontWeight:700, color:'#92400E', marginBottom:6 }}>🔁 Repair batch delivery (after Faulty / FOB)</div>
-              <div style={{ color:'#78350F', marginBottom:8 }}>Dispatch = the day it comes out of Repairing (Split / Full Split) + these working days.</div>
-              <div style={{ display:'flex', gap:18, flexWrap:'wrap' }}>
-                <label style={{ display:'flex', alignItems:'center', gap:6 }}>Route uses a machine
-                  <input type="number" min="1" step="1" value={tempRules.repairMachineDays}
-                    onChange={e => setTempRules(p => ({ ...p, repairMachineDays: parseInt(e.target.value) || 1 }))}
-                    style={{ width:60, padding:'4px 6px', border:'1px solid #D1D5DB', borderRadius:4 }} /> days</label>
-                <label style={{ display:'flex', alignItems:'center', gap:6 }}>No machine
-                  <input type="number" min="1" step="1" value={tempRules.repairNoMachineDays}
-                    onChange={e => setTempRules(p => ({ ...p, repairNoMachineDays: parseInt(e.target.value) || 1 }))}
-                    style={{ width:60, padding:'4px 6px', border:'1px solid #D1D5DB', borderRadius:4 }} /> days</label>
+            <div style={{ padding: '10px 14px', border: '1px solid #FCD34D', background: '#FFFBEB', borderRadius: 8, fontSize: 12, marginBottom: 16 }}>
+              <div style={{ fontWeight: 700, color: '#92400E', marginBottom: 6 }}>🔁 Repair batch delivery (after Faulty / FOB)</div>
+              <div style={{ color: '#78350F', marginBottom: 8 }}>Dispatch = the day it comes out of Repairing (Split / Full Split) + these working days.</div>
+              <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>Route uses a machine
+                  <input type="number" min="1" step="1" value={tempRules.repairMachineDays} onChange={e => setTempRules(p => ({ ...p, repairMachineDays: parseInt(e.target.value) || 1 }))}
+                    style={{ width: 60, padding: '4px 6px', border: '1px solid #D1D5DB', borderRadius: 4 }} /> days</label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>No machine
+                  <input type="number" min="1" step="1" value={tempRules.repairNoMachineDays} onChange={e => setTempRules(p => ({ ...p, repairNoMachineDays: parseInt(e.target.value) || 1 }))}
+                    style={{ width: 60, padding: '4px 6px', border: '1px solid #D1D5DB', borderRadius: 4 }} /> days</label>
               </div>
             </div>
-            <div style={{ maxHeight:'55vh', overflow:'auto', marginBottom:16 }}>
-              <table style={{ width:'100%', borderCollapse:'collapse' }}>
-                <thead>
-                  <tr style={{ background:'#F9FAFB', borderBottom:'2px solid #E5E7EB' }}>
-                    {['Process','Name','Days','Capacity (kg/day)'].map(h => (
-                      <th key={h} style={{ padding:'8px 10px', textAlign:'left', fontSize:11, fontWeight:700, color:'#6B7280' }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
+            <div style={{ maxHeight: '55vh', overflow: 'auto', marginBottom: 16 }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead><tr style={{ background: '#F9FAFB', borderBottom: '2px solid #E5E7EB' }}>
+                  {['Process', 'Name', 'Days', 'Capacity (kg/day)'].map(h => <th key={h} style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, fontWeight: 700, color: '#6B7280' }}>{h}</th>)}
+                </tr></thead>
                 <tbody>
                   {ALL_PROCS.map(code => (
-                    <tr key={code} style={{ borderBottom:'1px solid #E5E7EB' }}>
-                      <td style={{ padding:'8px 10px', fontWeight:700, color:'#2563EB' }}>{code}</td>
-                      <td style={{ padding:'8px 10px', color:'#6B7280' }}>{getPN(code)}</td>
-                      <td style={{ padding:'8px 10px' }}>
-                        <input type="number" min="1" step="1" value={tempDurations[code]?.days||1}
-                          onChange={e => setTempDurations(prev => ({...prev,[code]:{...prev[code],days:parseInt(e.target.value)||1}}))}
-                          style={{ width:70, padding:'4px 6px', border:'1px solid #D1D5DB', borderRadius:4 }} />
-                      </td>
-                      <td style={{ padding:'8px 10px' }}>
-                        <input type="number" min="0" step="100" value={tempDurations[code]?.capacity||''}
-                          onChange={e => setTempDurations(prev => ({...prev,[code]:{...prev[code],capacity:e.target.value}}))}
-                          style={{ width:120, padding:'4px 6px', border:'1px solid #BFDBFE', borderRadius:4, background:'#EFF6FF' }}
-                          placeholder="e.g. 10000" />
-                      </td>
+                    <tr key={code} style={{ borderBottom: '1px solid #E5E7EB' }}>
+                      <td style={{ padding: '8px 10px', fontWeight: 700, color: '#2563EB' }}>{code}</td>
+                      <td style={{ padding: '8px 10px', color: '#6B7280' }}>{nameOf(code)}</td>
+                      <td style={{ padding: '8px 10px' }}><input type="number" min="1" step="1" value={tempDur[code]?.days || 1}
+                        onChange={e => setTempDur(p => ({ ...p, [code]: { ...p[code], days: parseInt(e.target.value) || 1 } }))}
+                        style={{ width: 70, padding: '4px 6px', border: '1px solid #D1D5DB', borderRadius: 4 }} /></td>
+                      <td style={{ padding: '8px 10px' }}><input type="number" min="0" step="100" value={tempDur[code]?.capacity || ''} placeholder="e.g. 10000"
+                        onChange={e => setTempDur(p => ({ ...p, [code]: { ...p[code], capacity: e.target.value } }))}
+                        style={{ width: 120, padding: '4px 6px', border: '1px solid #BFDBFE', borderRadius: 4, background: '#EFF6FF' }} /></td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <div style={{ display:'flex', gap:8 }}>
-              <button className="primary" onClick={saveProcessDays}>✓ Save Process Days</button>
-              <button onClick={() => setShowPDModal(false)}>Cancel</button>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="primary" onClick={savePD}>✓ Save Process Days</button>
+              <button onClick={() => setShowPD(false)}>Cancel</button>
             </div>
           </div>
         </div>
       )}
     </div>
   )
-}
-
-const TH: React.CSSProperties = {
-  padding:'7px 10px', textAlign:'left', fontSize:10, fontWeight:700, color:'#6B7280',
-  textTransform:'uppercase', letterSpacing:'0.5px', borderBottom:'2px solid #E5E7EB',
-  borderRight:'1px solid #E5E7EB', whiteSpace:'nowrap', background:'#F9FAFB'
-}
-const TD: React.CSSProperties = {
-  padding:'6px 10px', fontSize:12, borderRight:'1px solid #E5E7EB', whiteSpace:'nowrap'
 }

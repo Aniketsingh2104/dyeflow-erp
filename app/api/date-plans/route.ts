@@ -7,6 +7,12 @@ import { DATE_COL, dateColFor, anchorColFor } from '@/lib/processCodes'
 // 'Lev' → d_level / anchor_lev, 'Qa' → d_qa; old 'Level' / 'QA' still accepted).
 const PROC_COLS = DATE_COL
 
+// plan_src / locks come with dyeflow-section46-date-plan-source.sql — until it
+// is run the dates still save, without them
+const missingCol = (e: any) => /plan_src|locks/.test(String(e || '')) && /column|schema cache/i.test(String(e || ''))
+const SQL46 = 'Run dyeflow-section46-date-plan-source.sql in the Supabase SQL Editor so "Needs update" and 🔒 locked dates are kept.'
+const jsonOrNull = (v: any) => v && typeof v === 'object' && Object.keys(v).length ? v : null
+
 export async function GET(req: NextRequest) {
   { const g = await guard(req, 'date-plans', 'GET'); if (g.deny) return g.deny }
   try {
@@ -43,6 +49,8 @@ export async function POST(req: NextRequest) {
       if (dc_generated_once !== undefined) row.dc_generated_once = !!dc_generated_once
       if (dc_regenerate     !== undefined) row.dc_regenerate     = !!dc_regenerate
       if (pushed            !== undefined) row.pushed            = !!pushed
+      if (body.plan_src     !== undefined) row.plan_src          = jsonOrNull(body.plan_src)
+      if (body.locks        !== undefined) row.locks             = jsonOrNull(body.locks)
 
       // Map anchor dates: { S: '2026-08-04', D: '2026-08-07' }
       if (anchors) {
@@ -65,9 +73,14 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const { data, error } = await dbUpsert('batch_date_plans', row, 'batch_id')
+      let { data, error } = await dbUpsert('batch_date_plans', row, 'batch_id')
+      let warn = ''
+      if (error && missingCol(error)) {
+        delete row.plan_src; delete row.locks; warn = SQL46
+        ;({ data, error } = await dbUpsert('batch_date_plans', row, 'batch_id'))
+      }
       if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-      return NextResponse.json({ ok: true, data })
+      return NextResponse.json({ ok: true, data, warn })
     }
 
     // ── Generate Dates: many rows in one call ─────────────────────────────
@@ -80,6 +93,8 @@ export async function POST(req: NextRequest) {
       if (list.length > 2000) return NextResponse.json({ ok: false, error: 'Too many rows at once (max 2000)' }, { status: 400 })
       const dateCols = [...new Set(Object.values(PROC_COLS))]
       const now = new Date().toISOString()
+      // what each plan was built from (machine dates, route) and the typed 🔒 dates
+      const withSrc = list.some(r => r && ('plan_src' in r || 'locks' in r))
       const out: Record<string, any>[] = []
       for (const r of list) {
         if (!r?.batch_id || !/^[0-9a-f-]{36}$/i.test(String(r.batch_id))) {
@@ -90,6 +105,7 @@ export async function POST(req: NextRequest) {
           dc_generated_once: !!r.dc_generated_once, dc_regenerate: !!r.dc_regenerate, pushed: !!r.pushed,
         }
         for (const c of dateCols) row[c] = null
+        if (withSrc) { row.plan_src = jsonOrNull(r.plan_src); row.locks = jsonOrNull(r.locks) }
         for (const [proc, isoDate] of Object.entries((r.dates || {}) as Record<string, string>)) {
           const col = dateColFor(proc)
           if (!col) continue
@@ -101,20 +117,32 @@ export async function POST(req: NextRequest) {
         }
         out.push(row)
       }
-      const { error } = await sb('/batch_date_plans?on_conflict=batch_id', {
+      const send = () => sb('/batch_date_plans?on_conflict=batch_id', {
         method: 'POST', body: JSON.stringify(out),
         headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
       })
+      let { error } = await send()
+      let warn = ''
+      if (error && withSrc && missingCol(error)) {
+        for (const row of out) { delete row.plan_src; delete row.locks }
+        warn = SQL46
+        ;({ error } = await send())
+      }
       if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-      return NextResponse.json({ ok: true, saved: out.length })
+      return NextResponse.json({ ok: true, saved: out.length, warn })
     }
 
     // ── Clear date plan (keep anchors, wipe generated dates) ──────────────
     if (action === 'clear') {
       const { batch_id } = body
-      const clearRow: Record<string, any> = { batch_id, dc_generated_once: false, dc_regenerate: false, updated_at: new Date().toISOString() }
+      const clearRow: Record<string, any> = { batch_id, dc_generated_once: false, dc_regenerate: false, updated_at: new Date().toISOString(),
+        plan_src: null, ...(body.keep_locks ? {} : { locks: null }) }
       for (const col of Object.values(PROC_COLS)) clearRow[col] = null
-      const { data, error } = await dbUpsert('batch_date_plans', clearRow, 'batch_id')
+      let { data, error } = await dbUpsert('batch_date_plans', clearRow, 'batch_id')
+      if (error && missingCol(error)) {
+        delete clearRow.plan_src; delete clearRow.locks
+        ;({ data, error } = await dbUpsert('batch_date_plans', clearRow, 'batch_id'))
+      }
       if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
       return NextResponse.json({ ok: true, data })
     }

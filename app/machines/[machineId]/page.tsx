@@ -21,6 +21,7 @@ import { markProcessDone, getCurrentUser } from '@/lib/db'
 import { useIsMobile } from '@/lib/useIsMobile'
 import MobileMachineSheet from '@/components/MobileMachineSheet'
 import { buildShadeIndex, shadeOf, shadeRank } from '@/lib/shadeOf'
+import { processDaysFrom, readyDate, routeOf, stepDone, ymdIndia } from '@/lib/datePlan'
 
 // Shade of a colour: Setup → Shade Master (lib/shadeOf.ts), guessed from the name only when it is not there
 
@@ -116,6 +117,7 @@ export default function MachinePage() {
   const isMobile = useIsMobile()
   const [rawBatches, setRawBatches] = useState<any[]>([])   // every batch — for the collab check
   const enterSaved = useRef<Set<string>>(new Set())          // Enter saved this cell — skip the blur save
+  const autoRedated = useRef(false)                          // saved dates fixed once per visit
   
   // Batch Collaboration Modal state
   const [showCollabModal, setShowCollabModal] = useState(false)
@@ -242,7 +244,7 @@ export default function MachinePage() {
   const loadData = async () => {
     try {
       // Fetch machine, batches, and orders from Supabase APIs
-      const [machRes, batchRes, orderRes, procRes, holRes0, repairRes, factoryRes, shadeRes] = await Promise.all([
+      const [machRes, batchRes, orderRes, procRes, holRes0, repairRes, factoryRes, shadeRes, durRes] = await Promise.all([
         fetch('/api/machines', { cache: 'no-store' }).then(r => r.json()),
         fetch('/api/batches', { cache: 'no-store' }).then(r => r.json()),
         fetch('/api/orders', { cache: 'no-store' }).then(r => r.json()),
@@ -251,7 +253,11 @@ export default function MachinePage() {
         fetch('/api/repairing-orders', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
         fetch('/api/setup/settings?key=factory', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ value: null })),
         fetch('/api/shade-master', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
+        fetch('/api/setup/settings?key=processDurations', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ value: [] })),
       ])
+      // ⏱ Process Days (Date Calculator) — when a batch can reach this machine
+      const { dayMap } = processDaysFrom(durRes?.value)
+      const todayYMD = todayIST()
       // Build set of batch UUIDs in repairing_orders with status='pending' (not yet split)
       const repairPendingUUIDs = new Set(
         ((repairRes.data || []) as any[])
@@ -336,14 +342,23 @@ export default function MachinePage() {
         // Create one row per process (SCQ → row1, Dyeing → row2 for same batch)
         for (const displayProcess of machineProcessCodes) {
           const processName = displayProcess ? (procMap[displayProcess] || displayProcess) : '-'
-          // this row's process is finished (or the whole batch is) → a "done" row
-          const procDone = isBatchFinished(b) || (b.batch_processes || []).some((bp: any) =>
-            sameCode(bp.process_code, displayProcess) && bp.status === 'done')
+          // this row's process is finished (✓ Done or FOB, or the batch is past it,
+          // or the whole batch is finished) → a "done" row, it leaves Waiting
+          const route = routeOf(b, o)
+          const procDone = isBatchFinished(b) || stepDone(b, route, displayProcess)
+          const bpHere = (b.batch_processes || []).find((bp: any) => sameCode(bp.process_code, displayProcess))
+          // the earliest day it can be here: earlier steps not done + their Process Days
+          const ready = procDone ? { date: '', after: [] as string[] } : readyDate(b, o, displayProcess, dayMap, newHolidaySet, todayYMD)
           // the batch is running at THIS process right now → it can be marked Done here
           const atThisProcess = !procDone && sameCode(b.current_process, displayProcess)
             && b.status === 'in-process' && !b.is_faulty
           machineBatches.push({
             procDone,
+            procFob:        bpHere?.status === 'fob',
+            doneAt:         bpHere?.done_at ? ymdIndia(bpHere.done_at) : '',
+            readyDate:      ready.after.length ? ready.date : '',
+            readyAfter:     ready.after,
+            heldRow:        o.status === 'hold' || b.status === 'hold',
             atThisProcess,
             // order on hold → no plan number, not offered in Run Numbering
             orderHold:      o.status === 'hold',
@@ -411,9 +426,19 @@ export default function MachinePage() {
         const hs = hoursSettingsFrom(factoryRes?.value, processes, foundMachine.hours_by_code)
         setHoursInfo(hs)
         const baseDate = foundMachine?.numbering_base_date?.slice(0, 10) || todayIST()
-        const dates = scheduleDates(machineBatches.filter(r => r.planNumber > 0).map(r => ({ num: r.planNumber, code: r.displayProcess })), baseDate, newHolidaySet, hs,
-          cleaningPlanFrom(foundMachine, factoryRes?.value))   // 🧹 cleaning hours come off that day
-        for (const r of machineBatches) r.plannedDate = r.planNumber > 0 ? (dates.get(r.planNumber) || '') : ''
+        // numbers in order; a number not ready yet waits for its ready day and the
+        // ready ones move up; nothing before today. Done rows keep their saved date.
+        const open = machineBatches.filter(r => r.planNumber > 0 && !r.procDone)
+        const dates = scheduleDates(open.map(r => ({ num: r.planNumber, code: r.displayProcess, ready: r.readyDate || undefined })),
+          baseDate, newHolidaySet, hs, cleaningPlanFrom(foundMachine, factoryRes?.value), todayYMD)   // 🧹 cleaning hours come off that day
+        for (const r of machineBatches)
+          r.plannedDate = !(r.planNumber > 0) ? '' : r.procDone ? (r.plannedDate_db || '') : (dates.get(r.planNumber) || '')
+        // the saved dates (Date Calculator, Orders) follow once per visit
+        if (canEdit && !autoRedated.current && open.some(r => r.plannedDate && r.plannedDate !== r.plannedDate_db)) {
+          autoRedated.current = true
+          fetch('/api/batches', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'redate_machine', machine_id: foundMachine.id }) }).catch(() => {})
+        }
       }
       setBatches(machineBatches)
       setRawBatches(allBatches)
@@ -539,7 +564,7 @@ export default function MachinePage() {
         if (g.length) groups.push(g)
         continue
       }
-      if (b.planNumber || b.procDone || b.orderHold) continue
+      if (b.planNumber || b.procDone || b.orderHold || b.heldRow) continue
       if (skipBatchIds.includes(b.rowKey) || skipBatchIds.includes(b.batchId)) continue
       used.add(b.rowKey); groups.push([{ batch: b.id, code: b.currentProcess }])
     }
@@ -554,7 +579,7 @@ export default function MachinePage() {
 
   const runNumbering = () => {
     // batches of an order on hold are never numbered
-    const unnumbered = batches.filter(b => !b.planNumber && !b.procDone && !b.orderHold)
+    const unnumbered = batches.filter(b => !b.planNumber && !b.procDone && !b.orderHold && !b.heldRow)
     if (unnumbered.length === 0) { alert('No batches to number'); return }
 
     // Sort by shade type (Light → Medium → Dark → Extra Dark) before opening modal
@@ -679,7 +704,7 @@ export default function MachinePage() {
   const totalBatches = batches.length
   const activeBatches = batches.filter(b => !b.procDone).length
   const numberedBatches = batches.filter(b => b.planNumber && b.planNumber > 0).length
-  const unnumberedBatches = batches.filter(b => !b.procDone && !b.orderHold && !(b.planNumber > 0)).length
+  const unnumberedBatches = batches.filter(b => !b.procDone && !b.orderHold && !b.heldRow && !(b.planNumber > 0)).length
 
   // ── Open groups (collab top-up): numbered rows of one process + number that
   // are not done / faulty yet and are under Factory Settings → Max batch load %
@@ -706,7 +731,7 @@ export default function MachinePage() {
   // ➕ on the sheet only for a group that a waiting batch can join now:
   // not numbered, not on hold, same process, same colour, fits the room left
   const sameCol = (a: string, b: string) => (a || '').trim().toUpperCase() === (b || '').trim().toUpperCase()
-  const joinable = (g: OpenGroup) => batches.some(r => !(r.planNumber > 0) && !r.procDone && !r.orderHold
+  const joinable = (g: OpenGroup) => batches.some(r => !(r.planNumber > 0) && !r.procDone && !r.orderHold && !r.heldRow
     && sameCode(r.currentProcess, g.code) && sameCol(r.color, g.color) && (parseFloat(r.kg) || 0) <= groupCap - g.kg + 1e-6)
   const openByKey = new Map(openGroups.filter(joinable).map(g => [`${g.num}|${g.code}`, g]))
   const today = todayIST()
@@ -764,7 +789,7 @@ export default function MachinePage() {
   const joinPopup = joinFor ? (() => {
     const g = joinFor
     const room = Math.max(0, groupCap - g.kg)
-    const cands = batches.filter(r => !r.planNumber && !r.procDone && !r.orderHold && sameCode(r.currentProcess, g.code))
+    const cands = batches.filter(r => !r.planNumber && !r.procDone && !r.orderHold && !r.heldRow && sameCode(r.currentProcess, g.code))
     return (
       <div onClick={() => !joinBusy && setJoinFor(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
         <div onClick={e => e.stopPropagation()} style={{ background: 'white', borderRadius: 12, width: '100%', maxWidth: 560, maxHeight: '85vh', overflow: 'auto', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.15)' }}>
@@ -835,7 +860,8 @@ export default function MachinePage() {
 
   // ── Desktop (new look): one scroll area (the table), tabs, day bands ─────
   const kgOf = (r: any) => parseFloat(r.kg) || 0
-  const activeRows = batches.filter(b => !b.procDone)
+  const activeRows = batches.filter(b => !b.procDone && !b.heldRow)
+  const weekAgo = (() => { const d = new Date(today + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 7); return d.toISOString().slice(0, 10) })()
   const kpiNumbered = activeRows.filter(b => b.planNumber > 0)
   const kpiUnnumbered = activeRows.filter(b => !(b.planNumber > 0))
   const busyUntil = kpiNumbered.reduce((m, r) => (r.plannedDate && r.plannedDate > m ? r.plannedDate : m), '')
@@ -850,8 +876,11 @@ export default function MachinePage() {
     }
     return true
   })
-  const inTab = (b: any, t: string) => t === 'done' ? !!b.procDone : b.procDone ? false
+  // Done: the last 7 days (older ones by search) · held rows sit in their own band, not counted
+  const inTab = (b: any, t: string) => t === 'done' ? !!b.procDone && (!!q || !b.doneAt || b.doneAt >= weekAgo)
+    : b.procDone || b.heldRow ? false
     : t === 'numbered' ? b.planNumber > 0 : t === 'unnumbered' ? !(b.planNumber > 0) : true
+  const heldRows = tab === 'done' ? [] : baseRows.filter(b => b.heldRow && !b.procDone)
   const tabCount = (t: string) => baseRows.filter(b => inTab(b, t)).length
   // plan order: numbered rows by number (then date), the rest after
   const deskRows = baseRows.filter(b => inTab(b, tab)).sort((a, b) =>
@@ -869,6 +898,7 @@ export default function MachinePage() {
       return <><b>⏳ Not numbered</b><span className="ord-tiny" style={{ marginLeft: 8 }}>{rows.length} batch{rows.length === 1 ? '' : 'es'} · {Math.round(kg).toLocaleString('en-IN')} kg{canEdit && tab !== 'done' ? ' — press 🔢 Run Numbering' : ''}</span></>
     }
     if (key === 'nodate') return <><b>📅 No date yet</b></>
+    if (key === 'hold') return <><b>⏸ On hold ({rows.length})</b><span className="ord-tiny" style={{ marginLeft: 8 }}>not numbered, not counted — they come back when the order is released</span></>
     const nums = new Map<number, string>()
     for (const r of rows) if (r.planNumber > 0 && !nums.has(r.planNumber)) nums.set(r.planNumber, r.currentProcess)
     const hrs = [...nums.values()].reduce((t, c) => t + (hoursInfo.hoursByCode[c] || hoursInfo.defaultBatchHours), 0)
@@ -888,6 +918,7 @@ export default function MachinePage() {
       if (last && last.key === key) last.rows.push(r); else blocks.push({ key, rows: [r] })
     }
   } else blocks.push({ key: '', rows: deskRows })
+  if (heldRows.length) blocks.push({ key: 'hold', rows: heldRows })
   const visCols = visibleColumns
   const tableW = visCols.reduce((t, c) => t + colW(c), 0)
   const activeColFilters = Object.values(filters).filter(v => String(v || '').trim()).length
@@ -935,9 +966,15 @@ export default function MachinePage() {
           </div>
         </>
       }
-      case 'plannedDate': return batch.plannedDate
-        ? <b style={{ color: batch.plannedDate < today && !batch.procDone ? '#B91C1C' : '#047857' }}>{formatDate(batch.plannedDate)}</b>
-        : <span className="ord-nil">—</span>
+      case 'plannedDate': {
+        // ⏳ the earlier steps are not done yet → it can come here only from its ready day
+        const wait = !batch.procDone && batch.readyDate && batch.readyDate > today
+          ? <div className="ord-tiny" style={{ color: '#B45309', whiteSpace: 'normal' }} title="Earlier steps not done yet — counted with Process Days">
+              ⏳ ready {batch.readyDate.slice(8, 10)}/{batch.readyDate.slice(5, 7)} — after {(batch.readyAfter || []).map((c: string) => processNames[c] || c).join(', ')}</div> : null
+        return <>{batch.plannedDate
+          ? <b style={{ color: batch.plannedDate < today && !batch.procDone ? '#B91C1C' : '#047857' }}>{formatDate(batch.plannedDate)}</b>
+          : <span className="ord-nil">—</span>}{wait}</>
+      }
       case 'batchId': return <b style={{ color: 'var(--accent)' }}>{batch.batchId}</b>
       case 'subProdNo': return <SubProdCell value={batch.subProdNo} />
       case 'bookNo': case 'planningNo': {
@@ -966,7 +1003,7 @@ export default function MachinePage() {
           ? <a href={href} title={`Open the ${curName} sheet`} style={{ display: 'inline-block', padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700, background: bg, color: fg, textDecoration: 'none', whiteSpace: 'nowrap' }}>{text}</a>
           : <span style={{ display: 'inline-block', padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700, background: bg, color: fg, whiteSpace: 'nowrap' }}>{text}</span>
         return batch.reprocessedTo ? pill('#E5E7EB', '#4B5563', `⟳ Reprocessed → ${batch.reprocessedTo}`, `/batches/${encodeURIComponent(batch.reprocessedTo)}`)
-          : batch.procDone ? pill('#DCFCE7', '#166534', '✓ Done')
+          : batch.procDone ? pill('#DCFCE7', '#166534', batch.procFob ? '✓ Done · FOB' : '✓ Done')
           : batch.faulty ? pill('#FEE2E2', '#991B1B', `⚠ Faulty${cur ? ` at ${curName}` : ''}`, cur ? `/fms/${encodeURIComponent(cur)}` : undefined)
           : batch.status === 'hold' || batch.orderHold ? pill('#F3F4F6', '#6B7280', '⏸ On hold')
           : cur ? pill(batch.atThisProcess ? '#DBEAFE' : '#EEF2FF', batch.atThisProcess ? '#1E40AF' : '#3730A3', `● ${curName} sheet`, `/fms/${encodeURIComponent(cur)}`)
@@ -1126,14 +1163,14 @@ export default function MachinePage() {
             )}
           </thead>
           <tbody>
-            {deskRows.length === 0 ? (
+            {deskRows.length === 0 && !heldRows.length ? (
               <tr><td colSpan={visCols.length} style={{ padding: 48, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>
                 {batches.length === 0 ? 'No batches on this machine.' : 'No batches here — try another tab, shade or filter.'}</td></tr>
             ) : (() => {
               let idx = -1
               return blocks.map(bl => (
                 <React.Fragment key={'b-' + bl.key + '-' + (bl.rows[0]?.rowKey || '')}>
-                  {groupDay && <tr className="spl-grp"><td colSpan={visCols.length}>{bandFor(bl.rows, bl.key)}</td></tr>}
+                  {(groupDay || bl.key === 'hold') && <tr className="spl-grp"><td colSpan={visCols.length}>{bandFor(bl.rows, bl.key)}</td></tr>}
                   {bl.rows.map(batch => {
                     idx++
                     const i = idx

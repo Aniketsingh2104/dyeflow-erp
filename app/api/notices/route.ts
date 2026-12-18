@@ -6,6 +6,7 @@ import { guard, hasPage, isSheetOffice } from '@/lib/access'
 import { LEAVE_APPROVE_PAGE } from '@/lib/leaveCover'
 import { dbSelect, dbSelectAll } from '@/lib/supabase'
 import { todayIST } from '@/lib/istDate'
+import { canonicalCode } from '@/lib/processCodes'
 import { buildHolidaySet, sundayOffFrom, cleaningPlanFrom, latestCleaningDue } from '@/lib/workdays'
 import { labVisible } from '@/lib/scope'
 const addDaysTxt = (ymd: string, n: number) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10)
@@ -125,6 +126,30 @@ export async function GET(req: NextRequest) {
           body: list(nd.map((b: any) => b.batch_id)) + ' — generate in Date Calculator', link: '/date-calculator' })
       }
     } catch { /* the bell must still open */ }
+  }
+
+  // ⑤d Date Calculator: machine dates moved since the dates were made → "Needs update"
+  if (factory) {
+    try {
+      const { data: dps, error } = await dbSelectAll<any>('batch_date_plans', { plan_src: 'not.is.null' }, 'batch_id,plan_src')
+      if (!error && dps?.length) {
+        const { data: bs } = await dbSelectAll<any>('batches', { status: 'not.in.(done,written-off,reprocessed,repairing)' }, 'id,batch_id,date_calc_plan,batch_processes(process_code,status)')
+        const byId = new Map((bs || []).map((b: any) => [b.id, b]))
+        const moved: string[] = []
+        for (const dp of dps) {
+          const b: any = byId.get(dp.batch_id)
+          if (!b) continue
+          const dates = b.date_calc_plan?.byProcessDates || {}, nums = b.date_calc_plan?.byProcess || {}
+          const m = (dp.plan_src?.m || {}) as Record<string, string>
+          // a step already done keeps its plan — only open machine steps count
+          const doneSet = new Set(((b.batch_processes || []) as any[]).filter(x => x.status === 'done' || x.status === 'fob').map(x => canonicalCode(String(x.process_code))))
+          if (Object.entries(m).some(([c, v]) => !doneSet.has(c) && (!(Number(nums[c]) > 0) || String(v).split('|')[1] !== String(dates[c] || '').slice(0, 10)))) moved.push(b.batch_id)
+        }
+        if (moved.length) notes.push({ id: `dc-update-${moved.length}-${moved[0]}`, type: 'overdue', urgent: false,
+          title: `📅 ${moved.length} batch${moved.length > 1 ? 'es need' : ' needs'} new dates`,
+          body: list(moved) + ' — machine dates moved · 🔄 Update in Date Calculator', link: '/date-calculator?tab=update' })
+      }
+    } catch { /* section46 not run yet */ }
   }
 
   // ⑥ repairs waiting to be split

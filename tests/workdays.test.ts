@@ -57,3 +57,12 @@ test('shade from Shade Master, then without codes, then parts, else a guess', ()
   assert.deepEqual(shadeOf('APC', idx), { shade: 'Medium', guess: true })
   assert.equal(shadeRank('Extra Dark'), 4)
 })
+
+test('ready days: a not-ready number waits, ready ones move up into its place', () => {
+  const hs = hoursSettingsFrom({}, [{ code: 'D', hours_per_batch: 8 }])
+  // today 18/12 (Fri); #2 ready Tue 22/12 (after CBR, Heat-Set)
+  const m = scheduleDates([{ num: 1, code: 'D', ready: '2026-12-18' }, { num: 2, code: 'D', ready: '2026-12-22' },
+    { num: 3, code: 'D', ready: '2026-12-18' }, { num: 4, code: 'D', ready: '2026-12-18' }, { num: 5, code: 'D', ready: '2026-12-18' }],
+    '2026-10-23', hol, hs, null, '2026-12-18')
+  assert.deepEqual([1, 2, 3, 4, 5].map(n => m.get(n)), ['2026-12-18', '2026-12-22', '2026-12-18', '2026-12-18', '2026-12-19'])
+})

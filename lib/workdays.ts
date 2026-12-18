@@ -138,35 +138,47 @@ export const isCleaningDay = (plan: CleaningPlan | null, ymd: string, holidaySet
  * Planned date for every numbered row on one machine.
  * items: [{ num, code }] (any order, duplicates of a number share its slot) → Map num → YYYY-MM-DD
  */
-export function scheduleDates(items: { num: number; code: string }[], baseYMD: string, holidaySet: Set<string>,
-  hs: HoursSettings = DEFAULT_HOURS, cleaning: CleaningPlan | null = null): Map<number, string> {
+export function scheduleDates(items: { num: number; code: string; ready?: string }[], baseYMD: string, holidaySet: Set<string>,
+  hs: HoursSettings = DEFAULT_HOURS, cleaning: CleaningPlan | null = null, minDay = ''): Map<number, string> {
   const out = new Map<number, string>()
   if (!baseYMD) return out
-  const byNum = new Map<number, string>()
-  for (const i of items) if (i.num > 0 && !byNum.has(i.num)) byNum.set(i.num, i.code)
-  const nums = Array.from(byNum.keys()).sort((a, b) => a - b)
-  if (!nums.length) return out
+  // one entry per number (a collab group shares it): its process and the LATEST ready day of its batches
+  const byNum = new Map<number, { code: string; ready: string }>()
+  for (const i of items) {
+    if (!(i.num > 0)) continue
+    const cur = byNum.get(i.num)
+    if (!cur) byNum.set(i.num, { code: i.code, ready: i.ready || '' })
+    else if ((i.ready || '') > cur.ready) cur.ready = i.ready || ''
+  }
+  const pending = Array.from(byNum.keys()).sort((a, b) => a - b)
+  if (!pending.length) return out
   const hpd = hs.hoursPerDay
+  // day 1 = the working day after the machine's start date — and never before minDay (today)
+  let start = addWorkingDays(baseYMD, 1, holidaySet)
+  if (minDay && start < minDay) { start = minDay; for (let g = 0; holidaySet.has(start) && g < 60; g++) start = addDaysYMD(start, 1) }
   // cleaning dates far enough ahead (one batch can need many days)
-  const start = addWorkingDays(baseYMD, 1, holidaySet)
-  const clean = cleaningDates(cleaning, start, addDaysYMD(start, 400 + Math.ceil(nums.length * 2)), holidaySet)
+  const clean = cleaningDates(cleaning, start, addDaysYMD(start, 400 + Math.ceil(pending.length * 2)), holidaySet)
   const cleanHrs = cleaning ? Math.min(Math.max(cleaning.hours, 0), hpd) : 0
   const isClean = (d: string) => cleanHrs > 0 && clean.has(d)
   // t = hours already used on day d. A batch starts on d while t < hours per
   // day and may run on into the next day (the old rule). On a cleaning day the
   // cleaning hours are used first, and a batch that can't FINISH in what is
   // left of that day moves to the next working day.
+  // Ready days: numbers go in order, but a number whose batch is not ready yet
+  // (earlier steps still to do) waits for its ready day — the next ready
+  // numbers move up into its place (numbers never change).
   let d = start, t = isClean(start) ? cleanHrs : 0
   const nextDay = (carry: number) => { d = addWorkingDays(d, 1, holidaySet); t = carry + (isClean(d) ? cleanHrs : 0) }
-  for (const n of nums) {
-    const h = hoursForCode(byNum.get(n), hs)
-    for (let g = 0; g < 5000; g++) {
-      if (t >= hpd - 1e-9) { nextDay(Math.max(0, t - hpd)); continue }
-      if (isClean(d) && t + h > hpd + 1e-9 && h <= hpd - cleanHrs + 1e-9) { nextDay(0); continue }
-      break
-    }
+  for (let guard = 0; pending.length && guard < 20000; guard++) {
+    if (t >= hpd - 1e-9) { nextDay(Math.max(0, t - hpd)); continue }
+    const k = pending.findIndex(n => (byNum.get(n)!.ready || '') <= d)
+    if (k < 0) { nextDay(0); continue }                       // nothing ready today → the next day
+    const n = pending[k]
+    const h = hoursForCode(byNum.get(n)!.code, hs)
+    if (isClean(d) && t + h > hpd + 1e-9 && h <= hpd - cleanHrs + 1e-9) { nextDay(0); continue }
     out.set(n, d)
     t += h
+    pending.splice(k, 1)
   }
   return out
 }
