@@ -128,7 +128,13 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
     setSelectedIds(new Set()); setSelectedProcess('')
   }
   const unjoin = (id: string) => setJoins(j => { const n = { ...j }; delete n[id]; return n })
+  // An open group is shown only when a waiting batch here can join it: same
+  // process, same colour (admin "Any colour" shows the others too) and it fits
+  // the room left. A group that already got a batch in this popup stays.
+  const canJoin = (g: OpenGroup, b: Batch) => b.processCode === g.code && ((isAdmin && anyColour) || sameColour(b.color, g.color))
+    && b.kg <= targetKg - groupKg(g) + 1e-6
   const freeBatches    = availableBatches.filter(b => !isBatchInGroup(b.batchId))
+  const shownGroups = openGroups.filter(g => joinedTo(g).length > 0 || freeBatches.some(b => canJoin(g, b)))
   const colorGroups    = groupByColorProcess(freeBatches)
 
   const toggleSelect = (batch: Batch) => {
@@ -260,15 +266,21 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
           {/* ── RIGHT COLUMN ── */}
           <div style={{ display:'flex', flexDirection:'column', overflow:'hidden', minHeight:0 }}>
             <div style={{ flex:1, overflowY:'auto', minHeight:0 }}>
-              {openGroups.length > 0 && (
+              {isAdmin && shownGroups.length === 0 && openGroups.length > 0 && (
+                <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:11, color:'#92400E', marginBottom:10, cursor:'pointer' }}>
+                  <input type="checkbox" checked={anyColour} onChange={e => setAnyColour(e.target.checked)} />
+                  Any colour (admin) — show the {openGroups.length} open group{openGroups.length === 1 ? '' : 's'} of other colours too
+                </label>
+              )}
+              {shownGroups.length > 0 && (
                 <div style={{ marginBottom:14, padding:10, background:'#EFF6FF', border:'1px solid #BFDBFE', borderRadius:8 }}>
                   <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:6 }}>
-                    <span style={{ fontSize:13, fontWeight:700 }}>📂 Open groups on this machine ({openGroups.length})</span>
+                    <span style={{ fontSize:13, fontWeight:700 }}>📂 Open groups for these colours ({shownGroups.length})</span>
                     {isAdmin && <label style={{ marginLeft:'auto', fontSize:11, color:'#92400E', display:'flex', alignItems:'center', gap:4, cursor:'pointer' }}>
                       <input type="checkbox" checked={anyColour} onChange={e => setAnyColour(e.target.checked)} />Any colour (admin)</label>}
                   </div>
-                  <div style={{ fontSize:11, color:'#4B5563', marginBottom:8 }}>Numbered, not done yet — select batches on the left, then ➕ Add to put them in the same number.</div>
-                  {openGroups.map(g => {
+                  <div style={{ fontSize:11, color:'#4B5563', marginBottom:8 }}>Numbered, not done yet, and a batch of the same colour is waiting here — select it on the left, then ➕ Add to put it in the same number.</div>
+                  {shownGroups.map(g => {
                     const ps = getPS(g.code)
                     const kg = groupKg(g), joined = joinedTo(g)
                     const room = Math.max(0, targetKg - kg)
@@ -282,6 +294,7 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
                           <span style={{ marginLeft:'auto', fontSize:11, color: late ? '#B45309' : '#718096' }}>{g.plannedDate ? `planned ${ddmm(g.plannedDate)}` : 'no date'}</span>
                         </div>
                         <div style={{ fontSize:11, color:'#4B5563', marginTop:2 }}>{g.members.map(m => `${m.label} ${m.kg} Kg`).join(' · ')}</div>
+                        <div style={{ fontSize:11, color:'#1D4ED8', marginTop:2 }}>Can join: {freeBatches.filter(b => canJoin(g, b)).map(b => `${b.batchIdLabel || b.batchId} (${b.color}, ${b.kg} Kg)`).join(' · ') || '—'}</div>
                         <div style={{ height:7, background:'#E2E8F0', borderRadius:4, overflow:'hidden', margin:'6px 0 3px', display:'flex' }}>
                           <div style={{ width:`${Math.min(100, g.kg / targetKg * 100)}%`, background:'#48BB78' }} />
                           <div style={{ width:`${Math.min(100, (kg - g.kg) / targetKg * 100)}%`, background:'#60A5FA' }} />

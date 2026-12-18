@@ -704,7 +704,12 @@ export default function MachinePage() {
     }
     return out.sort((a, b) => a.num - b.num)
   })()
-  const openByKey = new Map(openGroups.map(g => [`${g.num}|${g.code}`, g]))
+  // ➕ on the sheet only for a group that a waiting batch can join now:
+  // not numbered, not on hold, same process, same colour, fits the room left
+  const sameCol = (a: string, b: string) => (a || '').trim().toUpperCase() === (b || '').trim().toUpperCase()
+  const joinable = (g: OpenGroup) => batches.some(r => !(r.planNumber > 0) && !r.procDone && !r.orderHold
+    && sameCode(r.currentProcess, g.code) && sameCol(r.color, g.color) && (parseFloat(r.kg) || 0) <= groupCap - g.kg + 1e-6)
+  const openByKey = new Map(openGroups.filter(joinable).map(g => [`${g.num}|${g.code}`, g]))
   const today = todayIST()
   const sameColour = (a: string, b: string) => (a || '').trim().toUpperCase() === (b || '').trim().toUpperCase()
 
