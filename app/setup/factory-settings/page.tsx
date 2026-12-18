@@ -20,13 +20,15 @@ interface FactorySettings {
   /** machine sheet day planning (lib/workdays.ts scheduleDates): hours in a working day, hours one batch takes when the process has none set */
   hoursPerDay: string
   defaultBatchHours: string
+  /** 🧹 machine cleaning hours when Machine Master leaves Cleaning hours blank */
+  defaultCleaningHours: string
   /** floor sheets re-fetch by themselves every N seconds (0 = off) — components/useAutoRefresh.tsx */
   autoRefreshSec: number
 }
 
 const DEFAULTS: FactorySettings = {
   orderPrefix: 'DYG', factoryName: '', city: '', gstNumber: '', phone: '', sundayHoliday: true,
-  elongationPct: '14', cycleTimeMin: '1.7', minLoadPct: '60', maxLoadPct: '80', hoursPerDay: '24', defaultBatchHours: '8', autoRefreshSec: 30,
+  elongationPct: '14', cycleTimeMin: '1.7', minLoadPct: '60', maxLoadPct: '80', hoursPerDay: '24', defaultBatchHours: '8', defaultCleaningHours: '4', autoRefreshSec: 30,
 }
 
 // Defined OUTSIDE the page component — a component defined inside render is a
@@ -64,7 +66,7 @@ export default function FactorySettingsPage() {
       const data = await res.json()
       if (data.ok && data.value) {
         const s = { ...DEFAULTS, ...data.value }
-        for (const k of ['elongationPct', 'cycleTimeMin', 'minLoadPct', 'maxLoadPct', 'hoursPerDay', 'defaultBatchHours'] as const) s[k] = String(s[k] ?? DEFAULTS[k])
+        for (const k of ['elongationPct', 'cycleTimeMin', 'minLoadPct', 'maxLoadPct', 'hoursPerDay', 'defaultBatchHours', 'defaultCleaningHours'] as const) s[k] = String(s[k] ?? DEFAULTS[k])
         s.autoRefreshSec = Number.isFinite(Number(s.autoRefreshSec)) ? Number(s.autoRefreshSec) : 30
         setForm(s)
       }
@@ -115,8 +117,8 @@ export default function FactorySettingsPage() {
 
   const handleSave = async () => {
     const clean = { ...form }
-    const LABEL = { elongationPct: 'Elongation %', cycleTimeMin: 'Cycle time', minLoadPct: 'Min batch load %', maxLoadPct: 'Max batch load %', hoursPerDay: 'Working hours per day', defaultBatchHours: 'Default hours per batch' }
-    for (const [k, lo, hi] of [['elongationPct', 0, 50], ['cycleTimeMin', 0.5, 10], ['minLoadPct', 10, 100], ['maxLoadPct', 10, 100], ['hoursPerDay', 1, 24], ['defaultBatchHours', 0.5, 240]] as const) {
+    const LABEL = { elongationPct: 'Elongation %', cycleTimeMin: 'Cycle time', minLoadPct: 'Min batch load %', maxLoadPct: 'Max batch load %', hoursPerDay: 'Working hours per day', defaultBatchHours: 'Default hours per batch', defaultCleaningHours: 'Default cleaning hours' }
+    for (const [k, lo, hi] of [['elongationPct', 0, 50], ['cycleTimeMin', 0.5, 10], ['minLoadPct', 10, 100], ['maxLoadPct', 10, 100], ['hoursPerDay', 1, 24], ['defaultBatchHours', 0.5, 240], ['defaultCleaningHours', 0, 24]] as const) {
       const n = parseFloat(String(clean[k]))
       if (!isFinite(n) || n < lo || n > hi) { alert(`${LABEL[k]} must be between ${lo} and ${hi}.`); return }
     }
@@ -263,6 +265,7 @@ export default function FactorySettingsPage() {
         </div>
         <Field label="Working hours per day" value={form.hoursPerDay} onChange={v => handleChange('hoursPerDay', v)} placeholder="24" note="Default 24" />
         <Field label="Default hours per batch" value={form.defaultBatchHours} onChange={v => handleChange('defaultBatchHours', v)} placeholder="8" note="Used for processes with no Hours per batch in Process Master · default 8 (= 3 per day)" />
+        <Field label="Default cleaning hours" value={form.defaultCleaningHours} onChange={v => handleChange('defaultCleaningHours', v)} placeholder="4" note="🧹 Hours a machine cleaning takes from that day's plan, when Machine Master leaves Cleaning hours blank · default 4" />
       </div>
 
       {/* Auto refresh */}

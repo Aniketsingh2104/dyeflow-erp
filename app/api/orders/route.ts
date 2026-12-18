@@ -11,6 +11,7 @@ import { deriveMachineMap } from '@/lib/machineMap'
 import { rpc, rpcFail } from '@/lib/rpc'
 import { ensureTail } from '@/lib/routeTail'
 import { SHEET_FIELDS, diffFields, holdText, logOrderChanges, syncSheetRow, normVal, type ChangeLine } from '@/lib/orderChanges'
+import { clearHeldPlans } from '@/lib/planNumbers'
 
 const BEFORE_COLS = 'id,order_number,status,hold_reason,' + SHEET_FIELDS.join(',')
 /** office change lines for one order: the sheet fields that changed, and Hold */
@@ -217,7 +218,7 @@ export async function POST(req: NextRequest) {
       if ('needs_first_batch' in patch && before.order_number) lines.push({ source: 'office', changed_by: g.user?.username || null, changed_by_id: g.user?.id || null,
         order_id: id, order_number: before.order_number, field: 'first_batch_needed', old_value: needsOld ? 'Yes' : 'No', new_value: patch.needs_first_batch ? 'Yes' : 'No' })
       await Promise.all([logOrderChanges(lines), syncSheetRow(before.order_number, changedSheetValues(before, patch))])
-      if (patch.status === 'hold' && before.status !== 'hold') await holdMarks(id, { hold_since: new Date().toISOString() })
+      if (patch.status === 'hold' && before.status !== 'hold') { await holdMarks(id, { hold_since: new Date().toISOString() }); await clearHeldPlans(id) }
       if (releasing) await holdMarks(id, HOLD_CLEAR)
     }
 
@@ -301,6 +302,7 @@ export async function POST(req: NextRequest) {
       const { error } = await dbUpdate('orders', { id }, p)
       if (error) { errors.push(`${before.order_number}: ${error}`); continue }
       await holdMarks(id, { ...(before.status === 'hold' ? {} : { hold_since: now }), hold_until: until, hold_note: note })
+      await clearHeldPlans(id)   // a held batch loses its machine plan numbers (lib/planNumbers.ts)
       const lines = officeLines(before, p, g.user)
       const extra = [note, until ? `unhold on ${dmy(until)}` : ''].filter(Boolean).join(' · ')
       if (extra) {
@@ -534,7 +536,7 @@ export async function POST(req: NextRequest) {
     }
     const { error } = await dbUpdate('orders', { id }, patch)
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
-    if (patch.status === 'hold') { if (!wasHold) await holdMarks(id, { hold_since: new Date().toISOString() }) }
+    if (patch.status === 'hold') { if (!wasHold) { await holdMarks(id, { hold_since: new Date().toISOString() }); await clearHeldPlans(id) } }
     else await holdMarks(id, HOLD_CLEAR)
     await auditLog({ username: _user, action: 'status_change', entity_type: 'order',
       entity_id: id, old_value: before.status, new_value: patch.status })
@@ -567,7 +569,7 @@ export async function POST(req: NextRequest) {
       if (patch?.status && patch.status !== 'hold' && before?.status === 'hold' && before?.hold_approval === 'Hold') p.hold_approval = null
       const { error } = await dbUpdate('orders', { id }, p)
       if (error) { errors.push(error); continue }
-      if (p.status === 'hold' && before && before.status !== 'hold') await holdMarks(id, { hold_since: new Date().toISOString() })
+      if (p.status === 'hold' && before && before.status !== 'hold') { await holdMarks(id, { hold_since: new Date().toISOString() }); await clearHeldPlans(id) }
       if (before) await Promise.all([logOrderChanges(officeLines(before, p, g.user)), syncSheetRow(before.order_number, changedSheetValues(before, p))])
     }
     if (errors.length) return NextResponse.json({ ok: false, error: errors.join(', ') }, { status: 500 })

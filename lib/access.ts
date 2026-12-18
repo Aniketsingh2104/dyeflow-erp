@@ -117,6 +117,8 @@ export const POLICY: Record<string, Record<string, Rule>> = {
   'repair-assign': { GET: 'staff', POST: { edit: ['/supervisor', '/repairing-order'] } },
   greige:  { GET: 'staff', POST: { edit: ['/greige'] } },
   // Greige Open: sent from the First Process page · Done on its own page · undo = admin
+  // 🧹 machine cleaning log (machine sheet banner) · undo = admin
+  'machine-cleaning': { GET: 'staff', done: { edit: ['/machines'] }, undo: 'admin' },
   'greige-open': { GET: 'staff', add: { edit: ['/first-process-batch'] }, done: { edit: ['/greige/open'] }, undo: 'admin' },
   lab:     { GET: 'staff', POST: { edit: ['/lab'] }, delete_recipe: 'admin', update_setting: 'admin' },
   'mail-log': { GET: 'admin', POST: 'admin' },

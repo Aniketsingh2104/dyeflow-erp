@@ -3,8 +3,11 @@
 import { SECTIONS, sectionOf } from '@/lib/machineSections'
 import { useEffect, useState, useRef, useCallback } from 'react'
 import * as XLSX from 'xlsx'
+import { MACHINE_REQUIRED } from '@/lib/machineMap'
+import { cleanCleaningDays } from '@/lib/workdays'
 
-interface Machine { id: string; name: string; machine_type?: string; capacity: number; status: string; numbering_base_date?: string; nozzles?: number | null; reel_speed?: number | null; section?: string | null }
+interface Machine { id: string; name: string; machine_type?: string; capacity: number; status: string; numbering_base_date?: string; nozzles?: number | null; reel_speed?: number | null; section?: string | null
+  cleaning_days?: number[] | null; cleaning_hours?: number | null; hours_by_code?: Record<string, number> | null }
 
 const api = async (action: string, payload: Record<string, any> = {}) => {
   const res = await fetch('/api/machines', {
@@ -22,12 +25,52 @@ export default function MachineMasterPage() {
   const [importStatus, setImportStatus] = useState('')
   const [form, setForm] = useState({ name: '', machine_type: '', capacity: 200, nozzles: '', reel_speed: '', section: 'Others' })
   const fileRef = useRef<HTMLInputElement>(null)
+  // numbering (section45): cleaning days / hours, ⏱ hours per batch of one machine
+  const [setupMsg, setSetupMsg] = useState('')
+  const [factory, setFactory] = useState<any>(null)
+  const [procs, setProcs] = useState<any[]>([])
+  const [hoursFor, setHoursFor] = useState<Machine | null>(null)
+  const [hoursForm, setHoursForm] = useState<Record<string, string>>({})
+  const [hoursBusy, setHoursBusy] = useState(false)
+  useEffect(() => {
+    fetch('/api/setup/settings?key=factory', { cache: 'no-store' }).then(r => r.json()).then(j => setFactory(j?.value || null)).catch(() => {})
+    fetch('/api/processes', { cache: 'no-store' }).then(r => r.json()).then(j => setProcs(j?.data || [])).catch(() => {})
+  }, [])
+  const defCleanHrs = (() => { const h = parseFloat(factory?.defaultCleaningHours); return isFinite(h) && h >= 0 ? h : 4 })()
+  // save numbering fields, then work out the planned dates of that machine again
+  const saveNumbering = async (m: Machine, patch: Record<string, any>) => {
+    const r = await fetch('/api/machines', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update', id: m.id, ...patch }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!r.ok) { alert('Not saved: ' + (r.error || 'Unknown error')); load(); return false }
+    const d = await fetch('/api/batches', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'redate_machine', machine_id: m.id }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!d.ok) alert(`Saved, but the planned dates of ${m.name} were not recalculated: ${d.error || 'Unknown error'} — use 📅 Recalculate dates on its sheet.`)
+    load()
+    return true
+  }
+  const hoursProcs = procs.filter((p: any) => MACHINE_REQUIRED.includes(p.code) || parseFloat(hoursFor?.hours_by_code?.[p.code] as any) > 0)
+  const openHours = (m: Machine) => {
+    setHoursFor(m)
+    setHoursForm(Object.fromEntries(Object.entries(m.hours_by_code || {}).map(([k, v]) => [k, String(v)])))
+  }
+  const saveHours = async () => {
+    if (!hoursFor) return
+    const out: Record<string, number> = {}
+    for (const [k, v] of Object.entries(hoursForm)) {
+      if (String(v).trim() === '') continue
+      const h = parseFloat(v)
+      if (!isFinite(h) || h <= 0 || h > 240) { alert(`${k}: enter hours between 0.5 and 240, or leave it blank`); return }
+      out[k] = h
+    }
+    setHoursBusy(true)
+    try { if (await saveNumbering(hoursFor, { hours_by_code: out })) setHoursFor(null) } finally { setHoursBusy(false) }
+  }
 
   const load = useCallback(async () => {
     setLoading(true)
     const res  = await fetch('/api/machines', { cache: 'no-store' })
     const data = await res.json()
-    if (data.ok) setMachines(data.data || [])
+    if (data.ok) { setMachines(data.data || []); setSetupMsg(data.setup || '') }
     setLoading(false)
   }, [])
 
@@ -73,7 +116,8 @@ export default function MachineMasterPage() {
   // Columns are found by header name (any order). Machines that already exist
   // are UPDATED with the columns present in the file; new names are created.
   // Columns: Machine Name · Section · Machine Type · Capacity (Kg) · Nozzles ·
-  // Reel Speed (m/min) · Active (Yes/No) · Numbering Base Date (dd-mm-yyyy)
+  // Reel Speed (m/min) · Active (Yes/No) · Numbering Base Date (dd-mm-yyyy) ·
+  // Cleaning Days ("2, 17") · Cleaning Hours
   const processImport = async (rows: any[][]) => {
     if (rows.length < 2) { setImportStatus('❌ File appears empty.'); return }
     const header = rows[0].map((h: any) => String(h || '').trim().toLowerCase())
@@ -87,6 +131,8 @@ export default function MachineMasterPage() {
     const reelIdx = find('reel', 'speed')
     const actIdx  = find('active', 'enabled')
     const dateIdx = find('numbering', 'base date')
+    const cdIdx   = find('cleaning day')
+    const chIdx   = find('cleaning hour')
     if (nameIdx < 0) { setImportStatus('❌ No "Machine Name" column found in the first row.'); return }
 
     let added = 0, updated = 0, skipped = 0, badDates = 0
@@ -106,6 +152,8 @@ export default function MachineMasterPage() {
       if (reelIdx >= 0 && get(reelIdx) !== '') patch.reel_speed = num(get(reelIdx))
       if (actIdx  >= 0 && get(actIdx)) patch.is_active = !/^(n|no|0|false|off)$/i.test(get(actIdx))
       if (dateIdx >= 0 && get(dateIdx) !== '') { const d = parseDate(row[dateIdx]); if (d) patch.numbering_base_date = d; else badDates++ }
+      if (cdIdx >= 0 && get(cdIdx) !== '') patch.cleaning_days = cleanCleaningDays(get(cdIdx))
+      if (chIdx >= 0 && get(chIdx) !== '') patch.cleaning_hours = num(get(chIdx))
 
       const ex = byName.get(name.toLowerCase())
       if (ex) {
@@ -154,7 +202,7 @@ export default function MachineMasterPage() {
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>📄 Import Machines from Excel / CSV</div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            Columns (first row, any order): <strong>Machine Name, Section, Machine Type, Capacity (Kg), Nozzles, Reel Speed (m/min), Active, Numbering Base Date</strong> (dd-mm-yyyy).
+            Columns (first row, any order): <strong>Machine Name, Section, Machine Type, Capacity (Kg), Nozzles, Reel Speed (m/min), Active, Numbering Base Date</strong> (dd-mm-yyyy), <strong>Cleaning Days</strong> (e.g. 2, 17), <strong>Cleaning Hours</strong>.
             A machine that already exists is updated with the columns in the file; a new name is created.
           </div>
           <div style={{ background: 'var(--bg-secondary)', borderRadius: 5, padding: '4px 10px',
@@ -197,7 +245,7 @@ export default function MachineMasterPage() {
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead style={{ background: 'var(--bg-secondary)' }}>
               <tr>
-                {['Machine Name','Type','Section','Capacity (Kg)','Nozzles','Reel Speed (m/min)','Numbering Base Date','Status','Actions'].map(h => (
+                {['Machine Name','Type','Section','Capacity (Kg)','Nozzles','Reel Speed (m/min)','Numbering Base Date','Cleaning Days','Cleaning Hours','Hours per batch','Status','Actions'].map(h => (
                   <th key={h} style={{ padding: '9px 14px', textAlign: 'left', fontSize: 10, fontWeight: 700,
                     color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em',
                     borderBottom: '1px solid var(--border-light)' }}>{h}</th>
@@ -206,9 +254,9 @@ export default function MachineMasterPage() {
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan={9} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)' }}>Loading…</td></tr>
+                <tr><td colSpan={12} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)' }}>Loading…</td></tr>
               ) : machines.length === 0 ? (
-                <tr><td colSpan={9} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)' }}>
+                <tr><td colSpan={12} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)' }}>
                   No machines yet. Click "+ Add Machine" or upload Excel.
                 </td></tr>
               ) : (
@@ -276,6 +324,42 @@ export default function MachineMasterPage() {
                         </div>
                       )}
                     </td>
+                    {/* 🧹 cleaning days of the month ("2, 17") and hours — saved when you leave the box */}
+                    <td style={{ padding: '12px 14px' }}>
+                      <input type="text" defaultValue={(m.cleaning_days || []).join(', ')} key={m.id + 'cd' + (m.cleaning_days || []).join(',')}
+                        placeholder="e.g. 2, 17" disabled={!!setupMsg}
+                        onBlur={e => {
+                          const days = cleanCleaningDays(e.target.value)
+                          if (days.join(',') === (m.cleaning_days || []).join(',')) { e.target.value = days.join(', '); return }
+                          saveNumbering(m, { cleaning_days: days })
+                        }}
+                        style={{ width: 90, fontSize: 12, padding: '3px 8px', border: '1px solid var(--border-medium)', borderRadius: 4,
+                          background: 'var(--bg-primary)', color: 'var(--text-primary)' }} />
+                    </td>
+                    <td style={{ padding: '12px 14px' }}>
+                      <input type="number" min="0" max="24" step="0.5" defaultValue={m.cleaning_hours ?? ''} key={m.id + 'ch' + (m.cleaning_hours ?? '')}
+                        placeholder={`${defCleanHrs} (default)`} disabled={!!setupMsg}
+                        onBlur={e => {
+                          const raw = e.target.value.trim()
+                          const v = raw === '' ? null : parseFloat(raw)
+                          if (v === (m.cleaning_hours ?? null)) return
+                          if (v !== null && (!isFinite(v) || v < 0 || v > 24)) { alert('Enter hours between 0 and 24, or leave it blank for the default'); e.target.value = String(m.cleaning_hours ?? ''); return }
+                          saveNumbering(m, { cleaning_hours: v })
+                        }}
+                        style={{ width: 96, fontSize: 12, padding: '3px 8px', border: '1px solid var(--border-medium)', borderRadius: 4,
+                          background: 'var(--bg-primary)', color: 'var(--text-primary)' }} />
+                    </td>
+                    <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                      {(() => {
+                        const own = Object.entries(m.hours_by_code || {})
+                        return <>
+                          <button className="xs" disabled={!!setupMsg} onClick={() => openHours(m)}
+                            style={own.length ? { background: '#2563EB', color: '#fff', border: 'none' } : undefined}>⏱ Hours</button>
+                          <span style={{ fontSize: 11, marginLeft: 6, color: own.length ? '#1D4ED8' : 'var(--text-tertiary)', fontWeight: own.length ? 700 : 400 }}>
+                            {own.length ? own.map(([k, v]) => `${k} ${v} h`).join(' · ') : 'all default'}</span>
+                        </>
+                      })()}
+                    </td>
                     <td style={{ padding: '12px 14px' }}>
                       <select value={m.status || 'idle'} onChange={e => updateStatus(m.id, e.target.value)}
                         style={{ fontSize: 12, padding: '3px 8px', border: '1px solid var(--border-medium)',
@@ -331,6 +415,49 @@ export default function MachineMasterPage() {
               </div>
             )
           })}
+        </div>
+      )}
+
+      {setupMsg && <div style={{ marginTop: 12, padding: '10px 14px', borderRadius: 8, background: 'var(--warning-light)', color: '#92400E', fontSize: 13 }}>⚠ {setupMsg}</div>}
+
+      {/* ⏱ Hours per batch of one machine — blank = Process Master */}
+      {hoursFor && (
+        <div className="modal-overlay" onClick={() => !hoursBusy && setHoursFor(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520 }}>
+            <div className="modal-header">
+              <span className="modal-title">⏱ Hours per batch — {hoursFor.name}</span>
+              <button className="small" onClick={() => setHoursFor(null)}>✕</button>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
+              Blank = the Process Master value (grey). {parseFloat(factory?.hoursPerDay) || 24} h a day for all machines.
+            </div>
+            <table style={{ width: '100%', minWidth: 0, borderCollapse: 'collapse' }}>
+              <thead><tr>{['Process', 'This machine', 'Process Master'].map(h => <th key={h} style={{ textAlign: 'left', fontSize: 10, padding: '6px 8px', color: 'var(--text-tertiary)', textTransform: 'uppercase', borderBottom: '1px solid var(--border-light)' }}>{h}</th>)}</tr></thead>
+              <tbody>
+                {hoursProcs.map((p: any) => {
+                  const pm = parseFloat(p.hours_per_batch) > 0 ? parseFloat(p.hours_per_batch) : (parseFloat(factory?.defaultBatchHours) || 8)
+                  return (
+                    <tr key={p.code} style={{ borderBottom: '1px solid var(--border-light)' }}>
+                      <td style={{ padding: '6px 8px', fontSize: 13 }}><b>{p.code}</b> {p.name && p.name !== p.code ? p.name : ''}</td>
+                      <td style={{ padding: '6px 8px' }}>
+                        <input type="number" min="0.5" step="0.5" value={hoursForm[p.code] ?? ''} placeholder={String(pm)}
+                          onChange={e => setHoursForm(f => ({ ...f, [p.code]: e.target.value }))}
+                          style={{ width: 80, fontSize: 13, padding: '4px 8px', border: `1px solid ${hoursForm[p.code] ? '#2563EB' : 'var(--border-medium)'}`, borderRadius: 4 }} /> h
+                      </td>
+                      <td style={{ padding: '6px 8px', fontSize: 12, color: 'var(--text-tertiary)' }}>{pm} h</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '10px 0' }}>
+              Saving works out the planned dates of the waiting rows on {hoursFor.name} again — the plan numbers stay the same.
+            </div>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button onClick={() => setHoursFor(null)} disabled={hoursBusy}>Cancel</button>
+              <button className="primary" onClick={saveHours} disabled={hoursBusy}>{hoursBusy ? 'Saving…' : 'Save'}</button>
+            </div>
+          </div>
         </div>
       )}
 

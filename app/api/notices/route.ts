@@ -6,7 +6,9 @@ import { guard, hasPage, isSheetOffice } from '@/lib/access'
 import { LEAVE_APPROVE_PAGE } from '@/lib/leaveCover'
 import { dbSelect, dbSelectAll } from '@/lib/supabase'
 import { todayIST } from '@/lib/istDate'
+import { buildHolidaySet, sundayOffFrom, cleaningPlanFrom, latestCleaningDue } from '@/lib/workdays'
 import { labVisible } from '@/lib/scope'
+const addDaysTxt = (ymd: string, n: number) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10)
 
 interface Notice { id: string; type: string; title: string; body: string; link: string; urgent: boolean }
 
@@ -182,6 +184,35 @@ export async function GET(req: NextRequest) {
       if (late?.length) notes.push({ id: `greige-open-late-${late.length}`, type: 'overdue', urgent: false,
         title: `${late.length} batch${late.length > 1 ? 'es' : ''} late in Greige Open`, body: 'Planned date passed, not done yet', link: '/greige/open' })
     } catch { /* table not made yet (section44) */ }
+  }
+
+  // 🧹 Machine cleaning due today / overdue (logins that have the machine sheets)
+  if (me && !me.isParty && hasPage(me, ['/machines'], 'view')) {
+    try {
+      const { data: ms, error } = await dbSelect<any>('machines', { cleaning_days: 'not.is.null', limit: '500' }, 'id,name,cleaning_days,cleaning_hours')
+      if (!error && ms?.length) {
+        const [{ data: hol }, { data: fs }, { data: logs }] = await Promise.all([
+          dbSelectAll<any>('holidays', { order: 'holiday_date.asc' }, 'holiday_date,machine_id'),
+          dbSelect<any>('settings', { key: 'eq.factory', limit: '1' }, 'value'),
+          dbSelect<any>('machine_cleanings', { due_date: `gte.${addDaysTxt(today, -20)}`, limit: '2000' }, 'machine_id,due_date'),
+        ])
+        const factory = fs?.[0]?.value
+        const done = new Set((logs || []).map((l: any) => `${l.machine_id}|${String(l.due_date).slice(0, 10)}`))
+        const dueToday: string[] = [], overdue: string[] = []
+        for (const m of ms) {
+          const plan = cleaningPlanFrom(m, factory)
+          if (!plan) continue
+          const set = buildHolidaySet((hol || []).filter((h: any) => !h.machine_id || h.machine_id === m.id), sundayOffFrom(factory))
+          const due = latestCleaningDue(plan, today, set)
+          if (!due || done.has(`${m.id}|${due}`)) continue
+          ;(due === today ? dueToday : overdue).push(due === today ? m.name : `${m.name} (since ${due.slice(8, 10)}/${due.slice(5, 7)})`)
+        }
+        if (dueToday.length) notes.push({ id: `cleaning-today-${today}-${dueToday.length}`, type: 'repair', urgent: false,
+          title: `🧹 ${dueToday.length} machine${dueToday.length > 1 ? 's' : ''} due for cleaning today`, body: dueToday.slice(0, 8).join(' · '), link: '/machines' })
+        if (overdue.length) notes.push({ id: `cleaning-overdue-${today}-${overdue.length}`, type: 'overdue', urgent: false,
+          title: `🧹 Cleaning overdue on ${overdue.length} machine${overdue.length > 1 ? 's' : ''}`, body: overdue.slice(0, 8).join(' · '), link: '/machines' })
+      }
+    } catch { /* columns / table not made yet (section45) */ }
   }
 
   // order-sheet rows sent by the units, waiting for the office (Pending Approvals)

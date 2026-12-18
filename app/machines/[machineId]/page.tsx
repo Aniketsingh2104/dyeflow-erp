@@ -8,16 +8,16 @@ import { batchMachineMap } from '@/lib/machineMap'
 import { useEffect, useRef, useState } from 'react'
 import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
 import { useParams, useRouter } from 'next/navigation'
-import BatchCollaborationModal from '@/components/BatchCollaborationModal'
+import BatchCollaborationModal, { OpenGroup, GroupJoin } from '@/components/BatchCollaborationModal'
 import { usePermission, useSupervisorFilter } from '@/lib/permissions'
 import { AccessDenied } from '@/lib/AccessDenied'
-import { buildHolidaySet, plannedDateForNumber, sundayOffFrom, scheduleDates, hoursSettingsFrom, HoursSettings, DEFAULT_HOURS } from '@/lib/workdays'
+import { buildHolidaySet, plannedDateForNumber, sundayOffFrom, scheduleDates, hoursSettingsFrom, HoursSettings, DEFAULT_HOURS, cleaningPlanFrom } from '@/lib/workdays'
 import { todayIST } from '@/lib/istDate'
 import { machinePaths } from '@/lib/pageAccess'
 import { isBatchFinished } from '@/lib/batchStatus'
 import { sameCode } from '@/lib/processCodes'
 import { collabBlockMessage } from '@/lib/collab'
-import { markProcessDone } from '@/lib/db'
+import { markProcessDone, getCurrentUser } from '@/lib/db'
 import { useIsMobile } from '@/lib/useIsMobile'
 import MobileMachineSheet from '@/components/MobileMachineSheet'
 
@@ -135,6 +135,13 @@ export default function MachinePage() {
   const [collabBatches, setCollabBatches] = useState<any[]>([])
   const [holidaySet, setHolidaySet] = useState<Set<string>>(new Set())
   const [hoursInfo, setHoursInfo] = useState<HoursSettings>(DEFAULT_HOURS)
+  const [factory, setFactory] = useState<any>(null)            // Factory Settings (max batch load %, cleaning hours)
+  // 🧹 cleaning due on this machine (api/machine-cleaning) — null = nothing due
+  const [cleaning, setCleaning] = useState<{ due: { date: string; state: string } | null; hours: number | null; days: number[] } | null>(null)
+  const [cleaningBusy, setCleaningBusy] = useState(false)
+  const [joinFor, setJoinFor] = useState<OpenGroup | null>(null)   // ➕ Add to group popup
+  const [joinBusy, setJoinBusy] = useState(false)
+  const isAdmin = getCurrentUser()?.role === 'admin'
   const [processNames, setProcessNames] = useState<Record<string, string>>({})
   // Print: shrink the print table so all columns fit the page width (app/globals.css @media print)
   useEffect(() => {
@@ -300,6 +307,9 @@ export default function MachinePage() {
       const newHolidaySet = buildHolidaySet(holRes.data || [], sundayOffFrom(factoryRes?.value))
       setHolidaySet(newHolidaySet)
       setMachine(foundMachine)
+      setFactory(factoryRes?.value || null)
+      fetch(`/api/machine-cleaning?machine_id=${foundMachine.id}`, { cache: 'no-store' }).then(r => r.json())
+        .then(c => setCleaning(c?.ok ? { due: c.due || null, hours: c.hours ?? null, days: c.days || [] } : null)).catch(() => {})
 
       // Build order lookup
       const oMap: Record<string, any> = {}
@@ -358,6 +368,11 @@ export default function MachinePage() {
           machineBatches.push({
             procDone,
             atThisProcess,
+            // order on hold → no plan number, not offered in Run Numbering
+            orderHold:      o.status === 'hold',
+            // only Done / Faulty are known (nobody marks loading): a group stays open until then
+            procStarted:    (b.batch_processes || []).some((bp: any) => sameCode(bp.process_code, displayProcess) && bp.status && bp.status !== 'pending')
+              || (!!b.is_faulty && sameCode(b.current_process, displayProcess)),
             // machine settings saved by Auto Split (nozzle / pump rpm / pressure)
             params:         b.process_params && b.process_params.nozzle
               ? `${b.process_params.nozzle} · ${b.process_params.pumpRpm ?? '-'} rpm · ${b.process_params.pressure ?? '-'}`
@@ -414,10 +429,12 @@ export default function MachinePage() {
       // Planned dates: every numbered row on this machine, in number order,
       // filling each working day by hours (lib/workdays.ts scheduleDates)
       {
-        const hs = hoursSettingsFrom(factoryRes?.value, processes)
+        // ⏱ this machine's own hours win over Process Master (Machine Master)
+        const hs = hoursSettingsFrom(factoryRes?.value, processes, foundMachine.hours_by_code)
         setHoursInfo(hs)
         const baseDate = foundMachine?.numbering_base_date?.slice(0, 10) || todayIST()
-        const dates = scheduleDates(machineBatches.filter(r => r.planNumber > 0).map(r => ({ num: r.planNumber, code: r.displayProcess })), baseDate, newHolidaySet, hs)
+        const dates = scheduleDates(machineBatches.filter(r => r.planNumber > 0).map(r => ({ num: r.planNumber, code: r.displayProcess })), baseDate, newHolidaySet, hs,
+          cleaningPlanFrom(foundMachine, factoryRes?.value))   // 🧹 cleaning hours come off that day
         for (const r of machineBatches) r.plannedDate = r.planNumber > 0 ? (dates.get(r.planNumber) || '') : ''
       }
       setBatches(machineBatches)
@@ -509,7 +526,9 @@ export default function MachinePage() {
   // This way SCQ and Dyeing rows for the same batch get independent plan numbers
   const handleCollaborationConfirm = async (
     collabGroups: any[],
-    skipBatchIds: string[]
+    skipBatchIds: string[],
+    joinsIn: GroupJoin[] = [],
+    anyColour = false
   ) => {
     // Each group (collab) gets ONE number, then every other unnumbered row its
     // own — the numbers themselves are handed out by the server while this
@@ -517,6 +536,13 @@ export default function MachinePage() {
     const rowFor = (key: string) => batches.find(b => b.rowKey === key || b.batchId === key)
     const groups: { batch: string; code: string }[][] = []
     const used = new Set<string>()
+    // collab top-up: these batches take the number of an open group
+    const join: { batch: string; code: string; num: number }[] = []
+    for (const j of joinsIn) {
+      const row = rowFor(j.batchId)
+      if (!row || used.has(row.rowKey)) continue
+      used.add(row.rowKey); join.push({ batch: row.id, code: row.currentProcess, num: j.num })
+    }
     for (const group of collabGroups) {
       const g: { batch: string; code: string }[] = []
       for (const item of group.batches || []) {
@@ -527,12 +553,12 @@ export default function MachinePage() {
       if (g.length) groups.push(g)
     }
     for (const b of batches) {
-      if (b.planNumber || b.procDone || used.has(b.rowKey)) continue
+      if (b.planNumber || b.procDone || b.orderHold || used.has(b.rowKey)) continue
       if (skipBatchIds.includes(b.rowKey) || skipBatchIds.includes(b.batchId)) continue
       used.add(b.rowKey); groups.push([{ batch: b.id, code: b.currentProcess }])
     }
     const members = batches.filter(b => b.currentProcess).map(b => ({ batch: b.id, code: b.currentProcess }))
-    const r = await savePlanNumbers({ auto: { members, groups } })
+    const r = await savePlanNumbers({ auto: { members, groups }, join, any_colour: anyColour })
     if (!r.ok) alert('Numbering not saved: ' + (r.error || 'Unknown error'))
     else await saveAnchors(r.plans)
 
@@ -541,7 +567,8 @@ export default function MachinePage() {
   }
 
   const runNumbering = () => {
-    const unnumbered = batches.filter(b => !b.planNumber && !b.procDone)
+    // batches of an order on hold are never numbered
+    const unnumbered = batches.filter(b => !b.planNumber && !b.procDone && !b.orderHold)
     if (unnumbered.length === 0) { alert('No batches to number'); return }
 
     // Sort by shade type (Light → Medium → Dark → Extra Dark) before opening modal
@@ -665,13 +692,133 @@ export default function MachinePage() {
   const totalBatches = batches.length
   const activeBatches = batches.filter(b => !b.procDone).length
   const numberedBatches = batches.filter(b => b.planNumber && b.planNumber > 0).length
-  const unnumberedBatches = batches.filter(b => !b.procDone && !(b.planNumber > 0)).length
+  const unnumberedBatches = batches.filter(b => !b.procDone && !b.orderHold && !(b.planNumber > 0)).length
+
+  // ── Open groups (collab top-up): numbered rows of one process + number that
+  // are not done / faulty yet and are under Factory Settings → Max batch load %
+  const loadPct = parseFloat(factory?.maxLoadPct) || 80
+  const groupCap = Math.round((parseFloat(machine.capacity) || 0) * loadPct) / 100
+  const openGroups: OpenGroup[] = (() => {
+    const m = new Map<string, any[]>()
+    for (const r of batches) if (r.planNumber > 0 && r.currentProcess) {
+      const k = `${r.planNumber}|${r.currentProcess}`
+      if (!m.has(k)) m.set(k, [])
+      m.get(k)!.push(r)
+    }
+    const out: OpenGroup[] = []
+    for (const rows of m.values()) {
+      if (rows.some(r => r.procDone || r.procStarted)) continue
+      const kg = rows.reduce((t, r) => t + (parseFloat(r.kg) || 0), 0)
+      if (groupCap > 0 && kg >= groupCap - 1e-6) continue
+      out.push({ num: rows[0].planNumber, code: rows[0].currentProcess, processName: rows[0].processName, color: rows[0].color,
+        kg: Math.round(kg * 100) / 100, plannedDate: rows[0].plannedDate || '',
+        members: rows.map(r => ({ label: withSubProd(r.batchId, r.subProdNo), kg: parseFloat(r.kg) || 0 })) })
+    }
+    return out.sort((a, b) => a.num - b.num)
+  })()
+  const openByKey = new Map(openGroups.map(g => [`${g.num}|${g.code}`, g]))
+  const today = todayIST()
+  const sameColour = (a: string, b: string) => (a || '').trim().toUpperCase() === (b || '').trim().toUpperCase()
+
+  // ➕ Add to group (on a numbered row): a waiting batch joins this number
+  const joinGroup = async (g: OpenGroup, row: any) => {
+    const other = !sameColour(row.color, g.color)
+    if (other && !isAdmin) { alert(`Only ${g.color} can join #${g.num}.`); return }
+    if (other && !confirm(`${row.batchId} is ${row.color}, #${g.num} is ${g.color}. Add it anyway (admin)?`)) return
+    if (g.plannedDate && g.plannedDate <= today && !confirm(`#${g.num} was planned for ${formatDate(g.plannedDate)}.\nMake sure it hasn't gone into the machine yet.\n\nAdd anyway?`)) return
+    setJoinBusy(true)
+    try {
+      const r = await savePlanNumbers({ join: [{ batch: row.id, code: row.currentProcess, num: g.num }], any_colour: other })
+      if (!r.ok) { alert('Not added: ' + (r.error || 'Unknown error')); return }
+      await saveAnchors(r.plans)
+      setJoinFor(null)
+      await loadData()
+    } finally { setJoinBusy(false) }
+  }
+
+  // 🧹 Cleaning done
+  const markCleaningDone = async () => {
+    if (!cleaning?.due) return
+    if (!confirm(`Mark cleaning of ${machine.name} done (for ${formatDate(cleaning.due.date)})?`)) return
+    setCleaningBusy(true)
+    try {
+      const r = await fetch('/api/machine-cleaning', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'done', machine_id: machine.id, due_date: cleaning.due.date,
+          last_plan_no: Math.max(0, ...batches.map(b => b.planNumber || 0)) }) }).then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+      if (!r.ok) { alert('Not saved: ' + (r.error || 'Unknown error')); return }
+      setCleaning(c => c ? { ...c, due: null } : c)
+    } finally { setCleaningBusy(false) }
+  }
+  const cleaningBanner = cleaning?.due ? (
+    <div style={{ marginBottom: 12, padding: '12px 16px', borderRadius: 10, display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap',
+      background: cleaning.due.state === 'today' ? '#FEF3C7' : '#FEE2E2', border: `1px solid ${cleaning.due.state === 'today' ? '#F59E0B' : '#F87171'}` }}>
+      <div style={{ fontSize: 22 }}>🧹</div>
+      <div style={{ flex: 1, minWidth: 220 }}>
+        <div style={{ fontWeight: 800, fontSize: 14, color: cleaning.due.state === 'today' ? '#92400E' : '#991B1B' }}>
+          {cleaning.due.state === 'today' ? `Cleaning due today — ${formatDate(cleaning.due.date)}` : `Cleaning overdue since ${formatDate(cleaning.due.date)}`}
+          {cleaning.hours != null ? ` · takes ${cleaning.hours} h` : ''}
+        </div>
+        <div style={{ fontSize: 12, color: cleaning.due.state === 'today' ? '#92400E' : '#991B1B' }}>
+          The cleaning hours are taken out of that day's plan. Last plan number on this machine: <b>#{Math.max(0, ...batches.map(b => b.planNumber || 0))}</b>.
+        </div>
+      </div>
+      {canEdit && <button onClick={markCleaningDone} disabled={cleaningBusy}
+        style={{ padding: '8px 16px', fontSize: 13, fontWeight: 700, border: 'none', borderRadius: 6, background: '#16A34A', color: 'white', cursor: 'pointer' }}>
+        {cleaningBusy ? 'Saving…' : '✓ Cleaning done'}</button>}
+    </div>
+  ) : null
+
+  // ➕ Add to group popup
+  const joinPopup = joinFor ? (() => {
+    const g = joinFor
+    const room = Math.max(0, groupCap - g.kg)
+    const cands = batches.filter(r => !r.planNumber && !r.procDone && !r.orderHold && sameCode(r.currentProcess, g.code))
+    return (
+      <div onClick={() => !joinBusy && setJoinFor(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+        <div onClick={e => e.stopPropagation()} style={{ background: 'white', borderRadius: 12, width: '100%', maxWidth: 560, maxHeight: '85vh', overflow: 'auto', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.15)' }}>
+          <div style={{ padding: '14px 18px', borderBottom: '1px solid #E2E8F0', display: 'flex', alignItems: 'flex-start' }}>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 16, fontWeight: 700 }}>➕ Add to group #{g.num} · {g.processName} · {g.color}</div>
+              <div style={{ fontSize: 12, color: '#718096', marginTop: 2 }}>{g.members.map(m => `${m.label} ${m.kg} Kg`).join(' · ')}</div>
+              <div style={{ fontSize: 12, marginTop: 4 }}><b>{g.kg} / {groupCap} Kg</b> ({loadPct} % of {machine.capacity} Kg) · room <b>{room.toFixed(1)} Kg</b>{g.plannedDate ? ` · planned ${formatDate(g.plannedDate)}` : ''}</div>
+            </div>
+            <button onClick={() => setJoinFor(null)} style={{ background: 'none', border: 'none', fontSize: 22, cursor: 'pointer', color: '#718096' }}>×</button>
+          </div>
+          <div style={{ padding: 12 }}>
+            {cands.length === 0 && <div style={{ padding: 24, textAlign: 'center', color: '#94A3B8', fontSize: 13 }}>No waiting {g.processName} batch without a number on this machine.</div>}
+            {cands.map(r => {
+              const kg = parseFloat(r.kg) || 0
+              const fits = kg <= room + 1e-6
+              const colourOk = sameColour(r.color, g.color)
+              const can = fits && (colourOk || isAdmin)
+              return (
+                <div key={r.rowKey} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', border: '1px solid #E2E8F0', borderRadius: 8, marginBottom: 6, opacity: can ? 1 : 0.55 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: 12 }}>{withSubProd(r.batchId, r.subProdNo)}</div>
+                    <div style={{ fontSize: 11, color: '#718096' }}>{r.color} · {r.orderNo} · {kg} Kg</div>
+                    {!fits && <div style={{ fontSize: 10, color: '#B91C1C' }}>too heavy — {(g.kg + kg).toFixed(1)} Kg is over {groupCap} Kg</div>}
+                    {fits && !colourOk && <div style={{ fontSize: 10, color: '#92400E' }}>different colour{isAdmin ? ' — admin can still add' : ''}</div>}
+                  </div>
+                  <button disabled={!can || joinBusy} onClick={() => joinGroup(g, r)}
+                    style={{ padding: '5px 12px', fontSize: 12, fontWeight: 700, border: 'none', borderRadius: 6, background: can ? '#2563EB' : '#CBD5E0', color: 'white', cursor: can ? 'pointer' : 'not-allowed' }}>
+                    {joinBusy ? '…' : 'Add'}</button>
+                </div>
+              )
+            })}
+            {g.plannedDate && g.plannedDate <= today && <div style={{ fontSize: 11, color: '#B45309', marginTop: 4 }}>⚠ #{g.num} was planned for {formatDate(g.plannedDate)} — make sure it hasn't gone into the machine yet.</div>}
+          </div>
+        </div>
+      </div>
+    )
+  })() : null
+  const modalExtra = { loadPct, openGroups, isAdmin, todayYMD: today }
   const doneRows = batches.filter(b => b.procDone).length
 
   // ── Phone: card layout, same data and actions (components/MobileMachineSheet.tsx)
   if (isMobile) {
     return (
       <>
+        {cleaningBanner && <div style={{ padding: '10px 10px 0' }}>{cleaningBanner}</div>}
         <MobileMachineSheet machine={machine} rows={filteredBatches} canEdit={canEdit}
           shadeFilter={shadeFilter} setShadeFilter={setShadeFilter} showDone={showDone} setShowDone={setShowDone}
           counts={{ total: totalBatches, active: activeBatches, numbered: numberedBatches, unnumbered: unnumberedBatches, done: doneRows }}
@@ -687,7 +834,9 @@ export default function MachinePage() {
           machineCapacity={machine?.capacity || 500}
           machineName={machine?.name || machineId}
           onConfirm={handleCollaborationConfirm}
+          {...modalExtra}
         />
+        {joinPopup}
       </>
     )
   }
@@ -750,13 +899,15 @@ export default function MachinePage() {
               </div>
               <div style={{ fontSize: '12px', color: '#718096' }}>
                 Type: {machine.type || 'N/A'} &nbsp;•&nbsp; Capacity: {machine.capacity} Kg &nbsp;•&nbsp;
-                <span title="Hours per batch per process (Process Master) · working hours per day (Factory Settings)">
+                <span title="Hours per batch: this machine's own (Machine Master → ⏱ Hours), else Process Master · working hours per day (Factory Settings)">
                   {hoursInfo.hoursPerDay} h/day · {(() => {
                     const codes = [...new Set(batches.map(b => b.displayProcess).filter(Boolean))] as string[]
-                    const parts = codes.map(c => `${c} ${hoursInfo.hoursByCode[c] || hoursInfo.defaultBatchHours} h`)
+                    const own = machine.hours_by_code || {}
+                    const parts = codes.map(c => `${c} ${hoursInfo.hoursByCode[c] || hoursInfo.defaultBatchHours} h${parseFloat(own[c]) > 0 ? ' (this machine)' : ''}`)
                     return parts.length ? parts.join(' · ') : `${hoursInfo.defaultBatchHours} h per batch`
                   })()}
                 </span>
+                {cleaning?.days?.length ? <span style={{ color: '#92400E', fontWeight: 600 }}> &nbsp;•&nbsp; 🧹 Cleaning {cleaning.days.join(' & ')} of the month · {cleaning.hours} h</span> : null}
               </div>
             </div>
           </div>
@@ -773,6 +924,8 @@ export default function MachinePage() {
           </div>
         </div>
       </div>
+
+      {cleaningBanner}
 
       {/* Controls */}
       <div className="card" style={{ marginBottom: '12px', padding: '12px 16px' }}>
@@ -1022,7 +1175,7 @@ export default function MachinePage() {
                               data-plan-idx={idx}
                               data-batch-id={batch.id}
                               data-process={batch.currentProcess}
-                              disabled={!canEdit || batch.procDone}
+                              disabled={!canEdit || batch.procDone || (batch.orderHold && !batch.planNumber)}
                               onBlur={(e) => {
                                 // Enter already saved this cell (focus moving on blurs it)
                                 if (enterSaved.current.delete(batch.rowKey)) return
@@ -1048,7 +1201,7 @@ export default function MachinePage() {
                                   enterSaved.current.delete(batch.rowKey)
                                 }
                               }}
-                              placeholder="-"
+                              placeholder={batch.orderHold ? '⏸' : '-'}
                               style={{
                                 width: '100%',
                                 padding: '4px 6px',
@@ -1061,6 +1214,12 @@ export default function MachinePage() {
                                 background: 'white'
                               }}
                             />
+                            {canEdit && openByKey.get(`${batch.planNumber}|${batch.currentProcess}`) && (() => {
+                              const g = openByKey.get(`${batch.planNumber}|${batch.currentProcess}`)!
+                              return <button onClick={() => setJoinFor(g)} title={`Add a waiting ${g.color} batch to #${g.num} — ${g.kg} / ${groupCap} Kg`}
+                                style={{ display: 'block', marginTop: 3, width: '100%', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', padding: '2px 3px', fontSize: 10, fontWeight: 600, border: '1px solid #BFDBFE', borderRadius: 4, background: '#EFF6FF', color: '#1D4ED8', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                ➕ {Math.max(0, groupCap - g.kg).toFixed(0)} kg</button>
+                            })()}
                           </td>
                         )
                       }
@@ -1121,7 +1280,7 @@ export default function MachinePage() {
                           {batch.reprocessedTo !== undefined && batch.reprocessedTo !== '' ? pill('#E5E7EB', '#4B5563', `⟳ Reprocessed → ${batch.reprocessedTo}`, `/batches/${encodeURIComponent(batch.reprocessedTo)}`)
                             : batch.procDone ? pill('#DCFCE7', '#166534', '✓ Done')
                             : batch.faulty ? pill('#FEE2E2', '#991B1B', `⚠ Faulty${cur ? ` at ${curName}` : ''}`, cur ? `/fms/${encodeURIComponent(cur)}` : undefined)
-                            : batch.status === 'hold' ? pill('#F3F4F6', '#6B7280', '⏸ On hold')
+                            : batch.status === 'hold' || batch.orderHold ? pill('#F3F4F6', '#6B7280', '⏸ On hold')
                             : cur ? pill(batch.atThisProcess ? '#DBEAFE' : '#EEF2FF', batch.atThisProcess ? '#1E40AF' : '#3730A3', `● ${curName} sheet`, `/fms/${encodeURIComponent(cur)}`)
                             : pill('#FEF3C7', '#92400E', 'Not sent yet', '/first-process-batch')}
                         </td>
@@ -1193,7 +1352,9 @@ export default function MachinePage() {
         machineCapacity={machine?.capacity || 500}
         machineName={machine?.name || machineId}
         onConfirm={handleCollaborationConfirm}
+        {...modalExtra}
       />
+      {joinPopup}
     </div>
   )
 }

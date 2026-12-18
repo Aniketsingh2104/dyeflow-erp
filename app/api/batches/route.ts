@@ -1,15 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { dbSelect, dbInsert, dbUpdate, dbDelete, sb, auditLog, dbSelectAll } from '@/lib/supabase'
+import { dbSelect, dbInsert, dbUpdate, dbDelete, sb, auditLog } from '@/lib/supabase'
 import { requireAdmin } from '@/lib/auth'
 import { canonicalCode } from '@/lib/processCodes'
 import { guard, pick, canWorkProcess } from '@/lib/access'
 import { visibleOrderIds } from '@/lib/scopeServer'
 import { rpc, rpcFail } from '@/lib/rpc'
-import { loadHolidaySet } from '@/lib/holidays'
-import { scheduleDates, hoursSettingsFrom } from '@/lib/workdays'
-import { batchMachineMap } from '@/lib/machineMap'
-import { isBatchFinished, countsTowardOrderQty } from '@/lib/batchStatus'
-import { todayIST } from '@/lib/istDate'
+import { redateMachine, loadPlanMachine, joinCheck } from '@/lib/planNumbers'
+import { countsTowardOrderQty } from '@/lib/batchStatus'
 import { cleanSubProd } from '@/lib/subProd'
 import { machineLoading, planAcrossMachines, reelSpeedNeeded, cycleNeeded, maxCycleOf, loadingSettingsFrom, nozzleFor, NozzleRow } from '@/lib/loading'
 
@@ -381,26 +378,37 @@ export async function POST(req: NextRequest) {
     if (action === 'plan_numbers') {
       const { machine_id } = payload
       if (!machine_id) return NextResponse.json({ ok: false, error: 'machine_id required' }, { status: 400 })
-      const { data: mRows } = await dbSelect('machines', { id: `eq.${machine_id}`, limit: '1' }, 'id,name,numbering_base_date')
-      const machine = mRows?.[0]
+      const machine = await loadPlanMachine(String(machine_id))
       if (!machine) return NextResponse.json({ ok: false, error: 'Machine not found' }, { status: 404 })
       const clean = (list: any[]) => (Array.isArray(list) ? list : [])
         .filter((x: any) => x && x.batch && x.code).map((x: any) => ({ batch: String(x.batch), code: String(x.code) }))
 
       let items: { batch: string; code: string; num: number | null; keep?: boolean }[] = []
+      // collab top-up: join a numbered group (checked first — nothing is saved if one fails)
+      const joins = (Array.isArray(payload.join) ? payload.join : []).filter((x: any) => x && x.batch && x.code && parseInt(x.num, 10) > 0)
+        .map((x: any) => ({ batch: String(x.batch), code: String(x.code), num: parseInt(x.num, 10) }))
+      const joinedKg: Record<string, number> = {}
+      for (const j of joins) {
+        const k = `${j.num}|${j.code}`
+        const c = await joinCheck(machine, j, { admin: g.user?.role === 'admin', anyColour: payload.any_colour === true, extraKg: joinedKg[k] || 0 })
+        if (!c.ok) return NextResponse.json({ ok: false, error: c.error }, { status: 409 })
+        joinedKg[k] = (joinedKg[k] || 0) + c.kg
+      }
       if (payload.auto) {
         const groups = (Array.isArray(payload.auto.groups) ? payload.auto.groups : []).map(clean).filter((g: any[]) => g.length)
-        if (!groups.length) return NextResponse.json({ ok: true, items: [], plans: {} })
-        const r = await rpc<any[]>('df_plan_auto', { p_machine: machine.id, p_members: clean(payload.auto.members), p_groups: groups })
-        if (r.error) return rpcFail(r)
-        // keep: the date is added only if nobody renumbered it in the meantime
-        items = (r.data || []).map((x: any) => ({ batch: x.batch, code: x.code, num: Number(x.num), keep: true }))
+        if (groups.length) {
+          const r = await rpc<any[]>('df_plan_auto', { p_machine: machine.id, p_members: clean(payload.auto.members), p_groups: groups })
+          if (r.error) return rpcFail(r)
+          // keep: the date is added only if nobody renumbered it in the meantime
+          items = (r.data || []).map((x: any) => ({ batch: x.batch, code: x.code, num: Number(x.num), keep: true }))
+        }
       } else {
         items = (Array.isArray(payload.set) ? payload.set : []).filter((x: any) => x && x.batch && x.code).map((x: any) => {
           const n = parseInt(x.num, 10)
           return { batch: String(x.batch), code: String(x.code), num: n > 0 ? n : null }
         })
       }
+      for (const j of joins) items.push({ batch: j.batch, code: j.code, num: j.num })
       if (!items.length) return NextResponse.json({ ok: true, items: [], plans: {} })
 
       const withDates = await redateMachine(machine, items)
@@ -414,8 +422,7 @@ export async function POST(req: NextRequest) {
     if (action === 'redate_machine') {
       const { machine_id } = payload
       if (!machine_id) return NextResponse.json({ ok: false, error: 'machine_id required' }, { status: 400 })
-      const { data: mRows } = await dbSelect('machines', { id: `eq.${machine_id}`, limit: '1' }, 'id,name,numbering_base_date')
-      const machine = mRows?.[0]
+      const machine = await loadPlanMachine(String(machine_id))
       if (!machine) return NextResponse.json({ ok: false, error: 'Machine not found' }, { status: 404 })
       const withDates = await redateMachine(machine, [])
       const r2 = await rpc<Record<string, any>>('df_plan_set_many', { p_items: withDates })
@@ -647,56 +654,4 @@ export async function POST(req: NextRequest) {
     console.error('[/api/batches POST] Unexpected error:', err)
     return NextResponse.json({ ok: false, error: err.message || 'Server error' }, { status: 500 })
   }
-}
-
-// ── Planned dates for every numbered row on one machine (lib/workdays.ts
-// scheduleDates: hours per process from Process Master, hours per day from
-// Factory Settings). `changes` = numbers being set right now (num null =
-// cleared) — they replace what is stored before the dates are worked out.
-// Returns df_plan_set_many items: the changed rows with their new number +
-// date, and every other numbered row with its (unchanged) number + new date
-// (keep: true → only written if nobody renumbered it in the meantime).
-async function redateMachine(machine: { id: string; numbering_base_date?: string | null },
-  changes: { batch: string; code: string; num: number | null; keep?: boolean }[]) {
-  const [holidaySet, bRes, oRes, pRes, fRes] = await Promise.all([
-    loadHolidaySet(machine.id),
-    // every batch with a plan number — finished ones too: their numbers still
-    // take their slot in the day, so later numbers keep their dates (only the
-    // unfinished rows are written back)
-    dbSelectAll('batches', { date_calc_plan: 'not.is.null', order: 'created_at.asc' },
-      'id,order_id,machine_id,process_route,process_machine_map,date_calc_plan,status,is_done'),
-    dbSelectAll('orders', {}, 'id,process_route,process_machines'),
-    dbSelect('process_list', { limit: '500' }, 'code,hours_per_batch'),
-    dbSelect('settings', { key: 'eq.factory', limit: '1' }, 'value'),
-  ])
-  const hs = hoursSettingsFrom(fRes.data?.[0]?.value, pRes.data || [])
-  const oMap: Record<string, any> = {}
-  for (const o of (oRes.data || []) as any[]) oMap[o.id] = o
-  const changed = new Map<string, { num: number | null; keep?: boolean }>()
-  for (const c of changes) changed.set(`${c.batch}|${c.code}`, { num: c.num, keep: c.keep })
-  const rows: { batch: string; code: string; num: number; keep?: boolean; finished?: boolean }[] = []
-  for (const b of (bRes.data || []) as any[]) {
-    const finished = isBatchFinished(b)
-    const o = oMap[b.order_id] || {}
-    const pm = batchMachineMap(b, o)
-    const codes = Object.keys(pm).filter(c => pm[c] === machine.id)
-    if (!codes.length && b.machine_id === machine.id && !Object.keys(pm).length && b.date_calc_plan?.byProcess)
-      codes.push(...Object.keys(b.date_calc_plan.byProcess))
-    for (const code of codes) {
-      const key = `${b.id}|${code}`
-      const ch = changed.get(key)
-      const num = ch ? ch.num : parseInt(b.date_calc_plan?.byProcess?.[code], 10)
-      if (ch) changed.delete(key)
-      if (!num || num < 1) continue
-      rows.push({ batch: b.id, code, num, keep: ch ? ch.keep : true, finished: finished && !ch })
-    }
-  }
-  // changes for rows this query did not reach (e.g. a batch just moved here) are still numbered
-  for (const [key, ch] of changed) { const [batch, code] = key.split('|'); if (ch.num) rows.push({ batch, code, num: ch.num, keep: ch.keep }) }
-  const baseYMD = machine.numbering_base_date ? String(machine.numbering_base_date).slice(0, 10) : todayIST()
-  const dates = scheduleDates(rows, baseYMD, holidaySet, hs)
-  const out = rows.filter(r => !r.finished).map(({ finished: _f, ...r }) => ({ ...r, date: dates.get(r.num) || null }))
-  // cleared numbers (num null) must still reach df_plan_set_many so the number is removed
-  for (const c of changes) if (!c.num) out.push({ batch: c.batch, code: c.code, num: null as any, date: null, keep: false })
-  return out
 }

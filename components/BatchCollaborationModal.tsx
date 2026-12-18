@@ -24,14 +24,34 @@ interface CollabGroup {
   processName: string
 }
 
+/** A numbered group on this machine that can still take batches (collab top-up) */
+export interface OpenGroup {
+  num: number
+  code: string
+  processName: string
+  color: string
+  kg: number
+  plannedDate: string         // YYYY-MM-DD ('' = none)
+  members: { label: string; kg: number }[]
+}
+/** a waiting batch joining an open group */
+export interface GroupJoin { batchId: string; num: number; code: string }
+
 interface BatchCollaborationModalProps {
   isOpen: boolean
   onClose: () => void
   availableBatches: Batch[]
   machineCapacity: number
   machineName: string
-  onConfirm: (groups: CollabGroup[], skipBatchIds: string[]) => void
+  /** Factory Settings → Max batch load % (group limit) */
+  loadPct?: number
+  openGroups?: OpenGroup[]
+  isAdmin?: boolean
+  todayYMD?: string
+  onConfirm: (groups: CollabGroup[], skipBatchIds: string[], joins: GroupJoin[], anyColour: boolean) => void
 }
+const sameColour = (a: string, b: string) => (a || '').trim().toUpperCase() === (b || '').trim().toUpperCase()
+const ddmm = (ymd: string) => ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}` : ''
 
 const processColors: Record<string, { bg: string; text: string }> = {
   S:    { bg: '#DBEAFE', text: '#1D4ED8' },
@@ -55,12 +75,16 @@ const groupByColorProcess = (batches: Batch[]) => {
   return Object.values(map)
 }
 
-export default function BatchCollaborationModal({ isOpen, onClose, availableBatches, machineCapacity, machineName, onConfirm }: BatchCollaborationModalProps) {
+export default function BatchCollaborationModal({ isOpen, onClose, availableBatches, machineCapacity, machineName, onConfirm,
+  loadPct = 80, openGroups = [], isAdmin = false, todayYMD = '' }: BatchCollaborationModalProps) {
   const isMobile = useIsMobile()   // phone: full screen, the two columns stack
   const [collabGroups,    setCollabGroups]    = useState<CollabGroup[]>([])
   const [selectedIds,     setSelectedIds]     = useState<Set<string>>(new Set())
   const [selectedProcess, setSelectedProcess] = useState<string>('')
   const [checkedIds,      setCheckedIds]      = useState<Set<string>>(new Set())
+  // collab top-up: batch id → the open group (num|code) it joins
+  const [joins,           setJoins]           = useState<Record<string, string>>({})
+  const [anyColour,       setAnyColour]       = useState(false)
 
   useEffect(() => {
     if (isOpen) {
@@ -68,13 +92,36 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
       setSelectedIds(new Set())
       setSelectedProcess('')
       setCheckedIds(new Set(availableBatches.map(b => b.batchId)))
+      setJoins({})
+      setAnyColour(false)
     }
   }, [isOpen, availableBatches])
 
   if (!isOpen) return null
 
-  const targetKg       = machineCapacity * 0.8
-  const isBatchInGroup = (id: string) => collabGroups.some(g => g.batches.some(b => b.batchId === id))
+  const targetKg       = Math.round(machineCapacity * loadPct) / 100
+  const isBatchInGroup = (id: string) => !!joins[id] || collabGroups.some(g => g.batches.some(b => b.batchId === id))
+  const gKey = (g: OpenGroup) => `${g.num}|${g.code}`
+  const joinedTo = (g: OpenGroup) => availableBatches.filter(b => joins[b.batchId] === gKey(g))
+  const groupKg = (g: OpenGroup) => g.kg + joinedTo(g).reduce((s, b) => s + b.kg, 0)
+  // ➕ the selected batches join open group g — same process, same colour (admin may override), within the limit
+  const addToOpen = (g: OpenGroup) => {
+    const sel = availableBatches.filter(b => selectedIds.has(b.batchId) && !isBatchInGroup(b.batchId))
+    if (!sel.length) { alert('Select the batches to add first (left side)'); return }
+    if (sel.some(b => b.processCode !== g.code)) { alert(`#${g.num} is a ${g.processName} group — only ${g.processName} batches can join it.`); return }
+    const other = sel.filter(b => !sameColour(b.color, g.color))
+    if (other.length && !(isAdmin && anyColour)) {
+      alert(`Only ${g.color || 'the same colour'} can join #${g.num}: ${other.map(b => `${b.batchIdLabel || b.batchId} is ${b.color}`).join(', ')}` + (isAdmin ? '\n\nTick "Any colour (admin)" to add it anyway.' : '')); return
+    }
+    const total = groupKg(g) + sel.reduce((s, b) => s + b.kg, 0)
+    if (total > targetKg + 1e-6) { alert(`#${g.num} would be ${total.toFixed(1)} Kg — over the limit of ${targetKg} Kg (${loadPct} % of ${machineCapacity} Kg).`); return }
+    if (g.plannedDate && todayYMD && g.plannedDate <= todayYMD
+      && !confirm(`#${g.num} was planned for ${ddmm(g.plannedDate)}.\nMake sure it hasn't gone into the machine yet.\n\nAdd anyway?`)) return
+    setJoins(j => { const n = { ...j }; for (const b of sel) n[b.batchId] = gKey(g); return n })
+    setCheckedIds(c => { const n = new Set(c); for (const b of sel) n.add(b.batchId); return n })
+    setSelectedIds(new Set()); setSelectedProcess('')
+  }
+  const unjoin = (id: string) => setJoins(j => { const n = { ...j }; delete n[id]; return n })
   const freeBatches    = availableBatches.filter(b => !isBatchInGroup(b.batchId))
   const colorGroups    = groupByColorProcess(freeBatches)
 
@@ -108,8 +155,9 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
   const toggleChecked = (id: string) => { const s = new Set(checkedIds); s.has(id) ? s.delete(id) : s.add(id); setCheckedIds(s) }
 
   const handleConfirm = () => {
-    const inGroups = new Set(collabGroups.flatMap(g => g.batches.map(b => b.batchId)))
-    onConfirm(collabGroups, availableBatches.filter(b => !inGroups.has(b.batchId) && !checkedIds.has(b.batchId)).map(b => b.batchId))
+    const inGroups = new Set([...collabGroups.flatMap(g => g.batches.map(b => b.batchId)), ...Object.keys(joins)])
+    const joinList: GroupJoin[] = Object.entries(joins).map(([batchId, k]) => { const [num, code] = k.split('|'); return { batchId, num: Number(num), code } })
+    onConfirm(collabGroups, availableBatches.filter(b => !inGroups.has(b.batchId) && !checkedIds.has(b.batchId)).map(b => b.batchId), joinList, isAdmin && anyColour)
     onClose()
   }
 
@@ -122,7 +170,7 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
         <div style={{ padding: isMobile ? '12px 14px' : '16px 24px', borderBottom:'1px solid #E2E8F0', flexShrink:0, display:'flex', alignItems:'flex-start', justifyContent:'space-between' }}>
           <div>
             <div style={{ fontSize:17, fontWeight:700 }}>Review batch collaboration — {machineName}</div>
-            <div style={{ fontSize:12, color:'#718096', marginTop:2 }}>Capacity: <strong>{machineCapacity} Kg</strong> · Target: <strong>{targetKg} Kg (80%)</strong></div>
+            <div style={{ fontSize:12, color:'#718096', marginTop:2 }}>Capacity: <strong>{machineCapacity} Kg</strong> · Group limit: <strong>{targetKg} Kg ({loadPct} %)</strong> · numbering in shade order (Light → Medium → Dark → Extra Dark)</div>
             <div style={{ fontSize:11, color:'#10B981', marginTop:3, fontWeight:600 }}>✓ Checked batches will be numbered · Only same-process batches can be grouped together</div>
           </div>
           <button onClick={onClose} style={{ background:'none', border:'none', fontSize:22, cursor:'pointer', color:'#718096' }}>×</button>
@@ -205,8 +253,54 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
 
           {/* ── RIGHT COLUMN ── */}
           <div style={{ display:'flex', flexDirection:'column', overflow:'hidden', minHeight:0 }}>
-            <div style={{ fontSize:13, fontWeight:700, marginBottom:8, flexShrink:0 }}>🤝 Collaboration Groups ({collabGroups.length})</div>
             <div style={{ flex:1, overflowY:'auto', minHeight:0 }}>
+              {openGroups.length > 0 && (
+                <div style={{ marginBottom:14, padding:10, background:'#EFF6FF', border:'1px solid #BFDBFE', borderRadius:8 }}>
+                  <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:6 }}>
+                    <span style={{ fontSize:13, fontWeight:700 }}>📂 Open groups on this machine ({openGroups.length})</span>
+                    {isAdmin && <label style={{ marginLeft:'auto', fontSize:11, color:'#92400E', display:'flex', alignItems:'center', gap:4, cursor:'pointer' }}>
+                      <input type="checkbox" checked={anyColour} onChange={e => setAnyColour(e.target.checked)} />Any colour (admin)</label>}
+                  </div>
+                  <div style={{ fontSize:11, color:'#4B5563', marginBottom:8 }}>Numbered, not done yet — select batches on the left, then ➕ Add to put them in the same number.</div>
+                  {openGroups.map(g => {
+                    const ps = getPS(g.code)
+                    const kg = groupKg(g), joined = joinedTo(g)
+                    const room = Math.max(0, targetKg - kg)
+                    const late = !!(g.plannedDate && todayYMD && g.plannedDate <= todayYMD)
+                    return (
+                      <div key={gKey(g)} style={{ background:'white', border:'1px solid #E2E8F0', borderRadius:8, padding:'8px 10px', marginBottom:8 }}>
+                        <div style={{ display:'flex', alignItems:'center', gap:8 }}>
+                          <b style={{ fontSize:14 }}>#{g.num}</b>
+                          <span style={{ fontSize:10, fontWeight:700, padding:'2px 8px', borderRadius:8, background:ps.bg, color:ps.text }}>{g.processName}</span>
+                          <b style={{ fontSize:12, color:'#E53E3E' }}>{g.color || '—'}</b>
+                          <span style={{ marginLeft:'auto', fontSize:11, color: late ? '#B45309' : '#718096' }}>{g.plannedDate ? `planned ${ddmm(g.plannedDate)}` : 'no date'}</span>
+                        </div>
+                        <div style={{ fontSize:11, color:'#4B5563', marginTop:2 }}>{g.members.map(m => `${m.label} ${m.kg} Kg`).join(' · ')}</div>
+                        <div style={{ height:7, background:'#E2E8F0', borderRadius:4, overflow:'hidden', margin:'6px 0 3px', display:'flex' }}>
+                          <div style={{ width:`${Math.min(100, g.kg / targetKg * 100)}%`, background:'#48BB78' }} />
+                          <div style={{ width:`${Math.min(100, (kg - g.kg) / targetKg * 100)}%`, background:'#60A5FA' }} />
+                        </div>
+                        {joined.map(b => (
+                          <div key={b.batchId} style={{ fontSize:11, display:'flex', alignItems:'center', gap:6, padding:'2px 0' }}>
+                            <span style={{ color:'#1D4ED8', fontWeight:700 }}>+ {b.batchIdLabel || b.batchId}</span><span style={{ color:'#718096' }}>{b.color} · {b.kg} Kg</span>
+                            <button onClick={() => unjoin(b.batchId)} style={{ marginLeft:'auto', padding:'1px 6px', fontSize:10, border:'1px solid #E2E8F0', borderRadius:3, background:'white', color:'#718096', cursor:'pointer' }}>✕</button>
+                          </div>
+                        ))}
+                        <div style={{ display:'flex', alignItems:'center', gap:8, marginTop:4 }}>
+                          <span style={{ fontSize:11, color:'#374151' }}><b>{kg.toFixed(1)} / {targetKg} Kg</b> · room {room.toFixed(1)} Kg</span>
+                          <button onClick={() => addToOpen(g)} disabled={selectedIds.size === 0}
+                            style={{ marginLeft:'auto', padding:'4px 10px', fontSize:11, fontWeight:700, border:'none', borderRadius:5,
+                              background: selectedIds.size ? '#2563EB' : '#CBD5E0', color:'white', cursor: selectedIds.size ? 'pointer' : 'not-allowed' }}>
+                            ➕ Add selected{selectedIds.size ? ` (${selectedIds.size})` : ''}
+                          </button>
+                        </div>
+                        {late && <div style={{ fontSize:10, color:'#B45309', marginTop:3 }}>⚠ Planned for {ddmm(g.plannedDate)} — make sure it hasn't gone into the machine yet</div>}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+              <div style={{ fontSize:13, fontWeight:700, marginBottom:8 }}>🤝 New collaboration groups ({collabGroups.length})</div>
               {collabGroups.length === 0 ? (
                 <div style={{ padding:'40px 20px', textAlign:'center', border:'2px dashed #E2E8F0', borderRadius:8, color:'#718096' }}>
                   <div style={{ fontSize:30, marginBottom:8 }}>🎯</div>
@@ -258,7 +352,7 @@ export default function BatchCollaborationModal({ isOpen, onClose, availableBatc
 
         {/* ── Footer (fixed) ─────────────────────────────────────────────── */}
         <div style={{ padding:'12px 24px', borderTop:'1px solid #E2E8F0', display:'flex', alignItems:'center', justifyContent:'space-between', background:'#F7FAFC', flexShrink:0 }}>
-          <div style={{ fontSize:12, color:'#718096' }}>{collabGroups.length} group{collabGroups.length !== 1 ? 's' : ''} · {freeBatches.length} batch{freeBatches.length !== 1 ? 'es' : ''} available</div>
+          <div style={{ fontSize:12, color:'#718096' }}>{collabGroups.length} new group{collabGroups.length !== 1 ? 's' : ''}{Object.keys(joins).length ? ` · ${Object.keys(joins).length} joining open groups` : ''} · {freeBatches.length} batch{freeBatches.length !== 1 ? 'es' : ''} available</div>
           <div style={{ display:'flex', gap:8 }}>
             <button onClick={onClose} style={{ padding:'8px 18px', fontSize:13, fontWeight:600, border:'1px solid #E2E8F0', borderRadius:6, background:'white', color:'#718096', cursor:'pointer' }}>Cancel</button>
             <button onClick={handleConfirm} style={{ padding:'8px 18px', fontSize:13, fontWeight:600, border:'none', borderRadius:6, background:'#48BB78', color:'white', cursor:'pointer' }}>✓ Run Numbering</button>
