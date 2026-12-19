@@ -248,7 +248,10 @@ export default function FmsProcessPage() {
 
         const isActive   = here(b.current_process)
         const isDoneHere = bpStatus === 'done' || bpStatus === 'faulty' || bpStatus === 'fob'
-        const isLastHere = here(b.last_process)
+        // left this step by Faulty / FOB (older rows without a step record). A batch that only
+        // STARTED from here — a FOB taka, a repair batch — is not this sheet's row.
+        const isLastHere = here(b.last_process) && idx >= 0 && !isActive
+          && (!!b.is_faulty || ['faulty', 'reprocessed', 'written-off'].includes(String(b.status || '')))
         // Coming next: running at the step just before this one
         const isComing = !isActive && !isDoneHere && idx > 0 && b.status === 'in-process' && !b.is_faulty
           && sameCode(b.current_process, route[idx - 1])
@@ -261,7 +264,10 @@ export default function FmsProcessPage() {
         const dispatchDate = dp.d_dispatch ? String(dp.d_dispatch).slice(0, 10) : ''
         const actual   = bp?.done_at ? ymdIST(bp.done_at) : ''
         const fobRec   = fobMap[`${b.id}__${processCode}`]
-        const hasFob   = !!fobRec || bpStatus === 'fob'
+        // a FOB counts on this row only while it is waiting for its decision, or when this step was
+        // closed by it. A record that is "in repair" has moved to the repair batch (…-R): that batch
+        // is a normal running batch here, with Done / Faulty / FOB.
+        const hasFob   = (!!fobRec && ['open', 'sent'].includes(fobRec.status || 'open')) || bpStatus === 'fob'
         // FOB still waiting for its decision on the FOB page
         const fobOpen  = !!fobRec && ['open', 'sent'].includes(fobRec.status || 'open')
         const cur      = b.current_process ? (names[canonicalCode(b.current_process)] || b.current_process) : ''
