@@ -19,9 +19,10 @@ export async function GET(req: NextRequest) {
     const query:Record<string,string> = { order:'created_at.desc', or:`(status.in.(open,sent,repairing),created_at.gte.${since})` }
     if (type && type !== 'all') query['fob_type'] = `eq.${type}`
 
-    const { data:records, error } = await dbSelect('fob_records', query,
-      'id,batch_id,order_id,order_number,party,fob_kg,process_code,fob_type,status,notes,reported_by,sent_at,approved_at,reprocess_type,reprocess_kg,reprocess_mtr,reprocess_taka,next_process,created_at,updated_at'
-    )
+    const FOB_COLS = 'id,batch_id,order_id,order_number,party,fob_kg,process_code,fob_type,status,notes,reported_by,sent_at,approved_at,reprocess_type,reprocess_kg,reprocess_mtr,reprocess_taka,next_process,created_at,updated_at'
+    // fob_kind / taka columns come with dyeflow-section48-fob-taka.sql
+    let { data:records, error } = await dbSelect('fob_records', query, FOB_COLS + ',fob_kind,taka_batch_id,taka_kg')
+    if (error && /fob_kind|taka_/.test(String(error))) ({ data:records, error } = await dbSelect('fob_records', query, FOB_COLS))
     if (error) return NextResponse.json({ ok:false, error }, { status:500 })
 
     const batchIds = [...new Set((records||[]).map((r:any)=>r.batch_id).filter(Boolean))]
@@ -40,12 +41,24 @@ export async function GET(req: NextRequest) {
       for (const o of orders||[]) orderMap[o.id] = o
     }
 
+    // 1 Taka FOB: where its taka batch is now
+    const takaIds = [...new Set((records||[]).map((r:any)=>r.taka_batch_id).filter(Boolean))]
+    const takaMap:Record<string,any> = {}
+    if (takaIds.length) {
+      const { data:tb } = await dbSelectIn('batches', 'id', takaIds, 'id,batch_id,kg,status,current_process,is_faulty')
+      for (const b of tb||[]) takaMap[b.id] = b
+    }
     const enriched = (records||[]).map((r:any) => {
       const batch = batchMap[r.batch_id] || {}
       const order = orderMap[r.order_id] || {}
       return {
         ...r,
         batch_status:  batch.status || null,            // where the fabric of this record is now
+        fob_kind:      r.fob_kind || 'sample',
+        taka:          r.taka_batch_id && takaMap[r.taka_batch_id] ? {
+          batch_id: takaMap[r.taka_batch_id].batch_id, kg: takaMap[r.taka_batch_id].kg, status: takaMap[r.taka_batch_id].status,
+          current: takaMap[r.taka_batch_id].current_process, faulty: !!takaMap[r.taka_batch_id].is_faulty,
+          ready: takaMap[r.taka_batch_id].status === 'done' } : null,
         batch_current: batch.current_process || null,
         batch_id_str:  batch.batch_id || r.batch_id,
         batch_uuid:    r.batch_id,
@@ -98,17 +111,35 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: `You don't have Edit permission on FMS — ${payload.process_code}.` }, { status: 403 })
     }
     { const held = await sheetLockMsg(payload.batch_id, payload.process_code); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
-    const r = await rpc<any>('df_fob_create', {
-      p_batch: payload.batch_id, p_code: payload.process_code, p_kg: num(payload.fob_kg),
-      p_type: payload.fob_type || 'dyeing', p_notes: payload.notes || '',
+    // the stage decides the type (Packing = Rolling FOB); Sample or 1 Taka (df_fob_create_v2, section48)
+    const kind = payload.fob_kind === 'taka' ? 'taka' : 'sample'
+    let r = await rpc<any>('df_fob_create_v2', {
+      p_batch: payload.batch_id, p_code: payload.process_code, p_kg: num(payload.fob_kg), p_notes: payload.notes || '',
+      p_kind: kind, p_taka_kg: num(payload.taka_kg), p_taka_mtr: num(payload.taka_mtr),
     })
+    if (r.error && /df_fob_create_v2/.test(r.error)) {
+      if (kind === 'taka') return NextResponse.json({ ok: false, error: 'Run dyeflow-section48-fob-taka.sql in the Supabase SQL Editor first.' }, { status: 500 })
+      r = await rpc<any>('df_fob_create', {
+        p_batch: payload.batch_id, p_code: payload.process_code, p_kg: num(payload.fob_kg),
+        p_type: payload.process_code === 'Packing' ? 'rolling' : 'dyeing', p_notes: payload.notes || '',
+      })
+    }
     if (r.error) return rpcFail(r)
-    return NextResponse.json({ ok: true, data: [{ id: r.data?.id }] })
+    await refreshOrderStatus(r.data?.order_id)
+    return NextResponse.json({ ok: true, data: [{ id: r.data?.id }], taka_batch_id: r.data?.taka_batch_id ?? null })
   }
 
   // ── Mark FOB Sent (only an open FOB) ──────────────────────────────────────
   if (action === 'mark_sent') {
     if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    // 1 Taka FOB: it can be sent only when its taka is done at Packing
+    { const { data: fr } = await dbSelect('fob_records', { id: `eq.${id}`, limit: '1' }, '*')
+      const tid = (fr as any[])?.[0]?.taka_batch_id
+      if (tid) {
+        const { data: tb } = await dbSelect('batches', { id: `eq.${tid}`, limit: '1' }, 'batch_id,status,current_process')
+        const t: any = tb?.[0]
+        if (t && t.status !== 'done') return NextResponse.json({ ok: false, error: `The FOB taka ${t.batch_id} is not ready yet (${t.current_process ? 'now at ' + t.current_process : t.status}).` }, { status: 409 })
+      } }
     const now = new Date().toISOString()
     const { data, error } = await sb<any[]>('/fob_records', {
       method: 'PATCH', params: { id: `eq.${id}`, status: 'eq.open' },
@@ -140,6 +171,14 @@ export async function POST(req: NextRequest) {
     if (!String(reprocess_reason || '').trim()) return NextResponse.json({ ok: false, error: 'Reason required' }, { status: 400 })
     { const held = await heldRecordMsg('fob_records', id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
     const taka = num(reprocess_taka)
+    // 1 Taka FOB rejected, FULL batch: the taka is joined back first (df_fob_reject_full, section48)
+    if (payload.fob_scope === 'full') {
+      const rf = await rpc<any>('df_fob_reject_full', { p_record: id, p_reason: String(reprocess_reason).trim() })
+      if (rf.error && /df_fob_reject_full/.test(rf.error)) return NextResponse.json({ ok: false, error: 'Run dyeflow-section48-fob-taka.sql in the Supabase SQL Editor first.' }, { status: 500 })
+      if (rf.error) return rpcFail(rf)
+      await refreshOrderStatus(rf.data?.order_id)
+      return NextResponse.json({ ok: true, repair_kg: rf.data?.repair_kg, remain_kg: 0, next_process: null, repair_batch_id: rf.data?.repair_batch_id, joined_taka: rf.data?.joined_taka })
+    }
     const r = await rpc<any>('df_reprocess', {
       p_source: 'fob', p_record: id, p_type: reprocess_type || 'full',
       p_kg: num(reprocess_kg), p_mtr: num(reprocess_mtr), p_taka: taka === null ? null : Math.round(taka),

@@ -9,6 +9,7 @@ import RecordGrid, { RGCol, useProcessNames, rgBtn } from '@/components/RecordGr
 import { useEffect, useState, useCallback } from 'react'
 import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
 import ReprocessModal from '@/components/ReprocessModal'
+import ChoiceReasonModal from '@/components/ChoiceReasonModal'
 
 function fmtDateTime(d: any) {
   if (!d) return '-'
@@ -71,6 +72,8 @@ export default function FaultyPage() {
   const [okModal,         setOkModal]      = useState<any>(null)
   const [reprocessModal,  setReprocessModal]= useState<any>(null)
   const [reprocessReason, setReprocessReason] = useState('')
+  const [takaModal,       setTakaModal]       = useState<any>(null)   // a faulty FOB taka: only the taka, or the full batch
+  const openReprocess = (r: any) => { if (r.fob_taka) setTakaModal(r); else { setReprocessModal(r); setReprocessReason('') } }
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
@@ -152,6 +155,18 @@ export default function FaultyPage() {
     } finally { setSaving(false) }
   }
 
+  const handleTakaReprocess = async (scope: string, reason: string) => {
+    if (!takaModal) return
+    setSaving(true)
+    try {
+      const res = await fetch('/api/faulty', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reprocess', id: takaModal.id, reprocess_type: 'full', reprocess_reason: reason, fob_scope: scope })
+      }).then(x => x.json())
+      if (!res.ok) { alert('Error: ' + res.error); if (res.stale) load(); return }
+      showToast(scope === 'full' ? `🔄 Full batch (${res.repair_kg} Kg) sent to Repairing — taken off the FOB page` : `🔄 FOB taka (${res.repair_kg} Kg) sent to Repairing — the rest stays on the FOB page`)
+      setTakaModal(null); load()
+    } finally { setSaving(false) }
+  }
   const handleUpdate = async () => {
     if (!editModal) return
     setSaving(true)
@@ -198,6 +213,12 @@ export default function FaultyPage() {
   )
 
   const modals = (<>
+      {takaModal && (
+        <ChoiceReasonModal title="Faulty FOB taka — what goes to Repairing?" saving={saving} confirmLabel="Send to Repairing" onClose={() => setTakaModal(null)} onConfirm={handleTakaReprocess}
+          info={<><b style={{ color: 'var(--accent)' }}>{takaModal.batch_id_str}</b> · {takaModal.color} · {takaModal.kg ?? takaModal.faulty_kg} Kg — this is a FOB taka; the rest of its batch is waiting on the FOB page</>}
+          options={[{ key: 'taka', label: 'Only the FOB taka', desc: 'The taka goes to Repairing and follows the normal repair rule. The rest stays on the FOB page, still waiting.' },
+            { key: 'full', label: 'Full batch', desc: 'The waiting part is taken off the FOB page and joined with the taka. The whole batch goes to Repairing.' }]} />
+      )}
       {/* Edit modal */}
       {editModal && (
         <div className="modal-overlay" onClick={() => setEditModal(null)}>
@@ -311,7 +332,7 @@ export default function FaultyPage() {
           details={r => [['Batch kg', r.kg], ['Mtr', r.qty_mtr], ['Taka', r.no_of_taka], ['Machine', r.machine], ['Lab No.', r.lab_no], ['Lot', r.lot_no], ['Challan', r.challan_no], ['Blend', r.blend], ['GSM', r.gsm], ['Supervisor', r.supervisor], ['Finish', r.type_of_finish], ['Notes', r.notes]]}
           actions={r => (<>
             {r.status === 'open' && <button className="edit-only" onClick={() => setOkModal(r)} style={mbtn('#16A34A', '#fff')}>✓ Mark OK</button>}
-            {r.status === 'open' && <button className="edit-only" onClick={() => { setReprocessModal(r); setReprocessReason('') }} style={mbtn('#D97706', '#fff')}>🔄 Reprocess</button>}
+            {r.status === 'open' && <button className="edit-only" onClick={() => openReprocess(r)} style={mbtn('#D97706', '#fff')}>🔄 Reprocess</button>}
             <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ status: r.status, notes: r.notes || '', if_ok: r.if_ok }) }} style={mbtn('var(--bg-primary)', 'var(--text-primary)', 'var(--border-medium)', r.status !== 'open')}>Edit</button>
             {isAdmin && (r.status === 'resolved' || r.status === 'written-off') && <button onClick={() => handleDelete(r.id)} style={mbtn('var(--bg-primary)', 'var(--danger)', 'var(--danger)')}>Delete</button>}
           </>)}
@@ -356,7 +377,7 @@ export default function FaultyPage() {
     { key: 'actions', label: 'Actions', width: 330, text: () => '', render: r => (
       <div style={acts}>
         {r.status === 'open' && <button className="edit-only" onClick={() => setOkModal(r)} disabled={saving} style={rgBtn('green')}>✓ Mark OK</button>}
-        {r.status === 'open' && <button className="edit-only" onClick={() => { setReprocessModal(r); setReprocessReason('') }} disabled={saving} style={rgBtn('amber')}>🔄 Reprocess</button>}
+        {r.status === 'open' && <button className="edit-only" onClick={() => openReprocess(r)} disabled={saving} style={rgBtn('amber')}>🔄 Reprocess</button>}
         <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ status: r.status, notes: r.notes || '', if_ok: r.if_ok }) }} style={rgBtn('grey')}>{r.status === 'open' ? 'Notes / Write off' : 'Notes'}</button>
         {isAdmin && (r.status === 'resolved' || r.status === 'written-off') && <button onClick={() => handleDelete(r.id)} style={rgBtn('red')}>Delete</button>}
       </div>) },

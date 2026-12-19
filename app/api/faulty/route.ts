@@ -24,8 +24,10 @@ export async function GET(req: NextRequest) {
     let orderMap: Record<string,any> = {}
 
     if (batchIds.length) {
-      const { data: batches } = await dbSelectIn('batches', 'id', batchIds, 'id,batch_id,sub_prod_no,kg,mtr,taka,status,current_process,sent_at,created_at,process_route,machines(id,name)'
-      )
+      const BCOLS = 'id,batch_id,sub_prod_no,kg,mtr,taka,status,current_process,sent_at,created_at,process_route,machines(id,name)'
+      // fob_record_id (a FOB taka batch) comes with section48
+      let { data: batches, error: be } = await dbSelectIn('batches', 'id', batchIds, BCOLS + ',fob_record_id')
+      if (be) ({ data: batches } = await dbSelectIn('batches', 'id', batchIds, BCOLS))
       for (const b of batches||[]) batchMap[b.id] = b
     }
     if (orderIds.length) {
@@ -40,6 +42,7 @@ export async function GET(req: NextRequest) {
       return {
         ...r,
         batch_status:  batch.status || null,            // where the fabric of this record is now
+        fob_taka:      !!batch.fob_record_id,           // this batch is a FOB taka
         batch_current: batch.current_process || null,
         batch_id_str: batch.batch_id || r.batch_id,
         batch_uuid:   r.batch_id,
@@ -103,6 +106,14 @@ export async function POST(req: NextRequest) {
     if (!String(reprocess_reason || '').trim()) return NextResponse.json({ ok: false, error: 'Reason required' }, { status: 400 })
     { const held = await heldRecordMsg('faulty_records', id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
     const taka = num(reprocess_taka)
+    // a faulty FOB taka: only the taka, or the full batch (df_fob_taka_faulty, section48)
+    if (payload.fob_scope === 'taka' || payload.fob_scope === 'full') {
+      const rf = await rpc<any>('df_fob_taka_faulty', { p_faulty: id, p_scope: payload.fob_scope, p_reason: String(reprocess_reason).trim() })
+      if (rf.error && /df_fob_taka_faulty/.test(rf.error)) return NextResponse.json({ ok: false, error: 'Run dyeflow-section48-fob-taka.sql in the Supabase SQL Editor first.' }, { status: 500 })
+      if (rf.error) return rpcFail(rf)
+      await refreshOrderStatus(rf.data?.order_id)
+      return NextResponse.json({ ok: true, repair_kg: rf.data?.repair_kg, remain_kg: 0, next_process: null, repair_batch_id: rf.data?.repair_batch_id })
+    }
     const r = await rpc<any>('df_reprocess', {
       p_source: 'faulty', p_record: id, p_type: reprocess_type || 'full',
       p_kg: num(reprocess_kg), p_mtr: num(reprocess_mtr), p_taka: taka === null ? null : Math.round(taka),

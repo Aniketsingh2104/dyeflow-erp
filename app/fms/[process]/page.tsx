@@ -155,6 +155,10 @@ export default function FmsProcessPage() {
   const [fobModal,     setFobModal]     = useState<any>(null)
   const [fobType,      setFobType]      = useState<'dyeing'|'rolling'>('dyeing')
   const [fobReason,    setFobReason]    = useState('')
+  // FOB kind: Sample (the batch waits here) or 1 Taka (one taka runs on to Packing, the rest waits)
+  const [fobKind,      setFobKind]      = useState<'sample'|'taka'>('sample')
+  const [takaKg,       setTakaKg]       = useState('')
+  const [takaMtr,      setTakaMtr]      = useState('')
   const [saving,       setSaving]       = useState(false)
   const [toast,        setToast]        = useState('')
 
@@ -465,11 +469,14 @@ export default function FmsProcessPage() {
           fob_kg:       parseFloat(row.kg) || 0,
           process_code: processCode,
           fob_type:     fobType,
+          fob_kind:     fobKind,
+          taka_kg:      fobKind === 'taka' ? parseFloat(takaKg) || 0 : null,
+          taka_mtr:     fobKind === 'taka' ? parseFloat(takaMtr) || null : null,
           notes:        fobReason,
         }),
       }).then(r => r.json())
       if (!fobRes.ok) { alert('Error: ' + fobRes.error); if (fobRes.stale) loadRows(); return }
-      showToast(`✓ FOB entry created for ${row.batch_id}`)
+      showToast(fobRes.taka_batch_id ? `✓ 1 Taka FOB: ${fobRes.taka_batch_id} runs on, the rest of ${row.batch_id} waits here` : `✓ FOB entry created for ${row.batch_id}`)
       setFobModal(null); setFobReason('')
       loadRows()
     } finally { setSaving(false) }
@@ -484,7 +491,12 @@ export default function FmsProcessPage() {
     if (row.held) { alert(heldMsg(row)); return }
     if (row.noDate) { alert(noDateMsg(row)); return }
     const block = collabBlockMessage(row, processCode, allBatches); if (block) { alert(block); return }
-    setFobModal(row); setFobType('dyeing'); setFobReason('')
+    // 1 taka = batch kg ÷ taka count (can be corrected in the popup)
+    const tk = parseInt(row.taka, 10) || 0, kg = parseFloat(row.kg) || 0, mt = parseFloat(row.mtr) || 0
+    setTakaKg(tk > 1 && kg > 0 ? String(Math.round(kg / tk * 100) / 100) : '')
+    setTakaMtr(tk > 1 && mt > 0 ? String(Math.round(mt / tk * 10) / 10) : '')
+    setFobKind('sample')
+    setFobModal(row); setFobType(processCode === 'Packing' ? 'rolling' : 'dyeing'); setFobReason('')
   }
 
   // ── Render ──────────────────────────────────────────────────────────────────
@@ -586,18 +598,38 @@ export default function FmsProcessPage() {
                 {fobModal.party} · {processCode}
               </span>
             </div>
-            <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
-              {(['dyeing','rolling'] as const).map(t => (
-                <button key={t} onClick={() => setFobType(t)} style={{
-                  flex: 1, padding: 8, fontSize: 13, fontWeight: fobType === t ? 700 : 400,
-                  border: `1px solid ${fobType === t ? 'var(--accent)' : 'var(--border-medium)'}`,
-                  borderRadius: 6, cursor: 'pointer',
-                  background: fobType === t ? 'var(--accent)' : 'var(--bg-primary)',
-                  color: fobType === t ? '#fff' : 'var(--text-primary)' }}>
-                  {t === 'dyeing' ? '🔵 Dyeing FOB' : '🟣 Rolling FOB'}
+            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8, color: fobType === 'rolling' ? '#7C3AED' : 'var(--accent)' }}>
+              {fobType === 'rolling' ? '🟣 Rolling FOB' : '🔵 Dyeing FOB'} <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}>— {fobType === 'rolling' ? 'raised at Packing' : `raised at ${procInfo.name}`}</span>
+            </div>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+              {([['sample', 'Sample', 'the batch waits here'], ['taka', '1 Taka FOB', 'one taka runs on to Packing']] as const).map(([k, l, d]) => (
+                <button key={k} onClick={() => setFobKind(k)} style={{
+                  flex: 1, padding: '8px 6px', fontSize: 13, fontWeight: fobKind === k ? 700 : 400, lineHeight: 1.25,
+                  border: `1px solid ${fobKind === k ? 'var(--accent)' : 'var(--border-medium)'}`, borderRadius: 6, cursor: 'pointer',
+                  background: fobKind === k ? 'var(--accent)' : 'var(--bg-primary)', color: fobKind === k ? '#fff' : 'var(--text-primary)' }}>
+                  {l}<span style={{ display: 'block', fontSize: 11, fontWeight: 400, opacity: 0.85 }}>{d}</span>
                 </button>
               ))}
             </div>
+            {fobKind === 'taka' && (() => {
+              const total = parseFloat(fobModal.kg) || 0, tk = parseFloat(takaKg) || 0
+              const bad = tk <= 0 || tk >= total
+              return (
+                <div style={{ background: 'var(--bg-secondary)', borderRadius: 8, padding: '10px 12px', marginBottom: 12, fontSize: 12 }}>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                    <label style={{ margin: 0 }}>FOB taka kg *
+                      <input type="number" min="0" step="0.01" value={takaKg} onChange={e => setTakaKg(e.target.value)} style={{ width: 100, display: 'block' }} /></label>
+                    <label style={{ margin: 0 }}>Metres
+                      <input type="number" min="0" step="0.1" value={takaMtr} onChange={e => setTakaMtr(e.target.value)} style={{ width: 100, display: 'block' }} /></label>
+                    <span style={{ color: 'var(--text-secondary)', paddingBottom: 6 }}>batch {total} kg{fobModal.taka ? ` · ${fobModal.taka} taka` : ''}</span>
+                  </div>
+                  <div style={{ marginTop: 8, color: bad ? 'var(--danger)' : 'var(--text-secondary)' }}>
+                    {bad ? (tk >= total && total > 0 ? 'The taka must be less than the batch — use Sample for the whole batch.' : 'Enter the kg of the FOB taka.')
+                      : <>→ <b>{tk} kg</b> runs on as <b>{fobModal.batch_id}-FOB</b> up to Packing (not Dispatch) · <b>{Math.round((total - tk) * 100) / 100} kg</b> waits here on the FOB page</>}
+                  </div>
+                </div>
+              )
+            })()}
             <div className="form-group" style={{ marginBottom: 14 }}>
               <label>Reason / remark *</label>
               <textarea value={fobReason} rows={3} autoFocus
@@ -607,8 +639,8 @@ export default function FmsProcessPage() {
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
               <button onClick={() => setFobModal(null)}>Cancel</button>
               <button className="primary" onClick={handleFob}
-                disabled={!fobReason.trim() || saving}>
-                {saving ? 'Saving…' : 'Add FOB Entry'}
+                disabled={!fobReason.trim() || saving || (fobKind === 'taka' && !((parseFloat(takaKg) || 0) > 0 && (parseFloat(takaKg) || 0) < (parseFloat(fobModal.kg) || 0)))}>
+                {saving ? 'Saving…' : fobKind === 'taka' ? 'Raise 1 Taka FOB' : 'Add FOB Entry'}
               </button>
             </div>
           </div>

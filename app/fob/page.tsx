@@ -4,6 +4,7 @@ import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
 import { useIsMobile } from '@/lib/useIsMobile'
 import MobileRecordCards, { mbtn } from '@/components/MobileRecordCards'
 import ReprocessModal from '@/components/ReprocessModal'
+import ChoiceReasonModal from '@/components/ChoiceReasonModal'
 
 import React from 'react'
 import RecordGrid, { RGCol, useProcessNames, rgBtn } from '@/components/RecordGrid'
@@ -74,6 +75,9 @@ export default function FobPage() {
   const [hiddenCols,     setHiddenCols]    = useState<Set<string>>(new Set())
   const [showColMenu,    setShowColMenu]   = useState(false)
   const [reprocessModal, setReprocessModal] = useState<any>(null)
+  const [rejectModal,    setRejectModal]    = useState<any>(null)   // 1 Taka FOB rejected: full batch or the waiting part
+  // a 1 Taka FOB asks first: full batch (taka joined back) or only the waiting part
+  const openReprocess = (r: any) => { if (r.fob_kind === 'taka' && r.taka) setRejectModal(r); else setReprocessModal(r) }
 
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
 
@@ -156,6 +160,18 @@ export default function FobPage() {
     } finally { setSaving(false) }
   }
 
+  const handleReject = async (scope: string, reason: string) => {
+    if (!rejectModal) return
+    setSaving(true)
+    try {
+      const res = await fetch('/api/fob', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reprocess', id: rejectModal.id, reprocess_type: 'full', reprocess_reason: reason, fob_scope: scope === 'full' ? 'full' : undefined })
+      }).then(x => x.json())
+      if (!res.ok) { alert('Error: ' + res.error); if (res.stale) load(); return }
+      showToast(scope === 'full' ? `🔄 Full batch (${res.repair_kg} Kg, taka joined back) sent to Repairing` : `🔄 ${res.repair_kg} Kg sent to Repairing — the FOB taka stays as it is`)
+      setRejectModal(null); load()
+    } finally { setSaving(false) }
+  }
   const handleUpdate = async () => {
     if (!editModal) return
     setSaving(true)
@@ -242,6 +258,11 @@ export default function FobPage() {
           kgField="fob_kg"
         />
       )}
+      {rejectModal && (() => { const tk = parseFloat(rejectModal.taka?.kg) || 0, wait = parseFloat(rejectModal.kg) || parseFloat(rejectModal.fob_kg) || 0; return (
+        <ChoiceReasonModal title="FOB rejected — what goes to Repairing?" saving={saving} confirmLabel="Send to Repairing" onClose={() => setRejectModal(null)} onConfirm={handleReject}
+          info={<><b style={{ color: 'var(--accent)' }}>{rejectModal.batch_id_str}</b> · {rejectModal.color} · {wait} Kg waiting + FOB taka <b>{rejectModal.taka?.batch_id}</b> {tk} Kg</>}
+          options={[{ key: 'full', label: `Full batch — ${Math.round((wait + tk) * 100) / 100} Kg`, desc: `The FOB taka is joined back and one repair batch of ${Math.round((wait + tk) * 100) / 100} Kg goes to Repairing.` },
+            { key: 'wait', label: `Only the waiting part — ${wait} Kg`, desc: `${wait} Kg goes to Repairing. The ${tk} Kg FOB taka stays as it is.` }]} />) })()}
   </>)
 
   // ── Phone: card list (components/MobileRecordCards.tsx)
@@ -263,7 +284,7 @@ export default function FobPage() {
           actions={r => (<>
             {!r.sent_at && r.status === 'open' && <button className="edit-only" onClick={() => handleMarkSent(r.id)} disabled={saving} style={mbtn('#2563EB', '#fff', undefined, true)}>📤 Mark Sent</button>}
             {(r.status === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => handleFobApproved(r)} disabled={saving} style={mbtn('#16A34A', '#fff')}>✓ Approved</button>}
-            {(r.status === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => setReprocessModal(r)} disabled={saving} style={mbtn('#D97706', '#fff')}>🔄 Reprocess</button>}
+            {(r.status === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => openReprocess(r)} disabled={saving} style={mbtn('#D97706', '#fff')}>🔄 Reprocess</button>}
             <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ notes: r.notes || '' }) }} style={mbtn('var(--bg-primary)', 'var(--text-primary)', 'var(--border-medium)', !(isAdmin && r.status === 'approved'))}>Edit</button>
             {isAdmin && r.status === 'approved' && <button onClick={() => handleDelete(r.id)} style={mbtn('var(--bg-primary)', 'var(--danger)', 'var(--danger)')}>Delete</button>}
           </>)}
@@ -282,8 +303,16 @@ export default function FobPage() {
     <div className="ord-tiny">{[r.sub_prod_no, r.party !== '-' ? r.party : ''].filter(Boolean).join(' · ')}</div></>
   const extra = (keys: [string, string, number][]): RGCol[] => keys.map(([key, label, width]) => ({ key, label, width, hidden: true }))
   const acts: React.CSSProperties = { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }
+  const takaLine = (r: any) => { const t = r.taka; if (!t) return null
+    return <div style={{ marginBottom: 2 }}>FOB taka <b>{t.kg} kg</b> ({t.batch_id}) — {r.status === 'sent' ? <b style={{ color: '#2563EB' }}>sent as FOB sample</b>
+      : t.ready ? <b style={{ color: '#047857' }}>✓ FOB ready to send</b>
+      : t.faulty || t.status === 'faulty' ? <b style={{ color: '#B91C1C' }}>marked faulty — see the Faulty page</b>
+      : t.status === 'repairing' ? <b style={{ color: '#B45309' }}>in repair — waiting to split</b>
+      : t.status === 'pending' ? <b>repaired — not sent yet</b>
+      : t.status === 'reprocessed' ? <>joined back / reprocessed</>
+      : <b>now at {nm(t.current) || t.status}</b>}</div> }
   const nextFob = (r: any) => (r.status || 'open') === 'open' || r.status === 'sent'
-      ? <><span className="ord-tiny">waiting at {nm(r.process_code)}</span>{lnk(`/fms/${encodeURIComponent(r.process_code || '')}`, `${nm(r.process_code)} FMS`)}</>
+      ? <>{takaLine(r)}<span className="ord-tiny">{r.fob_kind === 'taka' ? `${r.kg ?? r.fob_kg} kg waiting at ${nm(r.process_code)}` : `waiting at ${nm(r.process_code)}`}</span>{lnk(`/fms/${encodeURIComponent(r.process_code || '')}`, `${nm(r.process_code)} FMS`)}</>
     : r.status === 'repairing' ? <>{r.reprocess_type === 'partial'
         ? <>Partial: {r.reprocess_kg} kg → <b>{r.batch_id_str}</b> ({whereNow(r.batch_status, r.batch_current)}) · the rest went on to {nm(r.next_process) || 'completed'}</>
         : <>Full reprocess → <b>{r.batch_id_str}</b> · {whereNow(r.batch_status, r.batch_current)}</>}{lnk('/repairing-order', 'Repairing')}</>
@@ -298,16 +327,17 @@ export default function FobPage() {
     { key: 'fob_kg', label: 'FOB kg', width: 80, num: true, render: r => <b>{r.fob_kg}</b> },
     ...extra([['kg','Batch kg',80],['qty_mtr','Qty (mtr)',80],['no_of_taka','Taka',60]]),
     ...extra([['type_of_finish','Finish',100],['type_of_packing','Packing',90],['supervisor','Supervisor',110],['machine','Machine',150]]),
-    { key: 'process_code', label: 'Process · type', width: 160, render: r => <><b>{nm(r.process_code)}</b> · {r.fob_type === 'rolling' ? 'Rolling FOB' : 'Dyeing FOB'}</>, text: r => `${nm(r.process_code)} ${r.fob_type} fob` },
+    { key: 'process_code', label: 'Process · type', width: 160, render: r => <><b>{nm(r.process_code)}</b> · {r.fob_type === 'rolling' ? 'Rolling FOB' : 'Dyeing FOB'}<div className="ord-tiny">{r.fob_kind === 'taka' ? '1 Taka FOB' : 'Sample'}</div></>,
+      text: r => `${nm(r.process_code)} ${r.fob_type} fob ${r.fob_kind === 'taka' ? '1 taka' : 'sample'}` },
     { key: 'notes', label: 'Reason', width: 170 },
     { key: 'sent_at', label: 'Sent', width: 128, hidden: true, render: r => r.sent_at ? fmtDateTime(r.sent_at) : '-', text: r => r.sent_at ? fmtDateTime(r.sent_at) : '' },
     { key: 'status', label: 'Status', width: 110, render: stFob, text: r => r.status === 'repairing' ? 'in repair' : String(r.status || 'open') },
     { key: 'next', label: 'What happened next', width: 290, render: nextFob },
     { key: 'actions', label: 'Actions', width: 330, text: () => '', render: r => (
       <div style={acts}>
-        {!r.sent_at && (r.status || 'open') === 'open' && <button className="edit-only" onClick={() => handleMarkSent(r.id)} disabled={saving} style={rgBtn('blue')}>📤 Mark sent</button>}
+        {!r.sent_at && (r.status || 'open') === 'open' && (r.fob_kind !== 'taka' || !r.taka || r.taka.ready) && <button className="edit-only" onClick={() => handleMarkSent(r.id)} disabled={saving} style={rgBtn('blue')}>📤 Mark sent</button>}
         {((r.status || 'open') === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => handleFobApproved(r)} disabled={saving} style={rgBtn('green')}>✓ Approved</button>}
-        {((r.status || 'open') === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => setReprocessModal(r)} disabled={saving} style={rgBtn('amber')}>🔄 Reprocess</button>}
+        {((r.status || 'open') === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => openReprocess(r)} disabled={saving} style={rgBtn('amber')}>🔄 Reprocess</button>}
         <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ notes: r.notes || '' }) }} style={rgBtn('grey')}>Notes</button>
         {isAdmin && r.status === 'approved' && <button onClick={() => handleDelete(r.id)} style={rgBtn('red')}>Delete</button>}
       </div>) },
@@ -323,7 +353,7 @@ export default function FobPage() {
         defaultTab="open" rows={records} columns={columns} idOf={r => r.id} prefPage="fob"
         searchFields={r => [r.order_number, r.party, r.batch_id_str, r.sub_prod_no, r.color, r.fob_type, r.article]}
         processOf={r => r.process_code || ''} processNames={procNames} onRefresh={load} toast={toast}
-        legend="Mark sent = the FOB sample has gone out · Approved sends the batch to its next step · Reprocess sends fabric to Repairing" emptyText="No FOB records." />
+        legend="1 Taka FOB: its taka runs on to Packing; Mark sent appears when it is ready · Mark sent = the FOB sample has gone out · Approved sends the batch to its next step · Reprocess sends fabric to Repairing" emptyText="No FOB records." />
       {modals}
     </>
   )
