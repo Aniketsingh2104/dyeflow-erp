@@ -486,11 +486,11 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
     { key: 'party', label: 'Party', width: 150, hidden: true, render: o => txt(o.party) },
     { key: 'subParty', label: 'Sub party', width: 120, hidden: true, render: o => txt(o.subParty) },
     { key: 'salesPerson', label: 'Sales person', width: 120, hidden: true, render: o => txt(o.salesPerson) },
-    { key: 'article', label: 'Article', width: 190, render: o => txt(o.article) },
+    { key: 'article', label: 'Article', width: 170, render: o => txt(o.article) },
     { key: 'blend', label: 'Blend', width: 110, hidden: true, render: o => txt(o.blend) },
     { key: 'width', label: 'Width', width: 80, hidden: true, render: o => txt(o.width) },
     { key: 'gsm', label: 'GSM', width: 70, hidden: true, render: o => txt(o.gsm) },
-    { key: 'color', label: 'Colour', width: 150, render: o => o.color ? <b>{o.color}</b> : nil },
+    { key: 'color', label: 'Colour', width: 130, render: o => o.color ? <b>{o.color}</b> : nil },
     { key: 'labNo', label: 'Lab no.', width: 100, hidden: true, render: o => txt(o.labNo) },
     { key: 'lotNo', label: 'Lot no.', width: 100, hidden: true, render: o => txt(o.lotNo) },
     { key: 'challanNo', label: 'Challan', width: 100, hidden: true, render: o => txt(o.challanNo) },
@@ -504,19 +504,19 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
       render: o => o.holdApproval === 'Hold' ? <span className="spl-stg bad">Hold</span> : txt(o.holdApproval) },
     { key: 'holdReason', label: 'Hold remark', width: 200, hidden: true, render: o => txt(o.holdReason) },
     { key: 'supervisor', label: 'Supervisor', width: 120, hidden: true, render: o => txt(o.supervisor) },
-    { key: 'labRecheck', label: 'Lab recheck', width: 106, text: tickText('labRecheck'), render: tick('labRecheck') },
+    { key: 'labRecheck', label: 'Lab recheck', width: 98, text: tickText('labRecheck'), render: tick('labRecheck') },
     { key: 'labRecheckAt', label: 'Lab recheck time', width: 130, hidden: true, text: o => formatDateTime(o.labRecheckAt), render: o => o.labRecheckAt ? formatDateTime(o.labRecheckAt) : nil },
-    { key: 'labReceive', label: 'Lab receive', width: 106, text: tickText('labReceive'), render: tick('labReceive') },
+    { key: 'labReceive', label: 'Lab receive', width: 98, text: tickText('labReceive'), render: tick('labReceive') },
     { key: 'labReceiveAt', label: 'Lab receive time', width: 130, hidden: true, text: o => formatDateTime(o.labReceiveAt), render: o => o.labReceiveAt ? formatDateTime(o.labReceiveAt) : nil },
-    { key: 'greigeCheck', label: 'Greige recheck', width: 124, text: tickText('greigeCheck'), render: tick('greigeCheck') },
+    { key: 'greigeCheck', label: 'Greige recheck', width: 116, text: tickText('greigeCheck'), render: tick('greigeCheck') },
     { key: 'greigeCheckAt', label: 'Greige recheck time', width: 130, hidden: true, text: o => formatDateTime(o.greigeCheckAt), render: o => o.greigeCheckAt ? formatDateTime(o.greigeCheckAt) : nil },
     { key: 'greigeRecheckFailReason', label: 'Greige check remark', width: 200, hidden: true, render: o => txt(o.greigeRecheckFailReason) },
-    { key: 'routeMachine', label: 'Route & machines', width: 310, text: o => `${routeOf(o).join('/')} ${machinesOf(o).join(' ')}`, render: routeCell },
+    { key: 'routeMachine', label: 'Route & machines', width: 600, text: o => `${routeOf(o).join('/')} ${machinesOf(o).join(' ')}`, render: routeCell },
     { key: 'dispatch', label: 'Dispatch', width: 110, text: o => ddmmyyyy(o.planned_dates?.Dispatch),
       render: o => { const d = ddmmyyyy(o.planned_dates?.Dispatch)
         return d ? <b style={{ color: '#B45309' }} title="Planned dispatch date — from the Date Calculator">{d}</b>
           : info[o.id]?.stage === 'inprod' ? <span className="spl-stg bad" title="No planned dates yet — generate them in the Date Calculator">⚠ No date</span> : nil } },
-    { key: 'status', label: 'Status', width: 250, text: o => `${info[o.id]?.label || ''} ${info[o.id]?.line || ''}`,
+    { key: 'status', label: 'Status', width: 220, text: o => `${info[o.id]?.label || ''} ${info[o.id]?.line || ''}`,
       render: o => { const i = info[o.id]; if (!i) return nil
         return <div><span className={'spl-stg ' + stageClass[i.stage]}>{i.label}</span><div className="ord-tiny">{i.line}</div></div> } },
   ]
@@ -551,7 +551,7 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
     { key: 'source_type', label: 'Source', width: 86, text: r => r.source_type || 'faulty', render: r => tag(r.source_type || 'faulty', r.source_type === 'fob') },
     { key: 'reprocess_type', label: 'Type', width: 80, text: r => r.reprocess_type || 'full', render: r => tag(r.reprocess_type || 'full', false, true) },
     { key: 'repair_notes', label: 'Notes', width: 180 },
-    { key: 'assign', label: 'New route & machine', width: 320, text: r => (r.process_route || []).join('/'),
+    { key: 'assign', label: 'New route & machine', width: 600, text: r => (r.process_route || []).join('/'),
       render: r => canEdit ? (
         <RouteAssignment
           order={{

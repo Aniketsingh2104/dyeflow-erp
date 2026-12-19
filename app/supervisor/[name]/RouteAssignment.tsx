@@ -1,10 +1,10 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import React, { useState, useEffect } from 'react'
+import MachinePicker, { capText } from './MachinePicker'
 import {
   MACHINE_REQUIRED,
   isSupervisorOrderLabRecheckBlocked,
-  getMachineDisplayNameWithQty
 } from './route-helpers'
 import { sameCode, canonicalCode } from '@/lib/processCodes'
 import { articleForMaster } from '@/lib/articleMatch'
@@ -201,11 +201,6 @@ export default function RouteAssignment({ order, onUpdate, startEdit }: RouteAss
     const cur = prev[code] || []
     return { ...prev, [code]: cur.includes(sec) ? cur.filter(x => x !== sec) : SECTIONS.filter(x => x === sec || cur.includes(x)) }
   })
-  const machinesFor = (code: string) => {
-    const sel = sectionSel[code] || []
-    const list = db?.machines || []
-    return sel.length ? list.filter((m: any) => sel.includes(sectionOf(m))) : list
-  }
   const [isAdmin,             setIsAdmin]             = useState(false)
 
   // ── Confirmed check — top of render ───────────────────────────────────────
@@ -527,113 +522,89 @@ export default function RouteAssignment({ order, onUpdate, startEdit }: RouteAss
         </div>
       )}
 
-      <select value={selectedTemplateIdx} onChange={e => handleTemplateChange(parseInt(e.target.value))}
-        style={{ width: '100%', padding: '6px 8px', fontSize: '12px', border: '1px solid #D1D5DB', borderRadius: '4px', marginBottom: showMachines ? '8px' : 0 }}>
-        <option value="-1">-- Select Route --</option>
-        {routeOptions.map((rt, idx) => {
-          const codes = (rt.steps || []).map((s: any) => s.processCode).join('/')
-          // only the route itself (no template / article name) — kept simple
-          return <option key={idx} value={idx}>{codes}</option>
-        })}
-      </select>
+      {/* line 1: route · where it came from · QA · (admin) save to Master */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11 }}>
+        <select value={selectedTemplateIdx} onChange={e => handleTemplateChange(parseInt(e.target.value))}
+          style={{ width: 170, maxWidth: '100%', padding: '5px 8px', fontSize: '12px', border: '1px solid #D1D5DB', borderRadius: '5px' }}>
+          <option value="-1">-- Select Route --</option>
+          {routeOptions.map((rt, idx) => {
+            const codes = (rt.steps || []).map((s: any) => s.processCode).join('/')
+            // only the route itself (no template / article name) — kept simple
+            return <option key={idx} value={idx}>{codes}</option>
+          })}
+        </select>
 
-      {/* where the pre-filled route came from */}
-      {suggestion === undefined ? (
-        <div style={{ fontSize: '10px', color: '#9CA3AF', margin: '2px 0 6px' }}>Looking up the Master…</div>
-      ) : fromSuggestion ? (
-        <div style={{ fontSize: '10px', margin: '2px 0 6px', color: suggestion?.source === 'history' ? '#B45309' : '#059669', fontWeight: 600 }}>
-          {suggestion?.source === 'history'
-            ? `From history (${suggestion.count} batch${suggestion.count === 1 ? '' : 'es'}) — not in the Master`
-            : '✓ From Master'}
-        </div>
-      ) : !suggestion?.route?.length && selectedTemplateIdx < 0 ? (
-        <div style={{ fontSize: '10px', color: '#DC2626', margin: '2px 0 6px' }}>No Master route for this article — pick one</div>
-      ) : null}
-      {selectedTemplateIdx >= 0 && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '11px', margin: '0 0 6px', color: '#374151' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontWeight: 600 }}
+        {/* where the pre-filled route came from */}
+        {suggestion === undefined ? (
+          <span style={{ fontSize: '10px', color: '#9CA3AF' }}>Looking up the Master…</span>
+        ) : fromSuggestion ? (
+          <span style={{ fontSize: '10.5px', color: suggestion?.source === 'history' ? '#B45309' : '#059669', fontWeight: 700 }}>
+            {suggestion?.source === 'history'
+              ? `From history (${suggestion.count} batch${suggestion.count === 1 ? '' : 'es'}) — not in the Master`
+              : '✓ From Master'}
+          </span>
+        ) : !suggestion?.route?.length && selectedTemplateIdx < 0 ? (
+          <span style={{ fontSize: '10.5px', color: '#DC2626' }}>No Master route for this article — pick one</span>
+        ) : null}
+        {selectedTemplateIdx >= 0 && (<>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontWeight: 600, color: '#374151' }}
             title="Ticked from the Master for this article — change it for this order if needed">
             <input type="checkbox" checked={qa} onChange={e => setQa(e.target.checked)} /> QA
           </label>
-          <span style={{ color: '#6B7280' }}>then {qa ? 'QA → ' : ''}Packing → Dispatch (added automatically)</span>
-        </div>
-      )}
-      {offerMaster && selectedTemplateIdx >= 0 && (
-        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: '10px', color: '#374151', margin: '0 0 6px', cursor: 'pointer' }}>
-          <input type="checkbox" checked={saveToMaster} onChange={e => setSaveToMaster(e.target.checked)} />
-          Also save to Master for "{articleForMaster(order.article)}" (route{qa ? ' + QA' : ''})
-        </label>
-      )}
-
-      {showMachines && selectedRoute && (
-        <div style={{ background: '#F9FAFB', borderRadius: '6px', padding: '10px', border: '1px solid #E5E7EB' }}>
-          <div style={{ fontSize: '11px', fontWeight: 600, color: '#374151', marginBottom: '8px' }}>Machine Assignment:</div>
-          {selectedRoute.steps.filter((s: any) => MACHINE_REQUIRED.includes(s.processCode)).map((step: any) => {
-            const qtyKg = parseFloat(order.qtyKg || order.qty_kg) || 0
-            const smartMcn   = suggestMachine(step.processCode, qtyKg, order.article, db)
-            const smartLabel = smartMcn ? getMachineDisplayNameWithQty(smartMcn, db) : ''
-            const pair = machineInputs[step.processCode] || ['', '']
-
-            return (
-              <div key={step.processCode} style={{ marginBottom: '12px' }}>
-                <div style={{ fontSize: '11px', fontWeight: 700, color: '#1F2937', marginBottom: '4px' }}>
-                  {step.name || step.processCode}
-                </div>
-                {smartLabel && <div style={{ fontSize: '10px', color: '#10B981', marginBottom: '4px' }}>suggest: {smartLabel}</div>}
-
-                {/* which machine sections to list (several can be picked; none = all) */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: '6px' }}>
-                  {SECTIONS.map(sec => {
-                    const on = (sectionSel[step.processCode] || []).includes(sec)
-                    return (
-                      <button key={sec} type="button" onClick={() => toggleSection(step.processCode, sec)}
-                        style={{ padding: '2px 8px', fontSize: '10px', fontWeight: 600, borderRadius: 10, cursor: 'pointer',
-                          border: `1px solid ${on ? '#2563EB' : '#D1D5DB'}`, background: on ? '#DBEAFE' : '#fff', color: on ? '#1D4ED8' : '#6B7280' }}>
-                        {sec}
-                      </button>
-                    )
-                  })}
-                  {!(sectionSel[step.processCode] || []).length && <span style={{ fontSize: '10px', color: '#9CA3AF', alignSelf: 'center' }}>all machines</span>}
-                </div>
-
-                {/* Machine 1 */}
-                <div style={{ fontSize: '10px', color: '#6B7280', marginBottom: '2px' }}>Machine 1</div>
-                <input type="text" list={`m1-${order.id}-${step.processCode}`}
-                  value={pair[0]}
-                  onChange={e => setMachine(step.processCode, 0, e.target.value)}
-                  placeholder="Primary machine"
-                  style={{ width: '100%', padding: '5px 8px', fontSize: '11px', border: '1px solid #D1D5DB', borderRadius: '4px', marginBottom: '6px' }} />
-                <datalist id={`m1-${order.id}-${step.processCode}`}>
-                  {machinesFor(step.processCode).map((m: any) => <option key={m.id} value={m.name}>{m.name}{m.capacity ? ` (${m.capacity}kg)` : ''}</option>)}
-                </datalist>
-
-                {/* Machine 2 */}
-                <div style={{ fontSize: '10px', color: '#6B7280', marginBottom: '2px' }}>Machine 2 <span style={{ color: '#9CA3AF' }}>(optional)</span></div>
-                <input type="text" list={`m2-${order.id}-${step.processCode}`}
-                  value={pair[1]}
-                  onChange={e => setMachine(step.processCode, 1, e.target.value)}
-                  placeholder="Second machine (optional)"
-                  style={{ width: '100%', padding: '5px 8px', fontSize: '11px', border: '1px solid #D1D5DB', borderRadius: '4px',
-                    borderStyle: pair[1] ? 'solid' : 'dashed', opacity: pair[1] ? 1 : 0.7 }} />
-                <datalist id={`m2-${order.id}-${step.processCode}`}>
-                  {machinesFor(step.processCode).map((m: any) => <option key={m.id} value={m.name}>{m.name}{m.capacity ? ` (${m.capacity}kg)` : ''}</option>)}
-                </datalist>
-              </div>
-            )
-          })}
-          <button onClick={handleConfirm}
-            style={{ width: '100%', padding: '6px 12px', background: '#10B981', color: 'white', border: 'none', borderRadius: '4px', fontSize: '12px', fontWeight: 600, cursor: 'pointer', marginTop: '6px' }}>
-            {editMode ? '✓ Update Route & Machines' : '✓ Confirm Route & Machines'}
+          <span style={{ color: '#6B7280' }} title="Added automatically after the route picked here">then {qa ? 'QA → ' : ''}Packing → Dispatch</span>
+        </>)}
+        {offerMaster && selectedTemplateIdx >= 0 && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: '10px', color: '#374151', cursor: 'pointer' }}>
+            <input type="checkbox" checked={saveToMaster} onChange={e => setSaveToMaster(e.target.checked)} />
+            Also save to Master for "{articleForMaster(order.article)}" (route{qa ? ' + QA' : ''})
+          </label>
+        )}
+        {!showMachines && selectedTemplateIdx >= 0 && (
+          <button onClick={handleConfirm} title={editMode ? 'Update the route' : 'Confirm the route'} style={confirmBtnStyle}>
+            {editMode ? '✓ Update' : '✓ Confirm'}
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
-      {!showMachines && selectedTemplateIdx >= 0 && (
-        <button onClick={handleConfirm}
-          style={{ width: '100%', padding: '6px 12px', background: '#10B981', color: 'white', border: 'none', borderRadius: '4px', fontSize: '12px', fontWeight: 600, cursor: 'pointer', marginTop: '6px' }}>
-          {editMode ? '✓ Update Route' : '✓ Confirm Route'}
-        </button>
-      )}
+      {/* one line per process that needs a machine: machine 1 · machine 2 (optional) · suggestion · Confirm */}
+      {showMachines && selectedRoute && (() => {
+        const machineSteps = selectedRoute.steps.filter((s: any) => MACHINE_REQUIRED.includes(s.processCode))
+        return machineSteps.map((step: any, i: number) => {
+          const qtyKg = parseFloat(order.qtyKg || order.qty_kg) || 0
+          const smartMcn   = suggestMachine(step.processCode, qtyKg, order.article, db)
+          const smartRec   = smartMcn ? findMachine(db?.machines || [], smartMcn) : undefined
+          const pair = machineInputs[step.processCode] || ['', '']
+          const picker = (slot: 0 | 1) => (
+            <MachinePicker value={pair[slot]} onChange={v => setMachine(step.processCode, slot, v)}
+              machines={db?.machines || []} sections={sectionSel[step.processCode] || []} onToggleSection={sec => toggleSection(step.processCode, sec)}
+              suggested={smartRec?.name} placeholder={slot === 0 ? 'Pick machine' : '+ 2nd machine'} optional={slot === 1} />
+          )
+          return (
+            <div key={step.processCode} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 5 }}>
+              <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#1F2937', minWidth: 46 }}>{step.name || step.processCode}</span>
+              {picker(0)}
+              {picker(1)}
+              {/* the suggestion is never filled in by itself — one click uses it */}
+              {smartRec && !pair[0] && (
+                <button type="button" onClick={() => setMachine(step.processCode, 0, smartRec.name)} title="Suggested for this article and quantity — click to use it"
+                  style={{ padding: '3px 9px', fontSize: 11, fontWeight: 600, border: '1px solid #6EE7B7', background: '#ECFDF5', color: '#047857', borderRadius: 12, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                  Use {smartRec.name}{capText(smartRec) ? ` · ${capText(smartRec)}` : ''}
+                </button>
+              )}
+              {i === machineSteps.length - 1 && (
+                <button onClick={handleConfirm} title={editMode ? 'Update the route and machines' : 'Confirm the route and machines'} style={confirmBtnStyle}>
+                  {editMode ? '✓ Update' : '✓ Confirm'}
+                </button>
+              )}
+            </div>
+          )
+        })
+      })()}
     </div>
   )
+}
+
+const confirmBtnStyle: React.CSSProperties = {
+  marginLeft: 'auto', padding: '5px 12px', background: '#16A34A', color: 'white', border: '1px solid #16A34A',
+  borderRadius: 5, fontSize: 11, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap',
 }
