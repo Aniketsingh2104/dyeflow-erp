@@ -180,6 +180,17 @@ async function insertBatchProcesses(created: any[] | null | undefined, process_r
 }
 
 // POST /api/batches
+// An order on hold is locked: its batches can't be marked Done / Faulty on the FMS sheets
+async function heldBatchMsg(batchId: string): Promise<string> {
+  const { data: bs } = await dbSelect('batches', { id: `eq.${batchId}`, limit: '1' }, 'batch_id,status,order_id')
+  const b: any = bs?.[0]
+  if (!b) return ''
+  if (b.status === 'hold') return `${b.batch_id} is on hold — release it first.`
+  if (!b.order_id) return ''
+  const { data: os } = await dbSelect('orders', { id: `eq.${b.order_id}`, limit: '1' }, 'order_number,status')
+  return os?.[0]?.status === 'hold' ? `${b.batch_id} is on hold — release order ${os[0].order_number} first.` : ''
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json()
@@ -486,6 +497,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: false, error: 'batch_id and process_code required' }, { status: 400 })
       }
       if (!canWorkProcess(g.user!, process_code)) return noProcess(process_code)
+      { const held = await heldBatchMsg(batch_id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
       const r = await rpc<any>('df_process_done', { p_batch: batch_id, p_code: process_code })
       if (r.error) return rpcFail(r)
       await refreshOrderStatus(r.data?.order_id)   // keep orders.status in step (lib/orderStatus.ts)
@@ -499,6 +511,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: false, error: 'batch_id and process_code required' }, { status: 400 })
       }
       if (!canWorkProcess(g.user!, process_code)) return noProcess(process_code)
+      { const held = await heldBatchMsg(batch_id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
       const r = await rpc<any>('df_mark_faulty', {
         p_batch: batch_id, p_code: process_code, p_type: faulty_type || null,
         p_kg: faulty_kg !== undefined && faulty_kg !== '' && faulty_kg !== null ? Number(faulty_kg) : null,

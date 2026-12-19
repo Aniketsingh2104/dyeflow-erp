@@ -8,7 +8,7 @@ import { getUrgency } from '@/lib/dateUrgency'
 import { sameCode } from '@/lib/processCodes'
 import { getCollabInfo } from '@/lib/collab'
 
-export default function MobileFmsSheet({ processCode, rows, allBatches, saving, now, delay, canEdit, counts, search, setSearch,
+export default function MobileFmsSheet({ processCode, rows, allBatches, saving, now, delay, canEdit, allowFaulty = true, allowFob = true, counts, search, setSearch,
   onDone, onFaulty, onFob, onRollback, onRefresh, fmt }: {
   processCode: string
   rows: any[]
@@ -17,6 +17,8 @@ export default function MobileFmsSheet({ processCode, rows, allBatches, saving, 
   now: Date
   delay: (planned: string, actual: string, now: Date) => { text: string; late: boolean }
   canEdit: boolean
+  allowFaulty?: boolean   // Process Master ticks
+  allowFob?: boolean
   counts: { overdue: number; dueSoon: number }
   search: string; setSearch: (v: string) => void
   onDone: (row: any) => void
@@ -57,7 +59,7 @@ export default function MobileFmsSheet({ processCode, rows, allBatches, saving, 
       {list.map(row => {
         const isOpen = open === row.id
         const isDone = row.bpStatus === 'done', isFaulty = row.bpStatus === 'faulty', hasFob = row.hasFob
-        const anyDone = isDone || isFaulty || hasFob || row.status === 'reprocessed'
+        const anyDone = isDone || isFaulty || hasFob || row.status === 'reprocessed' || !!row.held   // a held order is locked
         const running = sameCode(row.current_process, processCode) && row.status === 'in-process' && !row.is_faulty
         const urg = row.bpStatus === 'pending' ? getUrgency(row.plannedDate).status : ''
         const d = delay(row.plannedDate, row.actualDate, now)
@@ -85,6 +87,7 @@ export default function MobileFmsSheet({ processCode, rows, allBatches, saving, 
                 {isDone ? <span style={pill('#DCFCE7', '#16A34A')}>✓ Done {row.actualDate ? fmt(row.actualDate) : ''}</span>
                   : isFaulty ? <span style={pill('#FEE2E2', '#DC2626')}>⚠ Faulty</span>
                   : hasFob ? <span style={pill('#F3E8FF', '#7C3AED')}>FOB sent</span>
+                  : row.held ? <span style={pill('#F3F4F6', '#6B7280')}>⏸ On hold</span>
                   : <span style={pill(urg === 'overdue' ? '#FEE2E2' : urg === 'due_soon' ? '#FEF3C7' : '#DBEAFE', urg === 'overdue' ? '#991B1B' : urg === 'due_soon' ? '#92400E' : '#1E40AF')}>
                       📅 {row.plannedDate ? fmt(row.plannedDate) : 'no date'}{urg === 'overdue' ? ' · missed' : urg === 'due_soon' ? ' · due soon' : ''}
                     </span>}
@@ -111,17 +114,17 @@ export default function MobileFmsSheet({ processCode, rows, allBatches, saving, 
                       style={{ ...btn, gridColumn: anyDone ? undefined : '1 / -1', background: isDone ? '#DCFCE7' : anyDone ? '#F3F4F6' : '#16A34A', color: isDone ? '#16A34A' : anyDone ? '#9CA3AF' : '#fff' }}>
                       {isDone ? '✓ Done' : '✓ Mark Done'}
                     </button>
-                    <button onClick={() => !anyDone && onFaulty(row)} disabled={anyDone || saving}
+                    {(allowFaulty || isFaulty) && <button onClick={() => !anyDone && onFaulty(row)} disabled={anyDone || saving}
                       style={{ ...btn, background: isFaulty ? '#FEE2E2' : 'var(--bg-primary)', color: anyDone && !isFaulty ? '#9CA3AF' : '#DC2626', border: `1px solid ${anyDone && !isFaulty ? '#E5E7EB' : '#DC2626'}` }}>
                       {isFaulty ? '⚠ Faulty' : '⚠ Faulty'}
-                    </button>
-                    <button onClick={() => !anyDone && onFob(row)} disabled={anyDone || saving}
+                    </button>}
+                    {(allowFob || hasFob) && <button onClick={() => !anyDone && onFob(row)} disabled={anyDone || saving}
                       style={{ ...btn, background: hasFob ? '#F3E8FF' : 'var(--bg-primary)', color: anyDone && !hasFob ? '#9CA3AF' : '#7C3AED', border: `1px solid ${anyDone && !hasFob ? '#E5E7EB' : '#7C3AED'}` }}>
                       {hasFob ? '✓ FOB' : '+ FOB'}
-                    </button>
+                    </button>}
                     {running && !anyDone && (
                       <button onClick={() => onRollback(row)} disabled={saving} style={{ ...btn, gridColumn: '1 / -1', background: 'var(--bg-primary)', color: '#DC2626', border: '1px solid #DC2626' }}>
-                        ↩ Roll back to previous process
+                        ↩ Send back to previous process
                       </button>
                     )}
                   </div>
