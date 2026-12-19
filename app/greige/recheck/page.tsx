@@ -1,6 +1,7 @@
 'use client'
 // Greige Recheck — entries where lots have been rechecked/rejected
 import { useEffect, useState, useCallback } from 'react'
+import SupervisorRechecks from '@/components/SupervisorRechecks'
 
 async function greigeApi(params?: Record<string, string>) {
   const qs = params ? '?' + new URLSearchParams(params).toString() : ''
@@ -83,6 +84,10 @@ export default function GreigeRecheckPage() {
           border: '1px solid var(--success)', borderRadius: 8, padding: '8px 14px',
           marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>
       )}
+
+      {/* rechecks a supervisor asked for on an order (tick on the supervisor page) */}
+      <SupervisorRechecks kind="greige" />
+      <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>Lots marked for recheck</div>
 
       {entries.length === 0 ? (
         <div style={{ textAlign: 'center', padding: 60, color: 'var(--success)', fontSize: 15, fontWeight: 600 }}>

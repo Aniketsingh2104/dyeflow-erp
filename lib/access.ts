@@ -115,6 +115,9 @@ export const POLICY: Record<string, Record<string, Rule>> = {
     delete: 'admin',
   },
   'repair-assign': { GET: 'staff', POST: { edit: ['/supervisor', '/repairing-order'] } },
+  // Lab / Greige recheck asked from the supervisor page; answered on the Lab / Greige recheck pages
+  rechecks: { GET: 'staff', ask: { edit: ['/supervisor'] }, withdraw: { edit: ['/supervisor'] }, receive: { edit: ['/supervisor'] },
+    answer: { edit: ['/lab', '/greige'] } },
   greige:  { GET: 'staff', POST: { edit: ['/greige'] } },
   // Greige Open: sent from the First Process page · Done on its own page · undo = admin
   // 🧹 machine cleaning log (machine sheet banner) · undo = admin

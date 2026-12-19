@@ -157,6 +157,32 @@ export async function GET(req: NextRequest) {
   if (repairs.length) notes.push({ id: 'repair', type: 'repair', urgent: false,
     title: `${repairs.length} Repairing Order${repairs.length > 1 ? 's' : ''} Pending`, body: 'Waiting to be split / assigned', link: '/repairing-order' })
 
+  // ⑥b Lab / Greige rechecks asked from the supervisor page (section49):
+  //     waiting → users of the Lab / Greige pages · answered in the last day → users of the supervisor pages
+  if (me && factory) {
+    try {
+      const { data: rcs } = await dbSelect<any>('order_rechecks', { status: 'in.(open,fail,done)', order: 'asked_at.desc', limit: '300' }, 'id,order_id,kind,status,result,answered_at')
+      const ord = new Map(orders.map((o: any) => [o.id, o]))
+      const no = (r: any) => ord.get(r.order_id)?.order_number || 'order'
+      for (const [kind, page, link, name] of [['lab', '/lab', '/lab/inhouse-recheck', 'Lab'], ['greige', '/greige', '/greige/recheck', 'Greige']] as const) {
+        const open = (rcs || []).filter((r: any) => r.kind === kind && r.status === 'open')
+        if (open.length && hasPage(me, [page], 'view')) notes.push({ id: `recheck-${kind}-${open.length}-${open[0].id}`, type: kind === 'lab' ? 'lab' : 'inbox', urgent: true,
+          title: `${open.length} ${name} recheck${open.length > 1 ? 's' : ''} asked by supervisors`, body: list(open.map(no)), link })
+      }
+      if (hasPage(me, ['/supervisor'], 'view')) {
+        const since = new Date(Date.now() - 86400000).toISOString()
+        for (const r of (rcs || []).filter((r: any) => r.status !== 'open' && r.answered_at && r.answered_at > since).slice(0, 10)) {
+          const o: any = ord.get(r.order_id)
+          if (!o) continue
+          const bad = r.status === 'fail'
+          notes.push({ id: `recheck-ans-${r.id}-${r.status}`, type: bad ? 'hold' : 'inbox', urgent: bad,
+            title: `${r.kind === 'lab' ? 'Lab recheck done' : bad ? 'Greige recheck FAILED' : 'Greige recheck OK'} — ${o.order_number}`,
+            body: [o.supervisors?.name, r.result].filter(Boolean).join(' · '), link: o.supervisor_id ? `/supervisor/${o.supervisor_id}` : '/supervisor' })
+        }
+      }
+    } catch { /* table not made yet (section49) */ }
+  }
+
   // ⑦ Leave Requests: covering today · waiting for approval · my request decided (last 2 days)
   if (me && !me.isParty) {
     for (const c of me.covering || []) notes.push({ id: `cover-${c.leave_id}`, type: 'leave', urgent: false,

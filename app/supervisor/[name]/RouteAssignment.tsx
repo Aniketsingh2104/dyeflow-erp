@@ -350,7 +350,7 @@ export default function RouteAssignment({ order, onUpdate, startEdit }: RouteAss
   const handleConfirm = async () => {
     if (selectedTemplateIdx < 0) { alert('Please select a process route'); return }
     if (isSupervisorOrderLabRecheckBlocked(order)) {
-      alert('Lab Recheck is pending. Tick Lab Receive to enable.')
+      alert(order.recheckBlock || 'Lab Recheck is pending. Tick Lab Receive to enable.')
       return
     }
     const rt = routeOptions[selectedTemplateIdx]
@@ -495,7 +495,7 @@ export default function RouteAssignment({ order, onUpdate, startEdit }: RouteAss
   if (isSupervisorOrderLabRecheckBlocked(order)) {
     return (
       <div style={{ background: '#FEF3C7', border: '1px solid #F59E0B', color: '#92400E', borderRadius: '6px', padding: '10px', fontSize: '12px', fontWeight: 600 }}>
-        {order.inHouseLabRecheckDone ? 'InHouse Lab Recheck done. Tick Lab Receive to enable.' : 'Lab Recheck pending. Process and machine stopped.'}
+        🔒 {order.recheckBlock || (order.inHouseLabRecheckDone ? 'InHouse Lab Recheck done. Tick Lab Receive to enable.' : 'Lab Recheck pending. Process and machine stopped.')}
       </div>
     )
   }

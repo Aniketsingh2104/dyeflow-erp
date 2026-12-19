@@ -106,7 +106,8 @@ export function getDefaultRouteTemplateIdx(article: string, db: any): number {
 // Check if order's lab recheck is blocking
 export function isSupervisorOrderLabRecheckBlocked(order: any): boolean {
   // If lab recheck is required but not received, block
-  if (order.labRecheck && !order.labReceive) {
+  // recheckBlock: the supervisor page's own message (Lab / Greige recheck waiting or failed)
+  if (order.recheckBlock || (order.labRecheck && !order.labReceive)) {
     return true
   }
   return false

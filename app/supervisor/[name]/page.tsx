@@ -36,6 +36,11 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
   const [fullSupervisorName, setFullSupervisorName] = useState('')
   const [supNotFound, setSupNotFound] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)   // order whose confirmed route is being edited
+  // latest Lab / Greige recheck of each order: '<order id>:lab' / '<order id>:greige'
+  const [rechecks, setRechecks] = useState<Record<string, any>>({})
+  const [askRecheck, setAskRecheck] = useState<{ order: any; kind: 'lab' | 'greige' } | null>(null)
+  const [askReason, setAskReason] = useState('')
+  const [askSaving, setAskSaving] = useState(false)
 
   // Repair Queue modals
   const [repairSplitModal,    setRepairSplitModal]    = useState<any>(null)
@@ -70,12 +75,16 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
       setSupervisorsList(supervisors)
 
       const j = (url: string) => fetch(url, { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] }))
-      const [ordersRes, batchRes, repairApiRes, machListRes] = await Promise.all([
+      const [ordersRes, batchRes, repairApiRes, machListRes, recheckRes] = await Promise.all([
         j(`/api/orders?supervisor_id=${resolvedId}`),
         j('/api/batches?fields=light'),          // where each order's batches are (Status column, route lock)
         j('/api/repair-assign'),
         j('/api/machines'),
+        j('/api/rechecks'),
       ])
+      const rc: Record<string, any> = {}
+      for (const r of (recheckRes.data || []) as any[]) { const k = r.order_id + ':' + r.kind; if (!rc[k]) rc[k] = r }   // newest first
+      setRechecks(rc)
 
       const mappedOrders = (ordersRes.data || []).map((o: any) => ({
         ...o,
@@ -132,24 +141,47 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
   }
   useAutoRefresh(() => loadData())   // Factory Settings interval, plus when the tab comes back
 
-  // a tick is shown straight away and saved; the page is not loaded again
+  // The three ticks go through /api/rechecks:
+  //   Lab recheck / Greige recheck ticked → a box asks why, and the recheck is sent to the Lab / Greige page
+  //   unticked → the recheck is taken back (only while it is not answered)
+  //   Lab receive → ticked by hand here, or by the Lab when it finishes the recheck
+  const recheckPost = async (body: any) => {
+    const res = await fetch('/api/rechecks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!res.ok) { alert('Not saved: ' + (res.error || 'unknown error')); return false }
+    await loadData()
+    return true
+  }
   const toggleCheck = async (orderId: string, field: string, checked: boolean) => {
-    const fieldMap: any = { labRecheck: 'lab_recheck', labReceive: 'lab_receive', greigeCheck: 'greige_check' }
-    const timeFieldMap: any = { labRecheck: 'lab_recheck_at', labReceive: 'lab_receive_at', greigeCheck: 'greige_check_at' }
-    if (!fieldMap[field]) return
-    const at = checked ? new Date().toISOString() : null
-    const before = orders.find(o => o.id === orderId)
-    const put = (on: boolean, t: any) => setOrders((prev: any[]) => prev.map(o => o.id === orderId
-      ? { ...o, [field]: on, [field + 'At']: t, [fieldMap[field]]: on, [timeFieldMap[field]]: t } : o))
-    put(checked, at)
-    const res = await fetch('/api/orders', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'update', id: orderId, [fieldMap[field]]: checked, [timeFieldMap[field]]: at })
-    }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
-    if (!res.ok) {
-      put(!!before?.[field], before?.[field + 'At'] || null)     // not saved → the tick goes back
-      alert('Could not save the tick: ' + (res.error || 'unknown error'))
-    }
+    const o = orders.find(x => x.id === orderId)
+    if (!o) return
+    if (field === 'labReceive') { await recheckPost({ action: 'receive', order_id: orderId, on: checked }); return }
+    const kind = field === 'labRecheck' ? 'lab' : field === 'greigeCheck' ? 'greige' : ''
+    if (!kind) return
+    if (checked) { setAskReason(''); setAskRecheck({ order: o, kind }); return }
+    const rc = rechecks[orderId + ':' + kind]
+    const name = kind === 'lab' ? 'The Lab' : 'Greige'
+    if (rc?.status === 'done') { alert(`${name} has already answered this recheck — the tick stays.`); return }
+    let note = ''
+    if (rc?.status === 'fail') { note = (prompt('Greige answered Fail. Why is the recheck removed?') || '').trim(); if (!note) return }
+    else if (!confirm(`Remove the ${kind === 'lab' ? 'Lab' : 'Greige'} recheck on ${o.orderNumber}?`)) return
+    await recheckPost({ action: 'withdraw', order_id: orderId, kind, note })
+  }
+  const sendRecheck = async () => {
+    if (!askRecheck) return
+    if (!askReason.trim()) { alert('Write why the recheck is needed.'); return }
+    setAskSaving(true)
+    try {
+      if (await recheckPost({ action: 'ask', order_id: askRecheck.order.id, kind: askRecheck.kind, reason: askReason.trim() })) setAskRecheck(null)
+    } finally { setAskSaving(false) }
+  }
+  // why this order's route box is closed ('' = open)
+  const blockOf = (o: any): string => {
+    const g = rechecks[o.id + ':greige']
+    if (o.labRecheck && !o.labReceive) return 'Lab recheck pending — the route opens when the Lab answers'
+    if (o.greigeCheck && g?.status === 'open') return 'Greige recheck pending — the route opens when Greige answers'
+    if (o.greigeCheck && g?.status === 'fail') return 'Greige recheck failed — opens when Greige marks it OK'
+    return ''
   }
 
   const formatDateTime = (dateStr: string) => {
@@ -253,7 +285,7 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
   const color = supColor(fullSupervisorName, supervisorsList.map((s: any) => s.name))
 
   // Orders that still need the supervisor: everything except done / cancelled
-  const inboxOrders = useMemo(() => orders.filter(o => o.status !== 'done' && o.status !== 'cancelled'), [orders])
+  const inboxOrders = useMemo(() => orders.filter(o => o.status !== 'done' && o.status !== 'cancelled').map(o => ({ ...o, recheckBlock: blockOf(o) })), [orders, rechecks])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // where each order stands — for the tabs and the Status column
   const info = useMemo(() => {
@@ -276,7 +308,9 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
           : `split into ${n} batch${s} — not sent yet`
       }
       else if (o.supervisorConfirmed) { stage = 'tosplit'; label = 'Waiting to split'; line = 'route confirmed — no batches yet' }
-      else { stage = 'toconfirm'; label = 'To confirm'; line = 'route and machine not picked' }
+      else { stage = 'toconfirm'; label = 'To confirm'
+        line = !o.recheckBlock ? 'route and machine not picked' : o.recheckBlock.startsWith('Lab') ? 'waiting for Lab recheck'
+          : o.recheckBlock.includes('failed') ? 'Greige recheck failed' : 'waiting for Greige recheck' }
       m[o.id] = { stage, label, line, lock }
     }
     return m
@@ -305,6 +339,32 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
   }
 
   const modals = (<>
+      {/* Ask the Lab / Greige to recheck (a tick was clicked) */}
+      {askRecheck && (
+        <div className="modal-overlay" onClick={() => !askSaving && setAskRecheck(null)}>
+          <div className="modal" style={{ maxWidth: 440 }} onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <span className="modal-title">Ask {askRecheck.kind === 'lab' ? 'the Lab' : 'Greige'} to recheck — {askRecheck.order.orderNumber}</span>
+              <button className="small" onClick={() => setAskRecheck(null)}>✕</button>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
+              {[askRecheck.order.party, askRecheck.order.color, askRecheck.kind === 'lab' ? `Lab no. ${askRecheck.order.labNo || '-'}` : `Lot ${askRecheck.order.lotNo || '-'}`, `${askRecheck.order.qtyKg ?? '-'} kg`].filter(Boolean).join(' · ')}
+            </div>
+            <div className="form-group" style={{ marginBottom: 12 }}>
+              <label>Why? ({askRecheck.kind === 'lab' ? 'the Lab' : 'Greige'} sees this)</label>
+              <textarea autoFocus rows={3} value={askReason} onChange={e => setAskReason(e.target.value)} style={{ width: '100%' }} />
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 10 }}>
+              It shows on {askRecheck.kind === 'lab' ? 'Lab → InHouse Recheck' : 'Greige → Greige Recheck'}. Until it is answered, this order's route can't be confirmed.
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="primary" onClick={sendRecheck} disabled={askSaving}>{askSaving ? 'Sending…' : `Send to ${askRecheck.kind === 'lab' ? 'Lab' : 'Greige'}`}</button>
+              <button onClick={() => setAskRecheck(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Repair toast */}
       {repairToast && (
         <div style={{ position:'fixed', bottom:24, right:24, zIndex:9999,
@@ -448,12 +508,26 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
   const nil = <span className="ord-nil">—</span>
   const txt = (v: any) => (v === null || v === undefined || v === '') ? nil : v
 
+  // the small line under a tick: where its recheck stands  → [text, colour, hover text]
+  const rcNote = (o: any, field: string): [string, string, string] | null => {
+    const lab = rechecks[o.id + ':lab'], gr = rechecks[o.id + ':greige']
+    if (field === 'labRecheck' && o.labRecheck && lab)
+      return lab.status === 'open' ? ['waiting for Lab', '#B45309', lab.reason || ''] : lab.status === 'done' ? ['✓ Lab done', '#047857', lab.result || ''] : null
+    if (field === 'labReceive' && o.labReceive && lab?.status === 'done' && lab.result !== 'Received by the supervisor')
+      return ['auto · by Lab', '#047857', lab.result || '']
+    if (field === 'greigeCheck' && o.greigeCheck && gr)
+      return gr.status === 'open' ? ['waiting for Greige', '#B45309', gr.reason || '']
+        : gr.status === 'fail' ? ['✗ Fail ' + shortDT(gr.answered_at).slice(6), '#DC2626', gr.result || '']
+        : gr.status === 'done' ? ['✓ Greige OK', '#047857', gr.result || ''] : null
+    return null
+  }
   const tick = (field: 'labRecheck' | 'labReceive' | 'greigeCheck') => (o: any) => (
     <div style={{ textAlign: 'center' }}>
       {canEdit
         ? <input type="checkbox" checked={!!o[field]} onChange={e => toggleCheck(o.id, field, e.target.checked)} style={{ width: 16, height: 16, cursor: 'pointer', accentColor: color }} />
         : (o[field] ? <b style={{ color: '#16A34A' }}>✓</b> : nil)}
       {o[field] && o[field + 'At'] && <div className="ord-tiny" style={{ whiteSpace: 'nowrap' }} title={formatDateTime(o[field + 'At'])}>{shortDT(o[field + 'At'])}</div>}
+      {(() => { const n = rcNote(o, field); return n && <div title={n[2] || ''} style={{ fontSize: 10, fontWeight: 700, color: n[1], whiteSpace: 'nowrap' }}>{n[0]}</div> })()}
     </div>
   )
   const tickText = (field: string) => (o: any) => o[field] ? 'yes ' + formatDateTime(o[field + 'At']) : 'no'
@@ -510,7 +584,11 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
     { key: 'labReceiveAt', label: 'Lab receive time', width: 130, hidden: true, text: o => formatDateTime(o.labReceiveAt), render: o => o.labReceiveAt ? formatDateTime(o.labReceiveAt) : nil },
     { key: 'greigeCheck', label: 'Greige recheck', width: 116, text: tickText('greigeCheck'), render: tick('greigeCheck') },
     { key: 'greigeCheckAt', label: 'Greige recheck time', width: 130, hidden: true, text: o => formatDateTime(o.greigeCheckAt), render: o => o.greigeCheckAt ? formatDateTime(o.greigeCheckAt) : nil },
-    { key: 'greigeRecheckFailReason', label: 'Greige check remark', width: 200, hidden: true, render: o => txt(o.greigeRecheckFailReason) },
+    { key: 'greigeRecheckFailReason', label: 'Greige check remark', width: 200, hidden: true,
+      text: o => o.greigeRecheckFailReason || rechecks[o.id + ':greige']?.result || '',
+      render: o => { const g = rechecks[o.id + ':greige']
+        if (o.greigeRecheckFailReason) return <div><span style={{ color: '#DC2626', fontWeight: 600 }}>{o.greigeRecheckFailReason}</span>{g?.status === 'fail' && <div className="ord-tiny">Greige · {shortDT(g.answered_at)}</div>}</div>
+        return o.greigeCheck && g?.status === 'done' && g.result ? <div>{g.result}<div className="ord-tiny">Greige OK · {shortDT(g.answered_at)}</div></div> : nil } },
     { key: 'routeMachine', label: 'Route & machines', width: 600, text: o => `${routeOf(o).join('/')} ${machinesOf(o).join(' ')}`, render: routeCell },
     { key: 'dispatch', label: 'Dispatch', width: 110, text: o => ddmmyyyy(o.planned_dates?.Dispatch),
       render: o => { const d = ddmmyyyy(o.planned_dates?.Dispatch)

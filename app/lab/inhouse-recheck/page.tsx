@@ -5,6 +5,7 @@ import { labApi, labPost, fmtDateTime, LabRefresh } from '../_shared'
 import LabHeader from '@/components/lab/LabHeader'
 import { RequestLink, IndentLink } from '../_panel'
 import LabBar, { useLabBar } from '@/components/LabBar'
+import SupervisorRechecks from '@/components/SupervisorRechecks'
 
 export default function InhouseRecheckPage() {
   const [requests, setRequests] = useState<any[]>([])
@@ -40,6 +41,9 @@ export default function InhouseRecheckPage() {
       <LabHeader title="InHouse Recheck" />
       <LabBar bar={bar} view={view} name="InHouse Recheck" />
       <LabRefresh load={() => load(true)} />
+      {/* rechecks a supervisor asked for on an order (tick on the supervisor page) */}
+      <SupervisorRechecks kind="lab" />
+      <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>Lab recheck requests</div>
       <div className="lab-table-wrap" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
         borderRadius: 10, overflow: 'auto' }}>
         {requests.length === 0 ? (
