@@ -1,37 +1,42 @@
 'use client'
-
+// A supervisor's page: the orders given to this supervisor, by what is still
+// to do (To confirm · Waiting to split · In production · On hold), and the
+// Repair Queue (repair batches that need a new route + machine).
 import { SubProdCell } from '@/components/SubProd'
-import { use, useEffect, useState, useMemo, useCallback } from 'react'
-import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
+import React, { use, useEffect, useState, useMemo, useRef } from 'react'
+import { useAutoRefresh } from '@/components/useAutoRefresh'
 import { useRouter } from 'next/navigation'
 import RouteAssignment from './RouteAssignment'
-import ColumnSettingsModal from './ColumnSettingsModal'
-import { ColumnConfig, DEFAULT_COLUMNS, loadColumnConfig, saveColumnConfig, resetColumnConfig } from './column-config'
 import { useSupervisorFilter } from '@/lib/permissions'
 import { AccessDenied } from '@/lib/AccessDenied'
 import { useIsMobile } from '@/lib/useIsMobile'
 import MobileSupervisorSheet from '@/components/MobileSupervisorSheet'
+import RecordGrid, { RGCol, useProcessNames, rgBtn } from '@/components/RecordGrid'
+import { usePageEdit } from '@/components/PageGuard'
+import { supColor } from '@/lib/supervisorColors'
+
+type Stage = 'toconfirm' | 'tosplit' | 'inprod' | 'hold'
+const GONE = ['reprocessed', 'written-off', 'cancelled']   // batches that no longer count for the order
 
 export default function SupervisorDetailPage({ params }: { params: Promise<{ name: string }> }) {
   const { name: supervisorSlug } = use(params)
   const router = useRouter()
   const supervisorFilter = useSupervisorFilter()
+  const { canEdit } = usePageEdit()
+  const procNames = useProcessNames()
   // supervisorSlug is either a supervisor ID (new) or a name slug (legacy)
   const decodedSlug = decodeURIComponent(supervisorSlug)
-  
-  const [activeTab, setActiveTab] = useState('inbox')
-  const [orders, setOrders] = useState<any[]>([])  
+
+  const [tab, setTab] = useState('all')
+  const firstLoad = useRef(true)
+  const [mobileTab, setMobileTab] = useState('inbox')
+  const [orders, setOrders] = useState<any[]>([])
+  const [batchesByOrder, setBatchesByOrder] = useState<Record<string, any[]>>({})
   const [faultyBatches, setFaultyBatches] = useState<any[]>([])
   const [fullSupervisorName, setFullSupervisorName] = useState('')
   const [supNotFound, setSupNotFound] = useState(false)
-  const [stats, setStats] = useState({ inbox: 0, faulty: 0 })
-  const [currentPage, setCurrentPage] = useState(1)
-  const [itemsPerPage] = useState(50)
-  const [columns, setColumns] = useState<ColumnConfig[]>(DEFAULT_COLUMNS)
-  const [showColumnSettings, setShowColumnSettings] = useState(false)
-  const [resizing, setResizing] = useState<{ columnId: string; startX: number; startWidth: number } | null>(null)
-  const [filters, setFilters] = useState<{ [key: string]: string }>({})
-  
+  const [editing, setEditing] = useState<string | null>(null)   // order whose confirmed route is being edited
+
   // Repair Queue modals
   const [repairSplitModal,    setRepairSplitModal]    = useState<any>(null)
   const [repairSplitParts,    setRepairSplitParts]    = useState<any[]>([])
@@ -43,47 +48,11 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
   const [supervisorsList,     setSupervisorsList]     = useState<any[]>([])
   const [machinesList,        setMachinesList]        = useState<any[]>([])
 
-  useEffect(() => { loadData() }, [decodedSlug]) // loadData is async, the effect just fires it
+  useEffect(() => { firstLoad.current = true; loadData() }, [decodedSlug]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    if (decodedSlug) {
-      const savedColumns = loadColumnConfig(decodedSlug)
-      setColumns(savedColumns)
-    }
-  }, [decodedSlug])
-
-  useEffect(() => { setCurrentPage(1) }, [activeTab, filters])
-
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!resizing) return
-      const diff = e.pageX - resizing.startX
-      const newWidth = Math.max(50, resizing.startWidth + diff)
-      setColumns(prev => prev.map(col =>
-        col.id === resizing.columnId ? { ...col, width: newWidth } : col
-      ))
-    }
-    const handleMouseUp = () => {
-      if (resizing) saveColumnConfig(decodedSlug, columns)
-      setResizing(null)
-    }
-    if (resizing) {
-      document.addEventListener('mousemove', handleMouseMove)
-      document.addEventListener('mouseup', handleMouseUp)
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-    }
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove)
-      document.removeEventListener('mouseup', handleMouseUp)
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-    }
-  }, [resizing, columns, decodedSlug])
+  const isHold = (o: any) => o.status === 'hold' || o.holdApproval === 'Hold'
 
   const loadData = async () => {
-    let resolvedName = decodedSlug
-    let resolvedId   = decodedSlug
     try {
       // Resolve supervisor name/id
       const supRes = await fetch('/api/supervisors', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ ok: false }))
@@ -96,14 +65,17 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
         || supervisors.find((s: any) => String(s.name || '').trim().toLowerCase() === want)
       if (!sup) { setSupNotFound(true); setFullSupervisorName(decodedSlug); return }
       setSupNotFound(false)
-      resolvedName = sup.name; resolvedId = sup.id
+      const resolvedName = sup.name, resolvedId = sup.id
       setFullSupervisorName(resolvedName)
+      setSupervisorsList(supervisors)
 
-      // Fetch orders from Supabase
-      const ordersRes = await fetch(
-        `/api/orders?supervisor_id=${resolvedId}`,
-        { cache: 'no-store' }
-      ).then(r => r.json())
+      const j = (url: string) => fetch(url, { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] }))
+      const [ordersRes, batchRes, repairApiRes, machListRes] = await Promise.all([
+        j(`/api/orders?supervisor_id=${resolvedId}`),
+        j('/api/batches?fields=light'),          // where each order's batches are (Status column, route lock)
+        j('/api/repair-assign'),
+        j('/api/machines'),
+      ])
 
       const mappedOrders = (ordersRes.data || []).map((o: any) => ({
         ...o,
@@ -132,75 +104,52 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
         greigeCheckAt:       o.greige_check_at,
         greigeRecheckFailReason: o.greige_recheck_fail_reason,
       }))
-
       setOrders(mappedOrders)
-      const inbox = mappedOrders.filter((o: any) =>
-        o.status !== 'done' && o.status !== 'cancelled'
-      ).length
-
-      // Repair batches — ONLY batches from repairing_orders with status='pending'
-      // These need supervisor to assign process route + machine
-      const repairApiRes = await fetch('/api/repair-assign', { cache: 'no-store' })
-        .then(r => r.json()).catch(() => ({ data: [] }))
-
-      // Load supervisors and machines for repair modals
-      const [supListRes, machListRes] = await Promise.all([
-        fetch('/api/supervisors', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
-        fetch('/api/machines',    { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
-      ])
-      setSupervisorsList(supListRes.data || [])
       setMachinesList(machListRes.data || [])
 
-      // Show ALL repair batches — both unassigned (repairing) and assigned (pending/In Repair)
-      const allRepairs: any[] = (repairApiRes.data || []).filter((r: any) => {
-        const isMyOrder = mappedOrders.some((o: any) => o.id === r.order_id)
-        const isMyBatch = r.supervisor_id === resolvedId
-        return isMyOrder || isMyBatch
-      })
+      const mine = new Set(mappedOrders.map((o: any) => o.id))
+      const byOrder: Record<string, any[]> = {}
+      for (const b of (batchRes.data || []) as any[]) {
+        if (!mine.has(b.order_id) || GONE.includes(b.status)) continue
+        ;(byOrder[b.order_id] ||= []).push(b)
+      }
+      setBatchesByOrder(byOrder)
+
+      // Repair batches of this supervisor: to assign (pending) and assigned, waiting to be split (In Repair)
+      const allRepairs: any[] = (repairApiRes.data || []).filter((r: any) => mine.has(r.order_id) || r.supervisor_id === resolvedId)
       setFaultyBatches(allRepairs)
-      setStats({ inbox, faulty: allRepairs.length })
+
+      // first load: open on what needs this supervisor
+      if (firstLoad.current) {
+        firstLoad.current = false
+        const live = mappedOrders.filter((o: any) => o.status !== 'done' && o.status !== 'cancelled')
+        const toConfirm = live.some((o: any) => !isHold(o) && !(byOrder[o.id] || []).length && !o.supervisorConfirmed)
+        setTab(toConfirm ? 'toconfirm' : allRepairs.some((r: any) => r.ro_status !== 'In Repair') ? 'repair' : 'all')
+      }
     } catch (err) {
       console.error('loadData error:', err)
     }
   }
   useAutoRefresh(() => loadData())   // Factory Settings interval, plus when the tab comes back
 
-  const handleFilterChange = (columnId: string, value: string) => {
-    setFilters(prev => ({ ...prev, [columnId]: value }))
-  }
-
-  const applyFilters = (data: any[]) => {
-    let filtered = [...data]
-    Object.keys(filters).forEach(key => {
-      const filterValue = filters[key].toLowerCase().trim()
-      if (filterValue) {
-        filtered = filtered.filter(item =>
-          String(key === 'timestamp' ? formatDateTime(item[key]) : (item[key] || '')).toLowerCase().includes(filterValue)
-        )
-      }
-    })
-    return filtered
-  }
-
+  // a tick is shown straight away and saved; the page is not loaded again
   const toggleCheck = async (orderId: string, field: string, checked: boolean) => {
-    // Map camelCase field to DB column
-    const fieldMap: any = {
-      labRecheck: 'lab_recheck', labReceive: 'lab_receive', greigeCheck: 'greige_check'
-    }
-    const timeFieldMap: any = {
-      labRecheck: 'lab_recheck_at', labReceive: 'lab_receive_at', greigeCheck: 'greige_check_at'
-    }
-    const patch: any = {}
-    if (fieldMap[field]) patch[fieldMap[field]] = checked
-    if (timeFieldMap[field]) patch[timeFieldMap[field]] = checked ? new Date().toISOString() : null
-    // show the tick straight away, then save (saved in orders.lab_recheck / lab_receive / greige_check)
-    setOrders((prev: any[]) => prev.map(o => o.id === orderId ? { ...o, [field]: checked, [field + 'At']: patch[timeFieldMap[field]] } : o))
+    const fieldMap: any = { labRecheck: 'lab_recheck', labReceive: 'lab_receive', greigeCheck: 'greige_check' }
+    const timeFieldMap: any = { labRecheck: 'lab_recheck_at', labReceive: 'lab_receive_at', greigeCheck: 'greige_check_at' }
+    if (!fieldMap[field]) return
+    const at = checked ? new Date().toISOString() : null
+    const before = orders.find(o => o.id === orderId)
+    const put = (on: boolean, t: any) => setOrders((prev: any[]) => prev.map(o => o.id === orderId
+      ? { ...o, [field]: on, [field + 'At']: t, [fieldMap[field]]: on, [timeFieldMap[field]]: t } : o))
+    put(checked, at)
     const res = await fetch('/api/orders', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'update', id: orderId, ...patch })
+      body: JSON.stringify({ action: 'update', id: orderId, [fieldMap[field]]: checked, [timeFieldMap[field]]: at })
     }).then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
-    if (!res.ok) alert('Could not save the tick: ' + (res.error || 'unknown error'))
-    loadData()
+    if (!res.ok) {
+      put(!!before?.[field], before?.[field + 'At'] || null)     // not saved → the tick goes back
+      alert('Could not save the tick: ' + (res.error || 'unknown error'))
+    }
   }
 
   const formatDateTime = (dateStr: string) => {
@@ -213,25 +162,8 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
     const minutes = String(date.getMinutes()).padStart(2, '0')
     return `${day}/${month}/${year} ${hours}:${minutes}`
   }
-
-  const handleSaveColumns = (newColumns: ColumnConfig[]) => {
-    setColumns(newColumns)
-    saveColumnConfig(decodedSlug, newColumns)
-  }
-
-  const handleResetColumns = () => {
-    const defaultCols = resetColumnConfig(decodedSlug)
-    setColumns(defaultCols)
-  }
-
-  const getVisibleColumns = () => columns.filter(c => c.visible)
-
-  const startResize = (columnId: string, e: React.MouseEvent) => {
-    e.preventDefault()
-    const col = columns.find(c => c.id === columnId)
-    if (!col) return
-    setResizing({ columnId, startX: e.pageX, startWidth: col.width })
-  }
+  const shortDT = (d: string) => { const s = formatDateTime(d); return s === '-' ? '' : s.slice(0, 5) + ' ' + s.slice(11) }
+  const ddmmyyyy = (iso: any) => { const s = String(iso || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s.slice(8)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : '' }
 
   // ── Repair toast ─────────────────────────────────────────────────────────
   const showRepairToast = (msg: string) => {
@@ -239,13 +171,9 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
     setTimeout(() => setRepairToast(''), 3500)
   }
 
-  // ── Generate split batch ID for repair batches ────────────────────────────
   // DYE26-0001-B1-R → DYE26-0001-B1-R-S1, DYE26-0001-B1-R-S2...
-  const getRepairSplitId = (baseBatchId: string, splitIdx: number) => {
-    return `${baseBatchId}-S${splitIdx}`  // matches server numbering (part 2 → -S1)
-  }
+  const getRepairSplitId = (baseBatchId: string, splitIdx: number) => `${baseBatchId}-S${splitIdx}`  // matches server numbering (part 2 → -S1)
 
-  // ── Open split modal for repair batch ────────────────────────────────────
   const openRepairSplitModal = (batch: any) => {
     const totalKg  = parseFloat(batch.kg)  || 0
     const totalMtr = parseFloat(batch.qty_mtr) || 0
@@ -321,161 +249,42 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
     } finally { setRepairSaving(false) }
   }
 
-  const getSupervisorColor = (): string => {
-    const colors: any = {
-      'kundan': '#EF4444', 'gyaneshwar': '#3B82F6', 'nandlal': '#10B981',
-      'urvesh': '#F59E0B', 'jitesh': '#8B5CF6', 'arpit': '#EC4899'
+  // the same colour as this supervisor's card on the Supervisors page
+  const color = supColor(fullSupervisorName, supervisorsList.map((s: any) => s.name))
+
+  // Orders that still need the supervisor: everything except done / cancelled
+  const inboxOrders = useMemo(() => orders.filter(o => o.status !== 'done' && o.status !== 'cancelled'), [orders])
+
+  // where each order stands — for the tabs and the Status column
+  const info = useMemo(() => {
+    const m: Record<string, { stage: Stage; label: string; line: string; lock: string }> = {}
+    for (const o of inboxOrders) {
+      const bs = batchesByOrder[o.id] || []
+      const done = bs.filter(b => b.is_done || b.status === 'done')
+      const running = bs.filter(b => !done.includes(b) && b.current_process)
+      const first = done[0] || bs.find(b => b.status === 'in-process' || b.current_process)
+      const lock = !first ? '' : (done.includes(first) ? `batch ${first.batch_id} is completed` : `batch ${first.batch_id} is in process`)
+      const n = bs.length, s = n === 1 ? '' : 'es'
+      let stage: Stage, label: string, line: string
+      if (isHold(o)) { stage = 'hold'; label = 'On hold'; line = o.holdReason || o.hold_note || (n ? `${n} batch${s}` : 'not split yet') }
+      else if (n) {
+        stage = 'inprod'; label = 'In production'
+        const at = [...new Set(running.map(b => procNames[b.current_process] || b.current_process))].join(', ')
+        line = running.length ? `${running.length} of ${n} batch${s} running — ${at}${done.length ? ` · ${done.length} done` : ''}`
+          : done.length === n ? `all ${n} batch${s} done`
+          : done.length ? `${done.length} of ${n} batch${s} done · the rest not sent yet`
+          : `split into ${n} batch${s} — not sent yet`
+      }
+      else if (o.supervisorConfirmed) { stage = 'tosplit'; label = 'Waiting to split'; line = 'route confirmed — no batches yet' }
+      else { stage = 'toconfirm'; label = 'To confirm'; line = 'route and machine not picked' }
+      m[o.id] = { stage, label, line, lock }
     }
-    // Try to match by resolved display name
-    const lowerName = (fullSupervisorName || decodedSlug).toLowerCase()
-    for (const [key, val] of Object.entries(colors) as [string, string][]) {
-      if (lowerName.includes(key)) return val
-    }
-    return '#6B7280'
-  }
+    return m
+  }, [inboxOrders, batchesByOrder, procNames])   // eslint-disable-line react-hooks/exhaustive-deps
 
-  const color = getSupervisorColor()
-
-  const renderCell = (order: any, col: ColumnConfig, idx: number) => {
-    const baseStyle = { ...cellStyle, width: `${col.width}px`, minWidth: `${col.width}px`, maxWidth: `${col.width}px` }
-    switch (col.id) {
-      case 'timestamp':
-        return <td key={col.id} style={{ ...baseStyle, fontSize: '11px', color: '#9CA3AF', whiteSpace: 'nowrap' }} title={order.timestamp || ''}>{formatDateTime(order.timestamp)}</td>
-      case 'party': return <td key={col.id} style={baseStyle}>{order.party || '-'}</td>
-      case 'subParty': return <td key={col.id} style={baseStyle}>{order.subParty || '-'}</td>
-      case 'salesPerson': return <td key={col.id} style={baseStyle}>{order.salesPerson || '-'}</td>
-      case 'article': return <td key={col.id} style={{ ...baseStyle, fontWeight: 500 }}>{order.article || '-'}</td>
-      case 'blend': return <td key={col.id} style={{ ...baseStyle, fontSize: '11px', color: '#6B7280' }}>{order.blend || '-'}</td>
-      case 'width': return <td key={col.id} style={baseStyle}>{order.width || '-'}</td>
-      case 'gsm': return <td key={col.id} style={baseStyle}>{order.gsm || '-'}</td>
-      case 'color': return <td key={col.id} style={baseStyle}>{order.color || '-'}</td>
-      case 'labNo': return <td key={col.id} style={{ ...baseStyle, fontSize: '11px' }}>{order.labNo || '-'}</td>
-      case 'lotNo': return <td key={col.id} style={{ ...baseStyle, fontSize: '11px' }}>{order.lotNo || '-'}</td>
-      case 'challanNo': return <td key={col.id} style={{ ...baseStyle, fontSize: '11px' }}>{order.challanNo || '-'}</td>
-      case 'qtyKg': return <td key={col.id} style={baseStyle}>{order.qtyKg || '-'}</td>
-      case 'qtyMtr': return <td key={col.id} style={baseStyle}>{order.qtyMtr || '-'}</td>
-      case 'noOfTaka': return <td key={col.id} style={baseStyle}>{order.noOfTaka || '-'}</td>
-      case 'typeOfFinish': return <td key={col.id} style={baseStyle}>{order.typeOfFinish || '-'}</td>
-      case 'typeOfPacking': return <td key={col.id} style={baseStyle}>{order.typeOfPacking || '-'}</td>
-      case 'remarks': return <td key={col.id} style={{ ...baseStyle, overflow: 'hidden', textOverflow: 'ellipsis' }}>{order.remarks || '-'}</td>
-      case 'holdApproval':
-        return (
-          <td key={col.id} style={baseStyle}>
-            {order.holdApproval === 'Hold' ? (
-              <span style={{ padding: '4px 10px', borderRadius: '4px', fontSize: '11px', fontWeight: 600, background: '#FEE2E2', color: '#991B1B' }}>Hold</span>
-            ) : '-'}
-          </td>
-        )
-      case 'holdReason': return <td key={col.id} style={{ ...baseStyle, overflow: 'hidden', textOverflow: 'ellipsis' }}>{order.holdReason || '-'}</td>
-      case 'orderNumber': return <td key={col.id} style={{ ...baseStyle, fontWeight: 700, color }}>{order.orderNumber || '-'}</td>
-      case 'supervisor': return <td key={col.id} style={baseStyle}>{order.supervisor || '-'}</td>
-      case 'labRecheck':
-        return (
-          <td key={col.id} style={{ ...baseStyle, textAlign: 'center' }}>
-            <input type="checkbox" checked={order.labRecheck || false} onChange={e => toggleCheck(order.id, 'labRecheck', e.target.checked)} style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: color }} />
-          </td>
-        )
-      case 'labRecheckAt':
-        return <td key={col.id} style={{ ...baseStyle, fontSize: '11px', color: '#9CA3AF', whiteSpace: 'nowrap' }}>{formatDateTime(order.labRecheckAt)}</td>
-      case 'labReceive':
-        return (
-          <td key={col.id} style={{ ...baseStyle, textAlign: 'center' }}>
-            <input type="checkbox" checked={order.labReceive || false} onChange={e => toggleCheck(order.id, 'labReceive', e.target.checked)} style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: color }} />
-          </td>
-        )
-      case 'labReceiveAt':
-        return <td key={col.id} style={{ ...baseStyle, fontSize: '11px', color: '#9CA3AF', whiteSpace: 'nowrap' }}>{formatDateTime(order.labReceiveAt)}</td>
-      case 'greigeCheck':
-        return (
-          <td key={col.id} style={{ ...baseStyle, textAlign: 'center' }}>
-            <input type="checkbox" checked={order.greigeCheck || false} onChange={e => toggleCheck(order.id, 'greigeCheck', e.target.checked)} style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: color }} />
-          </td>
-        )
-      case 'greigeCheckAt':
-        return <td key={col.id} style={{ ...baseStyle, fontSize: '11px', color: '#9CA3AF', whiteSpace: 'nowrap' }}>{formatDateTime(order.greigeCheckAt)}</td>
-      case 'greigeRecheckFailReason':
-        return <td key={col.id} style={{ ...baseStyle, overflow: 'hidden', textOverflow: 'ellipsis' }}>{order.greigeRecheckFailReason || '-'}</td>
-      case 'routeMachine':
-        return <td key={col.id} style={baseStyle}><RouteAssignment order={order} onUpdate={loadData} /></td>
-      default:
-        return <td key={col.id} style={baseStyle}>{order[col.id] || '-'}</td>
-    }
-  }
-
-  // Show all orders that still need supervisor attention
-  // Remove only when done or cancelled
-  const getInboxOrders = () => orders.filter(o =>
-    o.status !== 'done' && o.status !== 'cancelled'
-  )
-
-  const getCurrentTabData = useMemo(() => {
-    let data: any[] = []
-    if (activeTab === 'inbox') data = getInboxOrders()
-    else if (activeTab === 'faulty') data = faultyBatches
-    return applyFilters(data)
-  }, [orders, faultyBatches, activeTab, filters])
-
-  const totalPages = Math.ceil(getCurrentTabData.length / itemsPerPage)
-  const startIndex = (currentPage - 1) * itemsPerPage
-  const paginatedData = getCurrentTabData.slice(startIndex, startIndex + itemsPerPage)
-
-  const goToPage = (page: number) => setCurrentPage(Math.max(1, Math.min(page, totalPages)))
-
-  const TabButton = ({ id, label, count }: any) => {
-    const isActiveTab = activeTab === id
-    return (
-      <button onClick={() => setActiveTab(id)} style={{
-        padding: '8px 16px', border: `1px solid ${isActiveTab ? color : '#E5E7EB'}`,
-        background: isActiveTab ? color : 'white', color: isActiveTab ? 'white' : '#6B7280',
-        borderRadius: '8px', fontSize: '13px', fontWeight: isActiveTab ? 600 : 400,
-        cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap'
-      }}>
-        {label}
-        <span style={{
-          background: isActiveTab ? 'rgba(255,255,255,0.25)' : '#F3F4F6',
-          color: isActiveTab ? 'white' : (count > 0 ? color : '#9CA3AF'),
-          padding: '2px 7px', borderRadius: '20px', fontSize: '11px', fontWeight: 700
-        }}>{count}</span>
-      </button>
-    )
-  }
-
-  const PaginationControls = () => {
-    if (totalPages <= 1) return null
-    const pageNumbers = []
-    const maxVisible = 5
-    let startPage = Math.max(1, currentPage - Math.floor(maxVisible / 2))
-    let endPage = Math.min(totalPages, startPage + maxVisible - 1)
-    if (endPage - startPage < maxVisible - 1) startPage = Math.max(1, endPage - maxVisible + 1)
-    for (let i = startPage; i <= endPage; i++) pageNumbers.push(i)
-
-    const btnStyle = (active: boolean, disabled: boolean) => ({
-      padding: '6px 10px', border: `1px solid ${active ? color : '#D1D5DB'}`,
-      borderRadius: '6px', background: active ? color : (disabled ? '#F3F4F6' : 'white'),
-      color: active ? 'white' : (disabled ? '#9CA3AF' : '#374151'),
-      fontSize: '12px', cursor: disabled ? 'not-allowed' : 'pointer',
-      fontWeight: active ? 600 : 400, minWidth: '36px'
-    })
-
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderTop: '1px solid #E5E7EB', background: '#F9FAFB' }}>
-        <div style={{ fontSize: '13px', color: '#6B7280' }}>
-          Showing {startIndex + 1}-{Math.min(startIndex + itemsPerPage, getCurrentTabData.length)} of {getCurrentTabData.length}
-        </div>
-        <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-          <button onClick={() => goToPage(1)} disabled={currentPage === 1} style={btnStyle(false, currentPage === 1)}>First</button>
-          <button onClick={() => goToPage(currentPage - 1)} disabled={currentPage === 1} style={btnStyle(false, currentPage === 1)}>Prev</button>
-          {startPage > 1 && <><button onClick={() => goToPage(1)} style={btnStyle(false, false)}>1</button>{startPage > 2 && <span style={{ color: '#9CA3AF' }}>...</span>}</>}
-          {pageNumbers.map(num => (
-            <button key={num} onClick={() => goToPage(num)} style={btnStyle(currentPage === num, false)}>{num}</button>
-          ))}
-          {endPage < totalPages && <>{endPage < totalPages - 1 && <span style={{ color: '#9CA3AF' }}>...</span>}<button onClick={() => goToPage(totalPages)} style={btnStyle(false, false)}>{totalPages}</button></>}
-          <button onClick={() => goToPage(currentPage + 1)} disabled={currentPage === totalPages} style={btnStyle(false, currentPage === totalPages)}>Next</button>
-          <button onClick={() => goToPage(totalPages)} disabled={currentPage === totalPages} style={btnStyle(false, currentPage === totalPages)}>Last</button>
-        </div>
-      </div>
-    )
-  }
+  const count = (st: Stage) => inboxOrders.filter(o => info[o.id]?.stage === st).length
+  const repairsToAssign = faultyBatches.filter(r => r.ro_status !== 'In Repair').length
+  const repairRows = useMemo(() => [...faultyBatches].sort((a, b) => Number(a.ro_status === 'In Repair') - Number(b.ro_status === 'In Repair')), [faultyBatches])
 
   // Guard: if user is restricted to a specific supervisor and this page is for a different one, deny access
   if (supNotFound) {
@@ -548,7 +357,7 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
                       </td>
                     ))}
                     <td style={{ padding:'6px 8px' }}>
-                      <select value={part.machine_id||''} 
+                      <select value={part.machine_id||''}
                         onChange={e => setRepairSplitParts(p => p.map((b,j) => j===i?{...b,machine_id:e.target.value}:b))}
                         style={{ padding:'4px 8px', fontSize:11, border:'1px solid var(--border-medium)',
                           borderRadius:4, minWidth:120 }}>
@@ -616,8 +425,9 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
   if (isMobile) {
     return (
       <>
-        <MobileSupervisorSheet name={fullSupervisorName || decodedSlug.toUpperCase()} color={String(color)} tab={activeTab} setTab={setActiveTab} stats={stats}
-          orders={getInboxOrders()} repairs={faultyBatches} search={mobileSearch} setSearch={setMobileSearch}
+        <MobileSupervisorSheet name={fullSupervisorName || decodedSlug.toUpperCase()} color={String(color)} tab={mobileTab} setTab={setMobileTab}
+          stats={{ inbox: inboxOrders.length, faulty: faultyBatches.length }}
+          orders={inboxOrders} repairs={faultyBatches} search={mobileSearch} setSearch={setMobileSearch}
           onToggle={toggleCheck} onUpdate={loadData} fmt={formatDateTime} repairSaving={repairSaving}
           onRepairSplit={openRepairSplitModal} onRepairFullSplit={doRepairFullSplit} onRepairReassign={r => setRepairAssignModal(r)} />
         {modals}
@@ -625,196 +435,202 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
     )
   }
 
-  return (
-    <div className="content" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 40px)', padding: '20px', gap: '10px' }}>
-      {/* Header */}
-      <div style={{ background: color + '12', border: `1px solid ${color}33`, borderRadius: '10px', padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap', flexShrink: 0 }}>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <div style={{ fontSize: '16px', fontWeight: 600, color, marginRight: '12px' }}>
-            {fullSupervisorName || decodedSlug.toUpperCase()}
-          </div>
-          <TabButton id="inbox" label="📬 Inbox" count={stats.inbox} />
-          <TabButton id="faulty" label="🔧 Repair Queue" count={stats.faulty} />
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          <RefreshStamp />
-          {[['INBOX', stats.inbox], ['FAULTY', stats.faulty]].map(([label, count]) => (
-            <div key={label as string} style={{ background: 'white', borderRadius: '8px', padding: '6px 10px', border: '1px solid #E5E7EB', textAlign: 'center', minWidth: '56px' }}>
-              <div style={{ fontSize: '18px', fontWeight: 700, color: (count as number) > 0 ? color : '#1F2937' }}>{count as number}</div>
-              <div style={{ fontSize: '10px', color: '#9CA3AF', letterSpacing: '0.04em' }}>{label}</div>
-            </div>
-          ))}
-          <button onClick={() => router.push('/supervisor')} style={{ padding: '7px 14px', border: '1px solid #D1D5DB', borderRadius: '6px', background: 'white', color: '#374151', fontSize: '13px', fontWeight: 500, cursor: 'pointer' }}>
-            Back to Supervisors
-          </button>
-        </div>
-      </div>
+  // ── Desktop ──────────────────────────────────────────────────────────────
+  const machineName = (id: any) => machinesList.find((m: any) => m.id === id)?.name
+  const machinesOf = (o: any): string[] => {
+    const names: string[] = []
+    for (const ids of Object.values(o.process_machines || {}) as any[])
+      for (const mid of (Array.isArray(ids) ? ids : [])) { const n = machineName(mid); if (n && !names.includes(n)) names.push(n) }
+    if (!names.length && o.machine_id) { const n = machineName(o.machine_id); if (n) names.push(n) }
+    return names
+  }
+  const routeOf = (o: any): string[] => Array.isArray(o.process_route) ? o.process_route : []
+  const nil = <span className="ord-nil">—</span>
+  const txt = (v: any) => (v === null || v === undefined || v === '') ? nil : v
 
-      {/* Inbox Tab */}
-      {activeTab === 'inbox' && (
-        <div style={{ background: 'white', borderRadius: '8px', border: '1px solid #E5E7EB', borderTop: `3px solid ${color}`, overflow: 'hidden', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-          <div style={{ padding: '14px 16px', borderBottom: '1px solid #E5E7EB', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
-            <div style={{ fontSize: '14px', fontWeight: 600, color: '#1F2937' }}>
-              Inbox Orders {Object.keys(filters).some(k => filters[k]) && `(${getCurrentTabData.length} filtered)`}
-            </div>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <span style={{ padding: '4px 10px', borderRadius: '4px', fontSize: '11px', fontWeight: 600, background: '#DBEAFE', color: '#1E40AF' }}>
-                {getInboxOrders().length} total orders
-              </span>
-              <button onClick={() => setShowColumnSettings(true)} style={{ padding: '5px 12px', border: '1px solid #D1D5DB', borderRadius: '5px', background: 'white', color: '#374151', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                ⚙ Columns
-              </button>
-            </div>
-          </div>
-
-          {getInboxOrders().length === 0 ? (
-            <div style={{ padding: '48px', textAlign: 'center', color: '#9CA3AF', fontSize: '14px' }}>No assigned orders in Inbox right now.</div>
-          ) : (
-            <div style={{ flex: 1, overflow: 'auto', position: 'relative' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
-                <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: 'white' }}>
-                  {/* Filter row */}
-                  <tr style={{ background: '#F9FAFB' }}>
-                    {getVisibleColumns().map(col => (
-                      <th key={`filter-${col.id}`} style={{ padding: '8px 10px', borderBottom: '1px solid #E5E7EB', borderRight: '1px solid #E5E7EB', width: `${col.width}px`, minWidth: `${col.width}px`, maxWidth: `${col.width}px` }}>
-                        {!['labRecheck', 'labReceive', 'greigeCheck', 'routeMachine'].includes(col.id) && (
-                          <input type="text" placeholder="Filter..." value={filters[col.id] || ''} onChange={e => handleFilterChange(col.id, e.target.value)}
-                            style={{ width: '100%', padding: '4px 6px', border: '1px solid #D1D5DB', borderRadius: '4px', fontSize: '11px', outline: 'none' }} />
-                        )}
-                      </th>
-                    ))}
-                  </tr>
-                  {/* Header row */}
-                  <tr style={{ background: '#F9FAFB' }}>
-                    {getVisibleColumns().map(col => (
-                      <th key={col.id} style={{ ...headerStyle, width: `${col.width}px`, minWidth: `${col.width}px`, maxWidth: `${col.width}px`, position: 'relative' }}>
-                        {col.label}
-                        <div onMouseDown={e => startResize(col.id, e)}
-                          style={{ position: 'absolute', top: 0, right: 0, width: '8px', height: '100%', cursor: 'col-resize', zIndex: 1 }} />
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {paginatedData.length === 0 ? (
-                    <tr><td colSpan={getVisibleColumns().length} style={{ padding: '48px', textAlign: 'center', color: '#9CA3AF', fontSize: '14px' }}>No orders match your filters.</td></tr>
-                  ) : (
-                    paginatedData.map((order, idx) => (
-                      <tr key={order.id || idx} style={{ background: idx % 2 === 0 ? 'white' : '#FAFAFA', borderBottom: '1px solid #F3F4F6' }}>
-                        {getVisibleColumns().map(col => renderCell(order, col, idx))}
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <PaginationControls />
-        </div>
-      )}
-
-      {/* Faulty Batch Tab */}
-      {activeTab === 'faulty' && (
-        <div style={{ background: 'white', borderRadius: '8px', border: '1px solid #E5E7EB', borderTop: `3px solid ${color}`, overflow: 'hidden', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-          <div style={{ padding: '14px 16px', borderBottom: '1px solid #E5E7EB', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
-            <div style={{ fontSize: '14px', fontWeight: 600, color: '#1F2937' }}>Repair Queue — Assign Process & Machine</div>
-            <span style={{ padding: '4px 10px', borderRadius: '4px', fontSize: '11px', fontWeight: 600, background: '#FEF3C7', color: '#92400E' }}>
-              {faultyBatches.length} batches awaiting assignment
-            </span>
-          </div>
-          {faultyBatches.length === 0 ? (
-            <div style={{ padding: '48px', textAlign: 'center', color: '#9CA3AF', fontSize: '14px' }}>
-              ✓ No repair batches pending assignment.
-            </div>
-          ) : (
-            <div style={{ flex: 1, overflow: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: '#FFF5F5' }}>
-                  <tr>
-                    {['BATCH #','SUB PROD NO.','ORDER #','PARTY','SUB PARTY','SALES PERSON','ARTICLE',
-                      'BLEND','WIDTH','GSM','COLOR','LAB NO.','LOT NO.','CHALLAN NO.',
-                      'QTY(KG)','QTY(MTR)','TAKA','FINISH','PACKING','REMARKS',
-                      'REPAIR KG','REPAIR MTR','REPAIR TAKA','SOURCE','TYPE','NOTES','ASSIGN'].map(h => (
-                      <th key={h} style={headerStyle}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {faultyBatches.map((r: any, idx: number) => (
-                    <tr key={r.id || idx} style={{ background: idx%2===0?'white':'#FFF5F5', borderBottom: '1px solid #FEE2E2' }}>
-                      <td style={{ ...cellStyle, fontWeight:700, color:'#DC2626' }}>{r.batch_id||'-'}</td>
-                      <td style={cellStyle}><SubProdCell value={r.sub_prod_no} /></td>
-                      <td style={{ ...cellStyle, fontWeight:700, color:'#2563EB' }}>{r.order_number||'-'}</td>
-                      <td style={{ ...cellStyle, color:'#2563EB', fontWeight:600 }}>{r.party||'-'}</td>
-                      <td style={cellStyle}>{r.sub_party||'-'}</td>
-                      <td style={{ ...cellStyle, color:'#2563EB' }}>{r.sales_person||'-'}</td>
-                      <td style={{ ...cellStyle, fontWeight:500 }}>{r.article||'-'}</td>
-                      <td style={{ ...cellStyle, color:'#D97706' }}>{r.blend||'-'}</td>
-                      <td style={cellStyle}>{r.width||'-'}</td>
-                      <td style={{ ...cellStyle, fontWeight:700, color:'#2563EB' }}>{r.gsm||'-'}</td>
-                      <td style={{ ...cellStyle, color:'#2563EB' }}>{r.color||'-'}</td>
-                      <td style={{ ...cellStyle, fontSize:11, color:'#2563EB' }}>{r.lab_no||'-'}</td>
-                      <td style={{ ...cellStyle, fontSize:11 }}>{r.lot_no||'-'}</td>
-                      <td style={{ ...cellStyle, fontSize:11, color:'#2563EB' }}>{r.challan_no||'-'}</td>
-                      <td style={{ ...cellStyle, fontWeight:700, color:'#2563EB' }}>{r.kg||'-'} Kg</td>
-                      <td style={{ ...cellStyle, fontWeight:600, color:'#2563EB' }}>{r.qty_mtr||'-'}</td>
-                      <td style={{ ...cellStyle, fontWeight:600, color:'#2563EB' }}>{r.no_of_taka||'-'}</td>
-                      <td style={cellStyle}>{r.type_of_finish||'-'}</td>
-                      <td style={{ ...cellStyle, color:'#2563EB' }}>{r.type_of_packing||'-'}</td>
-                      <td style={{ ...cellStyle, fontSize:11 }}>{r.remarks||'-'}</td>
-                      <td style={{ ...cellStyle, fontWeight:700, color:'#DC2626' }}>{r.repair_kg||r.kg||0} Kg</td>
-                      <td style={{ ...cellStyle, fontWeight:600, color:'#DC2626' }}>{r.repair_mtr||'-'}</td>
-                      <td style={{ ...cellStyle, fontWeight:600, color:'#DC2626' }}>{r.repair_taka||'-'}</td>
-                      <td style={cellStyle}>
-                        <span style={{ fontSize:11, fontWeight:700, padding:'2px 7px', borderRadius:4,
-                          background:r.source_type==='fob'?'#F3E8FF':'#FEE2E2',
-                          color:r.source_type==='fob'?'#7C3AED':'#DC2626' }}>
-                          {r.source_type||'faulty'}
-                        </span>
-                      </td>
-                      <td style={cellStyle}>
-                        <span style={{ fontSize:11, fontWeight:600, padding:'2px 7px', borderRadius:4,
-                          background:r.reprocess_type==='partial'?'#FEF3C7':'#F3F4F6',
-                          color:r.reprocess_type==='partial'?'#D97706':'#6B7280' }}>
-                          {r.reprocess_type||'full'}
-                        </span>
-                      </td>
-                      <td style={{ ...cellStyle, fontSize:11 }}>{r.repair_notes||'-'}</td>
-                      <td style={cellStyle}>
-                        <RouteAssignment
-                          order={{
-                            ...r,
-                            id:                   r.id,
-                            batch_id:             r.id,
-                            repair_id:            r.repair_id,
-                            isRepair:             true,
-                            // If already assigned → treat as confirmed so Edit button shows
-                            supervisor_confirmed: r.ro_status === 'In Repair',
-                            supervisorConfirmed:  r.ro_status === 'In Repair',
-                            // Pass current route and machine so confirmed view shows correctly
-                            process_route:        r.process_route || [],
-                            processRoute:         r.process_route || [],
-                            machine_id:           r.machine_id    || null,
-                            machineId:            r.machine_id    || null,
-                          }}
-                          onUpdate={loadData}
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {showColumnSettings && (
-        <ColumnSettingsModal columns={columns} onSave={handleSaveColumns} onClose={() => setShowColumnSettings(false)} onReset={handleResetColumns} />
-      )}
-
-      {modals}
+  const tick = (field: 'labRecheck' | 'labReceive' | 'greigeCheck') => (o: any) => (
+    <div style={{ textAlign: 'center' }}>
+      {canEdit
+        ? <input type="checkbox" checked={!!o[field]} onChange={e => toggleCheck(o.id, field, e.target.checked)} style={{ width: 16, height: 16, cursor: 'pointer', accentColor: color }} />
+        : (o[field] ? <b style={{ color: '#16A34A' }}>✓</b> : nil)}
+      {o[field] && o[field + 'At'] && <div className="ord-tiny" style={{ whiteSpace: 'nowrap' }} title={formatDateTime(o[field + 'At'])}>{shortDT(o[field + 'At'])}</div>}
     </div>
+  )
+  const tickText = (field: string) => (o: any) => o[field] ? 'yes ' + formatDateTime(o[field + 'At']) : 'no'
+
+  const routeCell = (o: any) => {
+    const route = routeOf(o)
+    const confirmed = !!o.supervisorConfirmed && route.length > 0
+    // the route + machine box: to confirm a new order, or while a confirmed route is being edited
+    if (canEdit && (!confirmed || editing === o.id))
+      return <RouteAssignment order={o} startEdit={editing === o.id} onUpdate={() => { setEditing(null); loadData() }} />
+    if (!confirmed) return <span className="ord-tiny">not confirmed yet</span>
+    const ms = machinesOf(o), lock = info[o.id]?.lock
+    return (
+      <div>
+        <span style={{ color: '#2563EB', fontWeight: 600, fontSize: 12 }}>{route.join('/')}</span>
+        {ms.length > 0 && <div className="ord-tiny">Machine{ms.length > 1 ? 's' : ''}: <b>{ms.join(' · ')}</b></div>}
+        {lock ? <div className="ord-tiny">🔒 locked — {lock}</div>
+          : canEdit && <button className="edit-only" onClick={() => setEditing(o.id)} style={{ ...rgBtn('grey'), marginTop: 3, borderColor: '#D97706', color: '#92400E', background: '#FFFBEB' }}>✏ Edit route &amp; machine</button>}
+      </div>
+    )
+  }
+
+  const stageClass: Record<Stage, string> = { toconfirm: 'bad', tosplit: 'wait', inprod: 'run', hold: 'grey' }
+  const orderCols: RGCol[] = [
+    { key: 'timestamp', label: 'Received', width: 96, text: o => formatDateTime(o.timestamp),
+      render: o => <span style={{ color: 'var(--text-tertiary)', fontSize: 11, whiteSpace: 'nowrap' }} title={formatDateTime(o.timestamp)}>{shortDT(o.timestamp) || '-'}</span> },
+    { key: 'orderNumber', label: 'Order', width: 132, text: o => `${o.orderNumber || ''} ${o.party || ''}`,
+      render: o => <div><b style={{ color: 'var(--accent)' }}>{o.orderNumber || '-'}</b>{o.high_priority && <span title="High priority" style={{ color: '#DC2626', marginLeft: 5 }}>⚑</span>}
+        <div className="ord-tiny">{o.party || ''}</div></div> },
+    { key: 'party', label: 'Party', width: 150, hidden: true, render: o => txt(o.party) },
+    { key: 'subParty', label: 'Sub party', width: 120, hidden: true, render: o => txt(o.subParty) },
+    { key: 'salesPerson', label: 'Sales person', width: 120, hidden: true, render: o => txt(o.salesPerson) },
+    { key: 'article', label: 'Article', width: 190, render: o => txt(o.article) },
+    { key: 'blend', label: 'Blend', width: 110, hidden: true, render: o => txt(o.blend) },
+    { key: 'width', label: 'Width', width: 80, hidden: true, render: o => txt(o.width) },
+    { key: 'gsm', label: 'GSM', width: 70, hidden: true, render: o => txt(o.gsm) },
+    { key: 'color', label: 'Colour', width: 150, render: o => o.color ? <b>{o.color}</b> : nil },
+    { key: 'labNo', label: 'Lab no.', width: 100, hidden: true, render: o => txt(o.labNo) },
+    { key: 'lotNo', label: 'Lot no.', width: 100, hidden: true, render: o => txt(o.lotNo) },
+    { key: 'challanNo', label: 'Challan', width: 100, hidden: true, render: o => txt(o.challanNo) },
+    { key: 'qtyKg', label: 'Kg', width: 80, num: true, render: o => o.qtyKg ? <b>{o.qtyKg}</b> : nil },
+    { key: 'qtyMtr', label: 'Mtr', width: 80, num: true, hidden: true, render: o => txt(o.qtyMtr) },
+    { key: 'noOfTaka', label: 'Taka', width: 66, num: true, hidden: true, render: o => txt(o.noOfTaka) },
+    { key: 'typeOfFinish', label: 'Finish', width: 110, hidden: true, render: o => txt(o.typeOfFinish) },
+    { key: 'typeOfPacking', label: 'Packing', width: 110, hidden: true, render: o => txt(o.typeOfPacking) },
+    { key: 'remarks', label: 'Remarks', width: 200, hidden: true, render: o => txt(o.remarks) },
+    { key: 'holdApproval', label: 'Hold / approval', width: 110, hidden: true, text: o => o.holdApproval || '',
+      render: o => o.holdApproval === 'Hold' ? <span className="spl-stg bad">Hold</span> : txt(o.holdApproval) },
+    { key: 'holdReason', label: 'Hold remark', width: 200, hidden: true, render: o => txt(o.holdReason) },
+    { key: 'supervisor', label: 'Supervisor', width: 120, hidden: true, render: o => txt(o.supervisor) },
+    { key: 'labRecheck', label: 'Lab recheck', width: 106, text: tickText('labRecheck'), render: tick('labRecheck') },
+    { key: 'labRecheckAt', label: 'Lab recheck time', width: 130, hidden: true, text: o => formatDateTime(o.labRecheckAt), render: o => o.labRecheckAt ? formatDateTime(o.labRecheckAt) : nil },
+    { key: 'labReceive', label: 'Lab receive', width: 106, text: tickText('labReceive'), render: tick('labReceive') },
+    { key: 'labReceiveAt', label: 'Lab receive time', width: 130, hidden: true, text: o => formatDateTime(o.labReceiveAt), render: o => o.labReceiveAt ? formatDateTime(o.labReceiveAt) : nil },
+    { key: 'greigeCheck', label: 'Greige recheck', width: 124, text: tickText('greigeCheck'), render: tick('greigeCheck') },
+    { key: 'greigeCheckAt', label: 'Greige recheck time', width: 130, hidden: true, text: o => formatDateTime(o.greigeCheckAt), render: o => o.greigeCheckAt ? formatDateTime(o.greigeCheckAt) : nil },
+    { key: 'greigeRecheckFailReason', label: 'Greige check remark', width: 200, hidden: true, render: o => txt(o.greigeRecheckFailReason) },
+    { key: 'routeMachine', label: 'Route & machines', width: 310, text: o => `${routeOf(o).join('/')} ${machinesOf(o).join(' ')}`, render: routeCell },
+    { key: 'dispatch', label: 'Dispatch', width: 110, text: o => ddmmyyyy(o.planned_dates?.Dispatch),
+      render: o => { const d = ddmmyyyy(o.planned_dates?.Dispatch)
+        return d ? <b style={{ color: '#B45309' }} title="Planned dispatch date — from the Date Calculator">{d}</b>
+          : info[o.id]?.stage === 'inprod' ? <span className="spl-stg bad" title="No planned dates yet — generate them in the Date Calculator">⚠ No date</span> : nil } },
+    { key: 'status', label: 'Status', width: 250, text: o => `${info[o.id]?.label || ''} ${info[o.id]?.line || ''}`,
+      render: o => { const i = info[o.id]; if (!i) return nil
+        return <div><span className={'spl-stg ' + stageClass[i.stage]}>{i.label}</span><div className="ord-tiny">{i.line}</div></div> } },
+  ]
+
+  const tag = (text: string, purple: boolean, amber = false) => (
+    <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 7px', borderRadius: 4,
+      background: purple ? '#F3E8FF' : amber ? '#FEF3C7' : '#FEE2E2', color: purple ? '#7C3AED' : amber ? '#D97706' : '#DC2626' }}>{text}</span>)
+  const repairCols: RGCol[] = [
+    { key: 'batch_id', label: 'Batch #', width: 170, render: r => <b style={{ color: '#DC2626' }}>{r.batch_id || '-'}</b> },
+    { key: 'sub_prod_no', label: 'Sub prod no.', width: 120, render: r => <SubProdCell value={r.sub_prod_no} /> },
+    { key: 'order_number', label: 'Order #', width: 110, render: r => <b style={{ color: 'var(--accent)' }}>{r.order_number || '-'}</b> },
+    { key: 'party', label: 'Party', width: 130 },
+    { key: 'sub_party', label: 'Sub party', width: 120, hidden: true },
+    { key: 'sales_person', label: 'Sales person', width: 120, hidden: true },
+    { key: 'article', label: 'Article', width: 170 },
+    { key: 'blend', label: 'Blend', width: 110, hidden: true },
+    { key: 'width', label: 'Width', width: 80, hidden: true },
+    { key: 'gsm', label: 'GSM', width: 70, hidden: true },
+    { key: 'color', label: 'Colour', width: 140, render: r => <b>{r.color || '-'}</b> },
+    { key: 'lab_no', label: 'Lab no.', width: 100, hidden: true },
+    { key: 'lot_no', label: 'Lot no.', width: 100, hidden: true },
+    { key: 'challan_no', label: 'Challan no.', width: 100, hidden: true },
+    { key: 'kg', label: 'Qty (kg)', width: 90, num: true, hidden: true },
+    { key: 'qty_mtr', label: 'Qty (mtr)', width: 90, num: true, hidden: true },
+    { key: 'no_of_taka', label: 'Taka', width: 70, num: true, hidden: true },
+    { key: 'type_of_finish', label: 'Finish', width: 110, hidden: true },
+    { key: 'type_of_packing', label: 'Packing', width: 110, hidden: true },
+    { key: 'remarks', label: 'Remarks', width: 180, hidden: true },
+    { key: 'repair_kg', label: 'Repair kg', width: 90, num: true, text: r => String(r.repair_kg || r.kg || 0), render: r => <b style={{ color: '#DC2626' }}>{r.repair_kg || r.kg || 0}</b> },
+    { key: 'repair_mtr', label: 'Repair mtr', width: 90, num: true, hidden: true },
+    { key: 'repair_taka', label: 'Repair taka', width: 90, num: true, hidden: true },
+    { key: 'source_type', label: 'Source', width: 86, text: r => r.source_type || 'faulty', render: r => tag(r.source_type || 'faulty', r.source_type === 'fob') },
+    { key: 'reprocess_type', label: 'Type', width: 80, text: r => r.reprocess_type || 'full', render: r => tag(r.reprocess_type || 'full', false, true) },
+    { key: 'repair_notes', label: 'Notes', width: 180 },
+    { key: 'assign', label: 'New route & machine', width: 320, text: r => (r.process_route || []).join('/'),
+      render: r => canEdit ? (
+        <RouteAssignment
+          order={{
+            ...r,
+            id:                   r.id,
+            batch_id:             r.id,
+            repair_id:            r.repair_id,
+            isRepair:             true,
+            // If already assigned → treat as confirmed so Edit button shows
+            supervisor_confirmed: r.ro_status === 'In Repair',
+            supervisorConfirmed:  r.ro_status === 'In Repair',
+            // Pass current route and machine so confirmed view shows correctly
+            process_route:        r.process_route || [],
+            processRoute:         r.process_route || [],
+            machine_id:           r.machine_id    || null,
+            machineId:            r.machine_id    || null,
+          }}
+          onUpdate={loadData}
+        />
+      ) : ((r.process_route || []).length ? <span style={{ color: '#2563EB', fontWeight: 600 }}>{r.process_route.join('/')}</span> : <span className="ord-tiny">not assigned yet</span>) },
+    { key: 'ro_status', label: 'Status', width: 250, text: r => r.ro_status === 'In Repair' ? 'Ready to split' : 'To assign',
+      render: r => { const ready = r.ro_status === 'In Repair'
+        return <div>
+          <span className={'spl-stg ' + (ready ? 'ok' : 'bad')}>{ready ? 'Ready to split' : 'To assign'}</span>
+          <div className="ord-tiny">{ready ? 'route + machine assigned' : 'pick the new route + machine first'}</div>
+          {canEdit && <div className="edit-only" style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 4 }}>
+            {ready && <button style={rgBtn('green')} disabled={repairSaving} onClick={() => openRepairSplitModal(r)}>✂ Split</button>}
+            {ready && <button style={rgBtn('blue')} disabled={repairSaving} onClick={() => doRepairFullSplit(r)}>Full split</button>}
+            <button style={rgBtn('grey')} disabled={repairSaving} onClick={() => setRepairAssignModal(r)}>👤 Reassign</button>
+          </div>}
+        </div> } },
+  ]
+
+  const isRepair = tab === 'repair'
+  const nTo = count('toconfirm'), nSplit = count('tosplit'), nProd = count('inprod'), nHold = count('hold')
+  // on the Repair Queue the order tabs show their full counts (and the other way round)
+  const fix = (n: number, on: boolean) => on ? { count: n } : {}
+  const tabs = [
+    { key: 'toconfirm', label: 'To confirm', dot: nTo > 0, match: (o: any) => info[o.id]?.stage === 'toconfirm', ...fix(nTo, isRepair) },
+    { key: 'tosplit', label: 'Waiting to split', match: (o: any) => info[o.id]?.stage === 'tosplit', ...fix(nSplit, isRepair) },
+    { key: 'inprod', label: 'In production', match: (o: any) => info[o.id]?.stage === 'inprod', ...fix(nProd, isRepair) },
+    { key: 'hold', label: 'On hold', match: (o: any) => info[o.id]?.stage === 'hold', ...fix(nHold, isRepair) },
+    { key: 'repair', label: 'Repair Queue', dot: repairsToAssign > 0, match: () => isRepair, ...fix(faultyBatches.length, !isRepair) },
+    { key: 'all', label: 'All', match: () => !isRepair, ...fix(inboxOrders.length, isRepair) },
+  ]
+
+  return (
+    <>
+      <RecordGrid
+        key={isRepair ? 'repair' : 'orders'}
+        code={(fullSupervisorName || decodedSlug).trim().charAt(0).toUpperCase() || 'S'} codeRound color={color}
+        title={fullSupervisorName || decodedSlug.toUpperCase()}
+        subtitle="Supervisor · confirm route + machines for new orders, assign repair batches"
+        kpis={[
+          { label: 'To confirm', value: nTo, color: nTo ? '#B91C1C' : undefined },
+          { label: 'Waiting to split', value: nSplit },
+          { label: 'In production', value: nProd },
+          { label: 'On hold', value: nHold },
+          { label: 'Repairs to assign', value: repairsToAssign, color: repairsToAssign ? '#B91C1C' : undefined },
+        ]}
+        headerRight={<button className="ord-btn" onClick={() => router.push('/supervisor')}>← All supervisors</button>}
+        tabs={tabs} defaultTab="all" tab={tab} onTab={setTab}
+        rows={isRepair ? repairRows : inboxOrders}
+        columns={isRepair ? repairCols : orderCols}
+        idOf={(r: any) => r.id}
+        prefPage={isRepair ? 'supervisor-repair' : 'supervisor'}
+        searchPlaceholder={isRepair ? 'Search batch, sub prod no, order, party, colour…' : 'Search order, party, article, colour, lab no…'}
+        noun={isRepair ? 'repair batch' : 'order'}
+        searchFields={isRepair
+          ? (r: any) => [r.batch_id, r.sub_prod_no, r.order_number, r.party, r.article, r.color]
+          : (o: any) => [o.orderNumber, o.party, o.subParty, o.article, o.color, o.labNo, o.lotNo, o.challanNo]}
+        onRefresh={loadData}
+        emptyText={isRepair ? '✓ No repair batches waiting.' : 'No orders with this supervisor right now.'}
+        legend={isRepair
+          ? 'To assign = pick the new route + machine · Ready to split = assigned, split it here or on Repairing Order'
+          : 'To confirm = route and machines not confirmed yet · Waiting to split = confirmed, no batches yet · In production = split; the status shows how many batches are running and where · a tick shows its time under it (saved automatically)'}
+      />
+      {modals}
+    </>
   )
 }
 
@@ -836,17 +652,4 @@ function RepairReassignPicker({ supervisors, current, onAssign, onClose, saving 
       <button onClick={onClose}>Cancel</button>
     </div>
   </>)
-}
-
-const headerStyle: React.CSSProperties = {
-  padding: '10px 14px', textAlign: 'left', fontSize: '10px', fontWeight: 700,
-  color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.5px',
-  borderBottom: '2px solid #E5E7EB', borderRight: '1px solid #E5E7EB',
-  whiteSpace: 'normal', wordWrap: 'break-word'
-}
-
-const cellStyle: React.CSSProperties = {
-  padding: '12px 14px', fontSize: '12px', color: '#1F2937',
-  borderRight: '1px solid #F3F4F6', whiteSpace: 'normal',
-  wordWrap: 'break-word', overflowWrap: 'break-word'
 }

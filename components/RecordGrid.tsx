@@ -12,14 +12,17 @@ export interface RGCol {
   num?: boolean
   render?: (r: any) => React.ReactNode   // default: the row's value
   text?: (r: any) => string              // for the column filter (default: the row's value)
+  noFilter?: boolean                     // no box in the filter row
 }
 interface Prefs { hidden?: string[]; widths?: Record<string, number> }
 
 export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, defaultTab, rows, columns, idOf, prefPage,
-  searchFields, processOf, processNames, onRefresh, toast, legend, emptyText }: {
+  searchFields, processOf, processNames, onRefresh, toast, legend, emptyText,
+  tab: tabProp, onTab, headerRight, searchPlaceholder, noun, codeRound }: {
   code: string; color: string; title: string; subtitle: string
   kpis: { label: string; value: React.ReactNode; color?: string }[]
-  tabs: { key: string; label: string; match: (r: any) => boolean }[]
+  // count: a fixed number instead of counting the rows · dot: a red dot (something to do)
+  tabs: { key: string; label: string; match: (r: any) => boolean; count?: number; dot?: boolean }[]
   defaultTab: string
   rows: any[]
   columns: RGCol[]
@@ -32,8 +35,15 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   toast?: string
   legend?: string
   emptyText?: string
+  tab?: string; onTab?: (key: string) => void   // the page keeps the tab (optional)
+  headerRight?: React.ReactNode
+  searchPlaceholder?: string
+  noun?: string                                 // "order" → "12 orders" (default: record)
+  codeRound?: boolean
 }) {
-  const [tab, setTab] = useState(defaultTab)
+  const [tabState, setTabState] = useState(defaultTab)
+  const tab = tabProp ?? tabState
+  const setTab = (k: string) => { setTabState(k); onTab?.(k) }
   const [search, setSearch] = useState('')
   const [filterRow, setFilterRow] = useState(false)
   const [filters, setFilters] = useState<Record<string, string>>({})
@@ -88,7 +98,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   return (
     <div className="content" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 42px)', padding: '12px 20px 8px', overflow: 'hidden' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 10, flexShrink: 0, flexWrap: 'wrap' }}>
-        <div style={{ minWidth: 42, height: 42, padding: '0 8px', borderRadius: 10, background: color, color: '#fff', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{code}</div>
+        <div style={{ minWidth: 42, height: 42, padding: '0 8px', borderRadius: codeRound ? '50%' : 10, background: color, color: '#fff', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{code}</div>
         <div>
           <div style={{ fontSize: 19, fontWeight: 800 }}>{title}</div>
           <div className="ord-tiny" style={{ fontSize: 12 }}>{subtitle}</div>
@@ -101,13 +111,14 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
             </div>
           ))}
         </div>
+        {headerRight && <div style={{ marginLeft: 'auto' }}>{headerRight}</div>}
       </div>
       <div className="ord-top" style={{ flexShrink: 0 }}><div className="ord-tabs">
-        {tabs.map(t => <button key={t.key} className={'ord-tab' + (cur.key === t.key ? ' cur' : '')} onClick={() => setTab(t.key)}><b>{base.filter(t.match).length}</b>{t.label}</button>)}
+        {tabs.map(t => <button key={t.key} className={'ord-tab' + (cur.key === t.key ? ' cur' : '')} onClick={() => setTab(t.key)}><b>{t.count ?? base.filter(t.match).length}</b>{t.label}{t.dot && <span className="ord-dot" style={{ marginLeft: 5 }} />}</button>)}
       </div></div>
       {toast && <div style={{ flexShrink: 0, background: 'var(--success-light)', color: 'var(--success)', border: '1px solid var(--success)', borderRadius: 8, padding: '8px 14px', marginBottom: 8, fontSize: 13, fontWeight: 600 }}>{toast}</div>}
       <div className="ord-bar" style={{ flexShrink: 0 }}>
-        <input className="ord-search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search batch, sub prod no, order, party, colour…" style={{ width: 310 }} />
+        <input className="ord-search" value={search} onChange={e => setSearch(e.target.value)} placeholder={searchPlaceholder || 'Search batch, sub prod no, order, party, colour…'} style={{ width: 310 }} />
         {search && <button className="ord-btn" onClick={() => setSearch('')}>✕</button>}
         <button className={'ord-btn' + (filterRow ? ' on' : '')} onClick={() => setFilterRow(v => !v)}>⏷ Filter{activeFilters ? ' •' : ''}</button>
         {processOf && <select className="ord-sel" value={procF} onChange={e => setProcF(e.target.value)}>
@@ -124,7 +135,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
             <div className="ord-mhead" style={{ cursor: 'pointer', textTransform: 'none' }} onClick={() => { clearColPrefs(prefPage); setPrefs({}) }}>↺ Reset columns</div>
           </div>}
         </div>
-        <span className="ord-meta"><b>{shown.length}</b> record{shown.length === 1 ? '' : 's'}</span>
+        <span className="ord-meta"><b>{shown.length}</b> {noun ? (shown.length === 1 ? noun : noun.endsWith('ch') ? noun + 'es' : noun + 's') : 'record' + (shown.length === 1 ? '' : 's')}</span>
         <span style={{ marginLeft: 'auto' }}><RefreshStamp /></span>
         <button className="ord-btn" onClick={() => onRefresh()} title="Refresh">⟳</button>
       </div>
@@ -141,7 +152,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
             {(filterRow || activeFilters > 0) && (
               <tr className="f">{visible.map(c => (
                 <th key={'f-' + c.key} className={c.key === last ? 'stkR' : ''}>
-                  <input value={filters[c.key] || ''} placeholder="Filter…" onChange={e => setFilters(p => ({ ...p, [c.key]: e.target.value }))} /></th>))}</tr>
+                  {!c.noFilter && <input value={filters[c.key] || ''} placeholder="Filter…" onChange={e => setFilters(p => ({ ...p, [c.key]: e.target.value }))} />}</th>))}</tr>
             )}
           </thead>
           <tbody>

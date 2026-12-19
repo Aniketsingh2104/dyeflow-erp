@@ -133,6 +133,7 @@ const findMachine = (machines: any[], typed: string) => {
 interface RouteAssignmentProps {
   order: any
   onUpdate: () => void
+  startEdit?: boolean   // open straight in "edit the confirmed route" (supervisor page)
 }
 
 function buildRouteOptions(db: any, article?: string, extra: { codes: string[]; label: string }[] = []): { name: string; steps: { processCode: string; name: string }[] }[] {
@@ -180,14 +181,14 @@ function buildRouteOptions(db: any, article?: string, extra: { codes: string[]; 
   return options
 }
 
-export default function RouteAssignment({ order, onUpdate }: RouteAssignmentProps) {
+export default function RouteAssignment({ order, onUpdate, startEdit }: RouteAssignmentProps) {
   const [db,                  setDb]                  = useState<any>(null)
   const [routeOptions,        setRouteOptions]        = useState<ReturnType<typeof buildRouteOptions>>([])
   const [selectedTemplateIdx, setSelectedTemplateIdx] = useState<number>(-1)
   // machineInputs: { processCode: [machine1, machine2] } — up to 2 machines per process
   const [machineInputs,       setMachineInputs]       = useState<{[key: string]: [string, string]}>({})
   const [showMachines,        setShowMachines]        = useState(false)
-  const [editMode,            setEditMode]            = useState(false)
+  const [editMode,            setEditMode]            = useState(!!startEdit)
   const [batchLockStatus,     setBatchLockStatus]     = useState<'loading'|'editable'|'locked'>('loading')
   const [lockReason,          setLockReason]          = useState('')
   const [suggestion,          setSuggestion]          = useState<Suggestion | null | undefined>(undefined)  // undefined = still looking

@@ -3,16 +3,8 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { getSupervisors, getOrders, assignSupervisor as apiAssignSupervisor } from '@/lib/db'
+import { supColor } from '@/lib/supervisorColors'
 
-const SUP_PALETTE = [
-  '#185FA5','#7C3AED','#059669','#D97706',
-  '#DC2626','#0891B2','#65A30D','#DB2777',
-]
-
-function supColor(name: string, all: string[]): string {
-  const i = all.indexOf(name)
-  return i >= 0 ? SUP_PALETTE[i % SUP_PALETTE.length] : '#6B7280'
-}
 
 export default function SupervisorPage() {
   const router = useRouter()
