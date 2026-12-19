@@ -186,13 +186,14 @@ export default function FmsProcessPage() {
   const loadRows = useCallback(async (silent: boolean | unknown = false) => {
     if (silent !== true) setLoading(true)
     try {
-      const [batchRes, orderRes, dpRes, fobRes, machRes, procRes] = await Promise.all([
+      const [batchRes, orderRes, dpRes, fobRes, machRes, procRes, faultyRes] = await Promise.all([
         getBatches(),
         getOrders(),
         fetch('/api/date-plans', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
         fetch('/api/fob', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
         fetch('/api/machines', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
         fetch('/api/processes', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
+        fetch('/api/faulty', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
       ])
 
       const batches: any[] = batchRes.data  || []
@@ -211,6 +212,10 @@ export default function FmsProcessPage() {
       // FOB map: batch UUID + process code → fob record
       const fobMap: Record<string, any> = {}
       for (const f of (fobRes.data || []) as any[]) fobMap[`${f.batch_uuid || f.batch_id}__${canonicalCode(f.process_code)}`] = f
+
+      // open faulty record of a batch at a process
+      const faultyMap: Record<string, any> = {}
+      for (const f of (faultyRes.data || []) as any[]) if ((f.status || 'open') === 'open') faultyMap[`${f.batch_uuid || f.batch_id}__${canonicalCode(f.process_code)}`] = f
 
       const dpMap: Record<string, any> = {}
       for (const dp of (dpRes.data || []) as any[]) dpMap[dp.batch_id] = dp
@@ -248,20 +253,35 @@ export default function FmsProcessPage() {
         const planned = procColKey && dp[procColKey] ? String(dp[procColKey]).slice(0, 10) : ''
         const dispatchDate = dp.d_dispatch ? String(dp.d_dispatch).slice(0, 10) : ''
         const actual   = bp?.done_at ? ymdIST(bp.done_at) : ''
-        const hasFob   = !!fobMap[`${b.id}__${processCode}`] || bpStatus === 'fob'
+        const fobRec   = fobMap[`${b.id}__${processCode}`]
+        const hasFob   = !!fobRec || bpStatus === 'fob'
+        // FOB still waiting for its decision on the FOB page
+        const fobOpen  = !!fobRec && ['open', 'sent'].includes(fobRec.status || 'open')
+        const cur      = b.current_process ? (names[canonicalCode(b.current_process)] || b.current_process) : ''
+        // what happened after Faulty / FOB here — shown in the Actions column
+        const result: { text: string; cls: string; href?: string } | null =
+            b.status === 'reprocessed' ? { text: `⟳ Reprocessed → ${b.reprocessed_to || 'repair'}`, cls: 'grey', href: '/repairing-order' }
+          : b.status === 'written-off' ? { text: '✕ Written off', cls: 'grey', href: '/faulty' }
+          : bpStatus === 'faulty' ? (faultyMap[`${b.id}__${processCode}`] ? { text: '⚠ Faulty · open', cls: 'bad', href: '/faulty' }
+              : b.status === 'in-process' && cur ? { text: `Faulty → OK · now at ${cur}`, cls: 'ok' }
+              : b.status === 'done' ? { text: 'Faulty → OK · completed', cls: 'ok' } : { text: '⚠ Faulty', cls: 'bad', href: '/faulty' })
+          : fobOpen ? { text: `FOB · ${fobRec.status === 'sent' ? 'sent' : 'open'}`, cls: 'fob', href: '/fob' }
+          : bpStatus === 'fob' ? { text: `✓ Done · FOB ${fobRec?.status === 'approved' ? 'approved' : 'closed'}${cur && !isActive ? ` → ${cur}` : ''}`, cls: 'ok', href: '/fob' }
+          : null
+        const fobClosed = bpStatus === 'fob' && !fobOpen && b.status !== 'reprocessed' && b.status !== 'written-off'
         const enterAt = (b.fms_enter_at && typeof b.fms_enter_at === 'object')
           ? (b.fms_enter_at[processCode] || Object.entries(b.fms_enter_at).find(([k]) => k.toUpperCase() === processCode.toUpperCase())?.[1])
           : null
         const held = order.status === 'hold' || b.status === 'hold'
-        const cat = bpStatus === 'faulty' || hasFob || (b.is_faulty && (isActive || isLastHere)) ? 'fault'
-          : bpStatus === 'done' ? 'done'
+        const cat = fobClosed || bpStatus === 'done' ? 'done'
+          : bpStatus === 'faulty' || hasFob || (b.is_faulty && (isActive || isLastHere)) ? 'fault'
           : isActive ? (held ? 'hold' : 'running')
           : isComing ? (held ? 'hold' : 'coming')
           : 'fault'   // left this step by Faulty / FOB (last_process)
 
         enriched.push({
           ...b,
-          cat, held,
+          cat, held, result,
           sentAt:          isComing ? '' : ((enterAt as string) || b.sent_at || b.updated_at || b.created_at || ''),
           nowAt:           b.current_process || '',
           orderNo:         order.order_number    || '-',
@@ -295,9 +315,9 @@ export default function FmsProcessPage() {
           isCompleted:     bpStatus === 'done' || bpStatus === 'faulty',
           bpStatus,
           hasFob,
-          actualDateTime:  bp?.done_at || '',
+          actualDateTime:  (fobClosed && fobRec?.approved_at) || bp?.done_at || '',
           isFaulty:        b.is_faulty,
-          doneToday:       bpStatus === 'done' && actual === today,
+          doneToday:       (bpStatus === 'done' && actual === today) || (fobClosed && !!fobRec?.approved_at && ymdIST(fobRec.approved_at) === today),
         })
       }
 
@@ -462,7 +482,7 @@ export default function FmsProcessPage() {
   const today = todayIST()
   const weekAgo = (() => { const d = new Date(today + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 7); return d.toISOString().slice(0, 10) })()
   const q = search.trim().toLowerCase()
-  const statusText = (r: any) => r.cat === 'coming' ? `coming at ${r.nowAt}` : r.cat === 'hold' ? 'on hold' : r.bpStatus === 'done' ? 'done' : r.bpStatus === 'faulty' || r.isFaulty ? 'faulty' : r.hasFob ? 'fob' : 'running'
+  const statusText = (r: any) => r.cat === 'coming' ? `coming at ${r.nowAt}` : r.cat === 'hold' ? 'on hold' : r.result ? r.result.text : r.bpStatus === 'done' ? 'done' : r.bpStatus === 'faulty' || r.isFaulty ? 'faulty' : r.hasFob ? 'fob' : 'running'
   const textOf = (id: string, r: any): string => {
     switch (id) {
       case 'created_at': return r.sentAt ? fmtDateTime(r.sentAt) : ''
@@ -679,10 +699,11 @@ export default function FmsProcessPage() {
       case 'actions': {
         if (row.cat === 'coming') return <span className="spl-stg run">● at {procInfo.names[canonicalCode(row.nowAt)] || row.nowAt} now</span>
         const isDone = row.bpStatus === 'done', isFaulty = row.bpStatus === 'faulty' || (row.isFaulty && row.bpStatus !== 'done'), hasFob = row.hasFob
-        if (row.status === 'reprocessed') return <span className="spl-stg grey">⟳ Reprocessed</span>
-        if (isDone) return <span className="spl-stg ok">✓ Done{hasFob ? ' · FOB' : ''}</span>
+        if (row.result) return row.result.href
+          ? <a href={row.result.href} className={'spl-stg ' + row.result.cls} style={{ textDecoration: 'none', whiteSpace: 'normal' }} title="Open that page">{row.result.text} ›</a>
+          : <span className={'spl-stg ' + row.result.cls} style={{ whiteSpace: 'normal' }}>{row.result.text}</span>
+        if (isDone) return <span className="spl-stg ok">✓ Done</span>
         if (isFaulty) return <span className="spl-stg bad">⚠ Faulty</span>
-        if (hasFob) return <span className="spl-stg fob">✓ FOB raised</span>
         if (row.held) return <span className="spl-stg grey" title="Release the order on the Orders page">⏸ On hold — locked</span>
         const group = groupOf(row)
         const runningHere = sameCode(row.current_process, processCode) && row.status === 'in-process' && !row.is_faulty
@@ -800,7 +821,7 @@ export default function FmsProcessPage() {
                   {bl.rows.map(row => {
                     i++
                     const inGroup = (groupSize.get(collabKey(row)) || 0) > 1 && row.bpStatus === 'pending'
-                    const cls = [row.cat === 'hold' ? 'ord-hold' : row.bpStatus === 'done' ? 'spl-done' : '', i % 2 ? 'odd' : ''].filter(Boolean).join(' ')
+                    const cls = [row.cat === 'hold' ? 'ord-hold' : row.cat === 'done' ? 'spl-done' : '', i % 2 ? 'odd' : ''].filter(Boolean).join(' ')
                     return (
                       <tr key={row.id} className={cls}>
                         {visible.map((c, ci) => (

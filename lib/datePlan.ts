@@ -51,7 +51,7 @@ export function routeOf(batch: any, order: any): string[] {
 export function stepDone(batch: any, route: string[], code: string): boolean {
   const c = canonicalCode(code)
   if (batch?.status === 'done' || batch?.is_done) return true
-  if ((batch?.batch_processes || []).some((bp: any) => canonicalCode(bp.process_code) === c && (bp.status === 'done' || bp.status === 'fob'))) return true
+  if ((batch?.batch_processes || []).some((bp: any) => canonicalCode(bp.process_code) === c && (bp.status === 'done' || bp.status === 'fob' || bp.status === 'faulty'))) return true
   const cur = batch?.current_process ? route.indexOf(canonicalCode(batch.current_process)) : -1
   const i = route.indexOf(c)
   return cur >= 0 && i >= 0 && i < cur

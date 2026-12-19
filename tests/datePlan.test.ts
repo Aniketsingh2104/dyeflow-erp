@@ -1,7 +1,7 @@
 // Date Calculator plan + machine ready dates (lib/datePlan.ts)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { planBatch, readyDate, planReasons, processDaysFrom } from '@/lib/datePlan'
+import { planBatch, readyDate, planReasons, processDaysFrom, stepDone } from '@/lib/datePlan'
 import { buildHolidaySet } from '@/lib/workdays'
 
 const hol = buildHolidaySet([], true)   // Sundays off
@@ -78,4 +78,10 @@ test('a typed date on a machine step is ignored — the machine sheet date wins'
   const p = planBatch(inp, 100, maps, hol, T, rules)
   assert.equal(p.dates.D, '2026-12-23')
   assert.equal(p.dates.F, '2026-12-26')
+})
+
+test('a step marked Faulty is over for the machine plan', () => {
+  const b = { process_route: R('C/D/F'), status: 'faulty', current_process: null, batch_processes: [{ process_code: 'D', status: 'faulty' }] }
+  assert.equal(stepDone(b, R('C/D/F'), 'D'), true)
+  assert.equal(stepDone(b, R('C/D/F'), 'F'), false)
 })

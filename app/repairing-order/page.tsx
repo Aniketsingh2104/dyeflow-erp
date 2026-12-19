@@ -103,11 +103,11 @@ export default function RepairingOrderPage() {
 
   const handleDelete = async (r: any) => {
     if (r.batch_status && r.batch_status !== 'repairing') {
-      alert(`${r.batch_id_str} has already been split / sent on — it can no longer be rolled back.`); return
+      alert(`${r.batch_id_str} has already been split / sent on — the reprocess can no longer be undone.`); return
     }
     const msg = r.reprocess_type === 'partial'
-      ? `Roll back repair ${r.batch_id_str} to ${r.source_type === 'fob' ? 'FOB' : 'Faulty'} page?\nIt stays a separate batch (${r.batch_id_str}); the original batch is not touched.`
-      : `Roll back batch ${r.batch_id_str} to ${r.source_type === 'fob' ? 'FOB' : 'Faulty'} page?\nBatch ID will revert: ${r.batch_id_str} -> ${revertId(r.batch_id_str)}`
+      ? `Undo the reprocess: send ${r.batch_id_str} back to ${r.source_type === 'fob' ? 'FOB' : 'Faulty'} page?\nIt stays a separate batch (${r.batch_id_str}); the original batch is not touched.`
+      : `Undo the reprocess: send ${r.batch_id_str} back to ${r.source_type === 'fob' ? 'FOB' : 'Faulty'} page?\nBatch ID will revert: ${r.batch_id_str} -> ${revertId(r.batch_id_str)}`
     if (!confirm(msg)) return
     setSaving(true)
     try {
@@ -231,16 +231,6 @@ export default function RepairingOrderPage() {
               <span style={{ color:'var(--text-secondary)', marginLeft:8 }}>
                 {editModal.party} · {editModal.color} · {editModal.repair_kg} Kg
               </span>
-            </div>
-            <div className="form-group" style={{ marginBottom:12 }}>
-              <label>Status</label>
-              <select value={editData.status}
-                onChange={e => setEditData((p:any) => ({ ...p, status:e.target.value }))}>
-                <option value="pending">Pending</option>
-                <option value="In Repair">In Repair</option>
-                <option value="completed">Completed</option>
-                <option value="rejected">Rejected</option>
-              </select>
             </div>
             <div className="form-group" style={{ marginBottom:12 }}>
               <label>Repair Kg</label>
@@ -400,11 +390,11 @@ export default function RepairingOrderPage() {
                    { text: `👷 ${r.supervisor || 'unassigned'}`, bg: '#E0E7FF', fg: '#3730A3' }].filter(t => t.text) })}
           details={r => [['Repair mtr', r.repair_mtr], ['Repair taka', r.repair_taka], ['Batch kg', r.batch_kg], ['Machine', r.machine], ['Route', (r.process_route || r.batch_route || []).join(' → ')], ['Lab No.', r.lab_no], ['Challan', r.challan_no], ['GSM', r.gsm], ['Finish', r.type_of_finish], ['Notes', r.notes]]}
           actions={r => (<>
-            {r.batch_status === 'repairing' && <button onClick={() => openSplitModal(r)} disabled={saving} style={mbtn('var(--bg-primary)', 'var(--accent)', 'var(--accent)')}>✂ Split</button>}
-            {r.batch_status === 'repairing' && <button onClick={() => doFullSplit(r)} disabled={saving} style={mbtn('#7C3AED', '#fff')}>▶ Full Split</button>}
-            <button onClick={() => { setAssignModal(r); setChosenSup(r.supervisor || '') }} disabled={saving} style={mbtn('#FFFBEB', '#92400E', '#D97706')}>👤 Reassign</button>
-            <button onClick={() => { setEditModal(r); setEditData({ status: r.status, notes: r.notes || '', repair_kg: r.repair_kg }) }} style={mbtn('var(--bg-primary)', 'var(--text-primary)', 'var(--border-medium)')}>Edit</button>
-            <button onClick={() => handleDelete(r)} disabled={saving} style={mbtn('var(--bg-primary)', '#DC2626', '#DC2626', true)}>Delete</button>
+            {r.batch_status === 'repairing' && <button className="edit-only" onClick={() => openSplitModal(r)} disabled={saving} style={mbtn('var(--bg-primary)', 'var(--accent)', 'var(--accent)')}>✂ Split</button>}
+            {r.batch_status === 'repairing' && <button className="edit-only" onClick={() => doFullSplit(r)} disabled={saving} style={mbtn('#7C3AED', '#fff')}>▶ Full Split</button>}
+            <button className="edit-only" onClick={() => { setAssignModal(r); setChosenSup(r.supervisor || '') }} disabled={saving} style={mbtn('#FFFBEB', '#92400E', '#D97706')}>👤 Reassign</button>
+            <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ notes: r.notes || '', repair_kg: r.repair_kg }) }} style={mbtn('var(--bg-primary)', 'var(--text-primary)', 'var(--border-medium)')}>Edit</button>
+            <button className="edit-only" onClick={() => handleDelete(r)} disabled={saving} style={mbtn('var(--bg-primary)', '#DC2626', '#DC2626', true)} title="Send this fabric back to the Faulty / FOB page">↩ Undo reprocess</button>
           </>)}
           batchLink={r => r.batch_id_str && r.batch_id_str !== '-' ? `/batches/${encodeURIComponent(r.batch_id_str)}` : null} />
         {modals}
@@ -596,18 +586,18 @@ export default function RepairingOrderPage() {
                         case 'actions': return (
                           <td key={col.key} style={{...s, overflow:'visible'}}>
                             <div style={{ display:'flex', gap:4, flexWrap:'wrap', alignItems:'center' }}>
-                              <button className="xs"
-                                onClick={() => { setEditModal(r); setEditData({ status:r.status, notes:r.notes||'', repair_kg:r.repair_kg }) }}>
+                              <button className="xs edit-only"
+                                onClick={() => { setEditModal(r); setEditData({ notes:r.notes||'', repair_kg:r.repair_kg }) }}>
                                 Edit
                               </button>
                               {r.batch_status === 'repairing' ? (<>
-                                <button onClick={() => openSplitModal(r)} disabled={saving}
+                                <button className="edit-only" onClick={() => openSplitModal(r)} disabled={saving}
                                   style={{ padding:'3px 8px', fontSize:11, fontWeight:600,
                                     border:'1px solid var(--accent)', borderRadius:4,
                                     cursor:'pointer', background:'transparent', color:'var(--accent)' }}>
                                   Split
                                 </button>
-                                <button onClick={() => doFullSplit(r)} disabled={saving}
+                                <button className="edit-only" onClick={() => doFullSplit(r)} disabled={saving}
                                   style={{ padding:'3px 8px', fontSize:11, fontWeight:600,
                                     border:'none', borderRadius:4, cursor:'pointer',
                                     background:'#7C3AED', color:'white' }}>
@@ -619,18 +609,18 @@ export default function RepairingOrderPage() {
                                   Split Done
                                 </span>
                               )}
-                              <button onClick={() => { setAssignModal(r); setChosenSup(r.supervisor||'') }}
+                              <button className="edit-only" onClick={() => { setAssignModal(r); setChosenSup(r.supervisor||'') }}
                                 disabled={saving}
                                 style={{ padding:'3px 8px', fontSize:11, fontWeight:600,
                                   border:'1px solid #D97706', borderRadius:4,
                                   cursor:'pointer', background:'#FFFBEB', color:'#92400E' }}>
                                 Reassign
                               </button>
-                              <button onClick={() => handleDelete(r)} disabled={saving}
+                              <button className="edit-only" onClick={() => handleDelete(r)} disabled={saving}
                                 style={{ padding:'3px 8px', fontSize:11, fontWeight:600,
                                   border:'1px solid #DC2626', borderRadius:4,
                                   cursor:'pointer', background:'transparent', color:'#DC2626' }}>
-                                Delete
+                                ↩ Undo reprocess
                               </button>
                             </div>
                           </td>

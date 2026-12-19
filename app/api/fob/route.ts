@@ -4,6 +4,7 @@ import { canonicalCode } from '@/lib/processCodes'
 import { refreshOrderStatus } from '@/lib/orderStatus'
 import { guard, canWorkProcess } from '@/lib/access'
 import { rpc, rpcFail } from '@/lib/rpc'
+import { heldBatchMsg, heldRecordMsg } from '@/lib/holdCheck'
 
 
 export async function GET(req: NextRequest) {
@@ -94,6 +95,7 @@ export async function POST(req: NextRequest) {
     if (!canWorkProcess(g.user!, payload.process_code)) {
       return NextResponse.json({ ok: false, error: `You don't have Edit permission on FMS — ${payload.process_code}.` }, { status: 403 })
     }
+    { const held = await heldBatchMsg(payload.batch_id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
     const r = await rpc<any>('df_fob_create', {
       p_batch: payload.batch_id, p_code: payload.process_code, p_kg: num(payload.fob_kg),
       p_type: payload.fob_type || 'dyeing', p_notes: payload.notes || '',
@@ -122,6 +124,7 @@ export async function POST(req: NextRequest) {
   // database step (df_fob_approve); next process from the batch's own route.
   if (action === 'fob_approved') {
     if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
+    { const held = await heldRecordMsg('fob_records', id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
     const r = await rpc<any>('df_fob_approve', { p_record: id })
     if (r.error) return rpcFail(r)
     await refreshOrderStatus(r.data?.order_id)   // keep orders.status in step
@@ -133,6 +136,7 @@ export async function POST(req: NextRequest) {
     const { reprocess_type, reprocess_kg, reprocess_mtr, reprocess_taka, reprocess_reason } = payload
     if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
     if (!String(reprocess_reason || '').trim()) return NextResponse.json({ ok: false, error: 'Reason required' }, { status: 400 })
+    { const held = await heldRecordMsg('fob_records', id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
     const taka = num(reprocess_taka)
     const r = await rpc<any>('df_reprocess', {
       p_source: 'fob', p_record: id, p_type: reprocess_type || 'full',

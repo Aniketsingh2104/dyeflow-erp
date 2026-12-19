@@ -80,7 +80,9 @@ export function getCollabInfo(
       id: b.id,
       batchId: b.batch_id || b.id,
       currentProcess: b.current_process || null,
-      arrived: sameCode(b.current_process, code),
+      // at this step now — or no longer coming: already marked here (done /
+      // faulty / FOB), faulty, or finished. Only a partner still on its way blocks.
+      arrived: sameCode(b.current_process, code) || notComing(b, code),
     }))
 
   return {
@@ -88,6 +90,11 @@ export function getCollabInfo(
     partners,
     allArrived: partners.every((p) => p.arrived),
   }
+}
+
+function notComing(b: any, code: string): boolean {
+  if (b.is_faulty || b.is_done || ['faulty', 'done', 'written-off', 'reprocessed', 'repairing'].includes(String(b.status || ''))) return true
+  return (b.batch_processes || []).some((bp: any) => sameCode(bp.process_code, code) && bp.status && bp.status !== 'pending')
 }
 
 /** Human-readable block message for a gated FMS action, or null if the action is allowed to proceed. */

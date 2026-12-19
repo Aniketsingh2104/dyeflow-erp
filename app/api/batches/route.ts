@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { dbSelect, dbInsert, dbUpdate, dbDelete, sb, auditLog } from '@/lib/supabase'
 import { requireAdmin } from '@/lib/auth'
 import { canonicalCode } from '@/lib/processCodes'
+import { heldBatchMsg } from '@/lib/holdCheck'
 import { guard, pick, canWorkProcess } from '@/lib/access'
 import { visibleOrderIds } from '@/lib/scopeServer'
 import { rpc, rpcFail } from '@/lib/rpc'
@@ -180,17 +181,6 @@ async function insertBatchProcesses(created: any[] | null | undefined, process_r
 }
 
 // POST /api/batches
-// An order on hold is locked: its batches can't be marked Done / Faulty on the FMS sheets
-async function heldBatchMsg(batchId: string): Promise<string> {
-  const { data: bs } = await dbSelect('batches', { id: `eq.${batchId}`, limit: '1' }, 'batch_id,status,order_id')
-  const b: any = bs?.[0]
-  if (!b) return ''
-  if (b.status === 'hold') return `${b.batch_id} is on hold — release it first.`
-  if (!b.order_id) return ''
-  const { data: os } = await dbSelect('orders', { id: `eq.${b.order_id}`, limit: '1' }, 'order_number,status')
-  return os?.[0]?.status === 'hold' ? `${b.batch_id} is on hold — release order ${os[0].order_number} first.` : ''
-}
-
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json()

@@ -359,6 +359,7 @@ export default function MachinePage() {
           machineBatches.push({
             procDone,
             procFob:        bpHere?.status === 'fob',
+            procFaulty:     bpHere?.status === 'faulty',   // marked Faulty at this step — its slot is free
             doneAt:         bpHere?.done_at ? ymdIndia(bpHere.done_at) : '',
             readyDate:      ready.after.length ? ready.date : '',
             readyAfter:     ready.after,
@@ -1021,6 +1022,7 @@ export default function MachinePage() {
           ? <a href={href} title={`Open the ${curName} sheet`} style={{ display: 'inline-block', padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700, background: bg, color: fg, textDecoration: 'none', whiteSpace: 'nowrap' }}>{text}</a>
           : <span style={{ display: 'inline-block', padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700, background: bg, color: fg, whiteSpace: 'nowrap' }}>{text}</span>
         return batch.reprocessedTo ? pill('#E5E7EB', '#4B5563', `⟳ Reprocessed → ${batch.reprocessedTo}`, `/batches/${encodeURIComponent(batch.reprocessedTo)}`)
+          : batch.procFaulty ? pill('#FEE2E2', '#991B1B', '⚠ Faulty here — slot freed', '/faulty')
           : batch.procDone ? pill('#DCFCE7', '#166534', batch.procFob ? '✓ Done · FOB' : '✓ Done')
           : batch.faulty ? pill('#FEE2E2', '#991B1B', `⚠ Faulty${cur ? ` at ${curName}` : ''}`, cur ? `/fms/${encodeURIComponent(cur)}` : undefined)
           : batch.status === 'hold' || batch.orderHold ? pill('#F3F4F6', '#6B7280', '⏸ On hold')

@@ -5,6 +5,7 @@ import { canonicalCode } from '@/lib/processCodes'
 import { refreshOrderStatus } from '@/lib/orderStatus'
 import { guard } from '@/lib/access'
 import { rpc, rpcFail } from '@/lib/rpc'
+import { heldBatchMsg } from '@/lib/holdCheck'
 
 // 'completed' is set only by Split / Full Split (df_repair_split)
 const RO_STATUSES = ['pending', 'In Repair']
@@ -106,14 +107,10 @@ export async function POST(req: NextRequest) {
   if (action === 'update') {
     if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
     const patch: Record<string, any> = {}
-    if (payload.status    !== undefined) {
-      if (!RO_STATUSES.includes(payload.status)) {
-        return NextResponse.json({ ok: false, error: `Unknown status "${payload.status}"` }, { status: 400 })
-      }
-      patch.status = payload.status
-    }
+    // the status follows Split / Undo reprocess — it is never set by hand
     if (payload.notes     !== undefined) patch.notes     = payload.notes
     if (payload.repair_kg !== undefined) patch.repair_kg = payload.repair_kg
+    if (!Object.keys(patch).length) return NextResponse.json({ ok: true })
     const { error } = await dbUpdate('repairing_orders', { id }, patch)
     if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
     return NextResponse.json({ ok: true })
@@ -134,6 +131,7 @@ export async function POST(req: NextRequest) {
     const { data: roData } = await dbSelect('repairing_orders', { id: `eq.${id}`, limit: '1' }, 'id,batch_id,process_route')
     const ro = roData?.[0]
     if (!ro) return NextResponse.json({ ok: false, error: 'Repairing order not found' }, { status: 404 })
+    { const held = await heldBatchMsg(ro.batch_id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
     const { data: bData } = await dbSelect('batches', { id: `eq.${ro.batch_id}`, limit: '1' }, 'id,machine_id,process_route,process_machine_map')
     const batch = bData?.[0]
     if (!batch) return NextResponse.json({ ok: false, error: 'Repair batch not found' }, { status: 404 })
