@@ -393,8 +393,8 @@ export default function RepairingOrderPage() {
                    { text: `👷 ${r.supervisor || 'unassigned'}`, bg: '#E0E7FF', fg: '#3730A3' }].filter(t => t.text) })}
           details={r => [['Repair mtr', r.repair_mtr], ['Repair taka', r.repair_taka], ['Batch kg', r.batch_kg], ['Machine', r.machine], ['Route', (r.process_route || r.batch_route || []).join(' → ')], ['Lab No.', r.lab_no], ['Challan', r.challan_no], ['GSM', r.gsm], ['Finish', r.type_of_finish], ['Notes', r.notes]]}
           actions={r => (<>
-            {r.batch_status === 'repairing' && <button className="edit-only" onClick={() => openSplitModal(r)} disabled={saving} style={mbtn('var(--bg-primary)', 'var(--accent)', 'var(--accent)')}>✂ Split</button>}
-            {r.batch_status === 'repairing' && <button className="edit-only" onClick={() => doFullSplit(r)} disabled={saving} style={mbtn('#7C3AED', '#fff')}>▶ Full Split</button>}
+            {r.batch_status === 'repairing' && r.status === 'In Repair' && <button className="edit-only" onClick={() => openSplitModal(r)} disabled={saving} style={mbtn('var(--bg-primary)', 'var(--accent)', 'var(--accent)')}>✂ Split</button>}
+            {r.batch_status === 'repairing' && r.status === 'In Repair' && <button className="edit-only" onClick={() => doFullSplit(r)} disabled={saving} style={mbtn('#7C3AED', '#fff')}>▶ Full Split</button>}
             <button className="edit-only" onClick={() => { setAssignModal(r); setChosenSup(r.supervisor || '') }} disabled={saving} style={mbtn('#FFFBEB', '#92400E', '#D97706')}>👤 Reassign</button>
             <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ notes: r.notes || '', repair_kg: r.repair_kg }) }} style={mbtn('var(--bg-primary)', 'var(--text-primary)', 'var(--border-medium)')}>Edit</button>
             <button className="edit-only" onClick={() => handleDelete(r)} disabled={saving} style={mbtn('var(--bg-primary)', '#DC2626', '#DC2626', true)} title="Send this fabric back to the Faulty / FOB page">↩ Undo reprocess</button>
@@ -415,6 +415,8 @@ export default function RepairingOrderPage() {
   const extra = (keys: [string, string, number][]): RGCol[] => keys.map(([key, label, width]) => ({ key, label, width, hidden: true }))
   const acts: React.CSSProperties = { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }
   const waiting = (r: any) => r.batch_status === 'repairing'
+  // split only after the new route + machine were assigned in the supervisor's Repair Queue
+  const assigned = (r: any) => r.status === 'In Repair'
   const columns: RGCol[] = [
     { key: 'created_at', label: 'Created', width: 128, render: r => <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.created_at)}</span>, text: r => fmtDateTime(r.created_at) },
     { key: 'batch_id_str', label: 'Repair batch', width: 190, render: r => <>{batchCell(r)}<div className="ord-tiny">{r.reprocess_type === 'partial' ? 'partial' : r.reprocess_type || ''}</div></>, text: r => `${r.batch_id_str} ${r.sub_prod_no || ''} ${r.party} ${r.reprocess_type || ''}` },
@@ -431,13 +433,17 @@ export default function RepairingOrderPage() {
     { key: 'process_route', label: 'New route', width: 190, render: r => (r.process_route || []).length ? <span style={{ color: '#2563EB', fontWeight: 600, fontSize: 12 }}>{(r.process_route || []).join('/')}</span> : <span className="ord-nil">not assigned yet</span>,
       text: r => (r.process_route || []).join('/') },
     { key: 'status', label: 'Status · where now', width: 250, render: r => waiting(r)
-        ? <><span className="spl-stg wait">Waiting to split</span> <span className="ord-tiny">{r.status === 'In Repair' ? 'route assigned by supervisor' : 'no route yet'}</span></>
+        ? (assigned(r) ? <><span className="spl-stg wait">Ready to split</span> <span className="ord-tiny">route + machine assigned</span></>
+          : <><span className="spl-stg bad">Waiting for route + machine</span> <span className="ord-tiny">not assigned yet</span></>)
         : <><span className="spl-stg ok">✓ Split done</span> <span className="ord-tiny">{r.batch_status === 'pending' ? 'not sent yet' : r.batch_status === 'in-process' ? `now at ${nm(r.batch_current)}` : r.batch_status === 'done' ? 'completed' : String(r.batch_status || '')}</span></>,
-      text: r => waiting(r) ? 'waiting to split' : `split done ${r.batch_status} ${nm(r.batch_current)}` },
+      text: r => waiting(r) ? (assigned(r) ? 'ready to split' : 'waiting for route machine') : `split done ${r.batch_status} ${nm(r.batch_current)}` },
     { key: 'actions', label: 'Actions', width: 330, text: () => '', render: r => (
       <div style={acts}>
-        {waiting(r) && <button className="edit-only" onClick={() => openSplitModal(r)} disabled={saving} style={rgBtn('blue')}>✂ Split</button>}
-        {waiting(r) && <button className="edit-only" onClick={() => doFullSplit(r)} disabled={saving} style={rgBtn('purple')}>▶ Full Split</button>}
+        {waiting(r) && !assigned(r) && (r.supervisor && r.supervisor !== '-'
+          ? <a href={`/supervisor/${encodeURIComponent(r.supervisor)}`} className="spl-stg bad" style={{ textDecoration: 'none', whiteSpace: 'normal' }} title="Split is locked until the new process route and machine are assigned">🔒 Assign route + machine first — {r.supervisor}&apos;s Repair Queue ›</a>
+          : <span className="spl-stg bad" style={{ whiteSpace: 'normal' }}>🔒 Pick a supervisor (Reassign), then assign route + machine</span>)}
+        {waiting(r) && assigned(r) && <button className="edit-only" onClick={() => openSplitModal(r)} disabled={saving} style={rgBtn('blue')}>✂ Split</button>}
+        {waiting(r) && assigned(r) && <button className="edit-only" onClick={() => doFullSplit(r)} disabled={saving} style={rgBtn('purple')}>▶ Full Split</button>}
         <button className="edit-only" onClick={() => { setAssignModal(r); setChosenSup(r.supervisor || '') }} disabled={saving} style={rgBtn('grey')}>👤 Reassign</button>
         <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ notes: r.notes || '', repair_kg: r.repair_kg }) }} style={rgBtn('grey')}>Notes</button>
         {waiting(r) && <button className="edit-only" onClick={() => handleDelete(r)} disabled={saving} style={rgBtn('grey')} title="Send this fabric back to the Faulty / FOB page">↩ Undo reprocess</button>}
@@ -446,12 +452,12 @@ export default function RepairingOrderPage() {
   return (
     <>
       <RecordGrid code="R" color="#D97706" title="Repairing Order" subtitle="Fabric sent for repair from Faulty / FOB · give it a route and Split — it then runs like a new batch"
-        kpis={[{ label: 'To split', value: records.filter(waiting).length, color: '#B45309' }, { label: 'Split done', value: records.filter(r => !waiting(r)).length, color: '#047857' },
+        kpis={[{ label: 'To assign', value: records.filter(r => waiting(r) && !assigned(r)).length, color: '#B91C1C' }, { label: 'Ready to split', value: records.filter(r => waiting(r) && assigned(r)).length, color: '#B45309' }, { label: 'Split done', value: records.filter(r => !waiting(r)).length, color: '#047857' },
           { label: 'Repair kg waiting', value: Math.round(records.filter(waiting).reduce((t, r) => t + (parseFloat(r.repair_kg) || 0), 0)).toLocaleString('en-IN') }]}
         tabs={[{ key: 'waiting', label: 'To split', match: waiting }, { key: 'done', label: 'Split done', match: r => !waiting(r) }, { key: 'all', label: 'All', match: () => true }]}
         defaultTab="waiting" rows={records} columns={columns} idOf={r => r.id} prefPage="repairing-order"
         searchFields={r => [r.order_number, r.party, r.batch_id_str, r.sub_prod_no, r.color, r.article, r.notes]}
-        onRefresh={load} toast={toast} legend="Split = several batches · Full Split = one batch · Undo reprocess sends the fabric back to Faulty / FOB (only before the split)" emptyText="No repairing orders." />
+        onRefresh={load} toast={toast} legend="A repair batch needs its new route and machine (supervisor's Repair Queue) before it can be split · Split = several batches · Full Split = one batch · Undo reprocess sends the fabric back to Faulty / FOB (only before the split)" emptyText="No repairing orders." />
       {modals}
     </>
   )

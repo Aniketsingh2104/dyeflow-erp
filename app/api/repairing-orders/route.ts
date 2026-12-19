@@ -139,9 +139,13 @@ export async function POST(req: NextRequest) {
     if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
     // Read the current route + machine only to work out each part's
     // machine map; the database function re-checks everything under a lock.
-    const { data: roData } = await dbSelect('repairing_orders', { id: `eq.${id}`, limit: '1' }, 'id,batch_id,process_route')
+    const { data: roData } = await dbSelect('repairing_orders', { id: `eq.${id}`, limit: '1' }, 'id,batch_id,process_route,status')
     const ro = roData?.[0]
     if (!ro) return NextResponse.json({ ok: false, error: 'Repairing order not found' }, { status: 404 })
+    // A repair batch is split only after its NEW process route and machine were assigned
+    // (supervisor's Repair Queue → status 'In Repair'). The old route never carries over.
+    if (ro.status === 'pending') return NextResponse.json({ ok: false,
+      error: 'Assign the new process route and machine first (the supervisor\'s Repair Queue) — then split.' }, { status: 409 })
     { const held = await heldBatchMsg(ro.batch_id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
     const { data: bData } = await dbSelect('batches', { id: `eq.${ro.batch_id}`, limit: '1' }, 'id,machine_id,process_route,process_machine_map')
     const batch = bData?.[0]
