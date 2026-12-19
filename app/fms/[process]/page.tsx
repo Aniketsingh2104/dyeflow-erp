@@ -94,7 +94,7 @@ const DEFAULT_COLS = [
   { id: 'supervisor',       label: 'SUPERVISOR',       visible: false, width: 130 },
   { id: 'machine',          label: 'MACHINE · NO.',    visible: true,  width: 150 },
   { id: 'process_route',    label: 'PROCESS ROUTE',    visible: true,  width: 160 },
-  { id: 'planned_date',     label: 'PLANNED DATE',     visible: true,  width: 170 },
+  { id: 'planned_date',     label: 'PLANNED DATE',     visible: true,  width: 120 },
   { id: 'actual_date',      label: 'ACTUAL DATE',      visible: true,  width: 120 },
   { id: 'delivery_date',    label: 'DELIVERY',         visible: true,  width: 100 },
   { id: 'time_delay',       label: 'DELAY',            visible: true,  width: 100 },
@@ -664,11 +664,8 @@ export default function FmsProcessPage() {
         const u = getUrgency(row.plannedDate)
         return <>
           {u.status === 'no_date' ? <span className="spl-stg bad" title="Generate dates in the Date Calculator">⚠ No date</span>
-            : <b style={{ color: u.status === 'overdue' ? '#B91C1C' : u.status === 'due_soon' ? '#B45309' : '#047857' }}>{fmtDate(row.plannedDate)}</b>}
-          {u.status === 'overdue' && <div className="ord-tiny" style={{ color: '#B91C1C' }}>{Math.abs(u.daysDiff || 0)} day{Math.abs(u.daysDiff || 0) === 1 ? '' : 's'} late</div>}
-          {u.status === 'due_soon' && <div className="ord-tiny" style={{ color: '#B45309' }}>{u.label}</div>}
-          {row.needsUpdate && <div className="ord-tiny" style={{ color: '#B45309', whiteSpace: 'normal' }} title="The machine-sheet date moved after this date was made — press 🔄 Update in the Date Calculator">
-            ⚠ needs update — machine date now {ddmm(row.needsUpdate)}</div>}
+            : <b style={{ color: u.status === 'overdue' ? '#B91C1C' : u.status === 'due_soon' ? '#B45309' : '#047857' }}
+                title={row.needsUpdate ? `Machine date is now ${ddmm(row.needsUpdate)} — press Update in the Date Calculator` : undefined}>{fmtDate(row.plannedDate)}</b>}
         </>
       }
       case 'actual_date':   return row.actualDateTime
@@ -823,7 +820,7 @@ export default function FmsProcessPage() {
       </div>
       <div className="ord-legend" style={{ flexShrink: 0 }}>
         {machineStep ? 'Sorted by machine, then machine-sheet number · ⛓ purple bar = collab group, one Done for all · ' : 'Sorted by planned date · '}
-        planned date from the Date Calculator{machineStep ? ' ("⚠ needs update" = the machine date moved — press 🔄 Update there)' : ''} · Faulty / FOB buttons follow Process Master · Done tab keeps 7 days, older by search · drag a column edge to resize
+        planned date from the Date Calculator (red = date passed) · Faulty / FOB buttons follow Process Master · Done tab keeps 7 days, older by search · drag a column edge to resize
       </div>
 
       {modals}
