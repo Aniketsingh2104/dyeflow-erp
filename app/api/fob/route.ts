@@ -92,6 +92,19 @@ export async function GET(req: NextRequest) {
   }
 }
 
+// Approved / Reprocess only after the FOB was marked Sent ('' = fine). A 1 Taka FOB
+// whose taka was written off can never be sent, so it can still be decided.
+async function notSentMsg(id: string): Promise<string> {
+  const { data } = await dbSelect('fob_records', { id: `eq.${id}`, limit: '1' }, '*')
+  const r: any = data?.[0]
+  if (!r || (r.status || 'open') !== 'open') return ''
+  if (r.taka_batch_id) {
+    const { data: tb } = await dbSelect('batches', { id: `eq.${r.taka_batch_id}`, limit: '1' }, 'status')
+    if ((tb as any[])?.[0]?.status === 'written-off') return ''
+  }
+  return 'Mark this FOB as Sent first — Approved / Reprocess come after that.'
+}
+
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}))
   const g = await guard(req, 'fob', body.action)
@@ -158,6 +171,7 @@ export async function POST(req: NextRequest) {
   if (action === 'fob_approved') {
     if (!id) return NextResponse.json({ ok: false, error: 'id required' }, { status: 400 })
     { const held = await heldRecordMsg('fob_records', id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
+    { const ns = await notSentMsg(id); if (ns) return NextResponse.json({ ok: false, error: ns }, { status: 409 }) }
     const r = await rpc<any>('df_fob_approve', { p_record: id })
     if (r.error) return rpcFail(r)
     await refreshOrderStatus(r.data?.order_id)   // keep orders.status in step
@@ -171,6 +185,7 @@ export async function POST(req: NextRequest) {
     if (!String(reprocess_reason || '').trim()) return NextResponse.json({ ok: false, error: 'Reason required' }, { status: 400 })
     { const held = await heldRecordMsg('fob_records', id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
     const taka = num(reprocess_taka)
+    { const ns = await notSentMsg(id); if (ns) return NextResponse.json({ ok: false, error: ns }, { status: 409 }) }
     // 1 Taka FOB rejected, FULL batch: the taka is joined back first (df_fob_reject_full, section48)
     if (payload.fob_scope === 'full') {
       const rf = await rpc<any>('df_fob_reject_full', { p_record: id, p_reason: String(reprocess_reason).trim() })

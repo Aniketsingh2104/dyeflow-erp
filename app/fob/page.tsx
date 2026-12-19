@@ -75,6 +75,8 @@ export default function FobPage() {
   const [hiddenCols,     setHiddenCols]    = useState<Set<string>>(new Set())
   const [showColMenu,    setShowColMenu]   = useState(false)
   const [reprocessModal, setReprocessModal] = useState<any>(null)
+  // Approved / Reprocess only after the FOB is marked Sent (a 1 Taka FOB whose taka was written off can't be sent — it can still be decided)
+  const canDecide = (r: any) => r.status === 'sent' || ((r.status || 'open') === 'open' && r.taka?.status === 'written-off')
   const [rejectModal,    setRejectModal]    = useState<any>(null)   // 1 Taka FOB rejected: full batch or the waiting part
   // a 1 Taka FOB asks first: full batch (taka joined back) or only the waiting part
   const openReprocess = (r: any) => { if (r.fob_kind === 'taka' && r.taka) setRejectModal(r); else setReprocessModal(r) }
@@ -283,8 +285,8 @@ export default function FobPage() {
           details={r => [['Batch kg', r.kg], ['Mtr', r.qty_mtr], ['Taka', r.no_of_taka], ['Machine', r.machine], ['Lab No.', r.lab_no], ['Lot', r.lot_no], ['Challan', r.challan_no], ['Blend', r.blend], ['GSM', r.gsm], ['Supervisor', r.supervisor], ['Finish', r.type_of_finish], ['Notes', r.notes]]}
           actions={r => (<>
             {!r.sent_at && r.status === 'open' && <button className="edit-only" onClick={() => handleMarkSent(r.id)} disabled={saving} style={mbtn('#2563EB', '#fff', undefined, true)}>📤 Mark Sent</button>}
-            {(r.status === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => handleFobApproved(r)} disabled={saving} style={mbtn('#16A34A', '#fff')}>✓ Approved</button>}
-            {(r.status === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => openReprocess(r)} disabled={saving} style={mbtn('#D97706', '#fff')}>🔄 Reprocess</button>}
+            {canDecide(r) && <button className="edit-only" onClick={() => handleFobApproved(r)} disabled={saving} style={mbtn('#16A34A', '#fff')}>✓ Approved</button>}
+            {canDecide(r) && <button className="edit-only" onClick={() => openReprocess(r)} disabled={saving} style={mbtn('#D97706', '#fff')}>🔄 Reprocess</button>}
             <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ notes: r.notes || '' }) }} style={mbtn('var(--bg-primary)', 'var(--text-primary)', 'var(--border-medium)', !(isAdmin && r.status === 'approved'))}>Edit</button>
             {isAdmin && r.status === 'approved' && <button onClick={() => handleDelete(r.id)} style={mbtn('var(--bg-primary)', 'var(--danger)', 'var(--danger)')}>Delete</button>}
           </>)}
@@ -312,7 +314,7 @@ export default function FobPage() {
       : t.status === 'reprocessed' ? <>joined back / reprocessed</>
       : <b>now at {nm(t.current) || t.status}</b>}</div> }
   const nextFob = (r: any) => (r.status || 'open') === 'open' || r.status === 'sent'
-      ? <>{takaLine(r)}<span className="ord-tiny">{r.fob_kind === 'taka' ? `${r.kg ?? r.fob_kg} kg waiting at ${nm(r.process_code)}` : `waiting at ${nm(r.process_code)}`}</span>{lnk(`/fms/${encodeURIComponent(r.process_code || '')}`, `${nm(r.process_code)} FMS`)}</>
+      ? <>{takaLine(r)}{(r.status || 'open') === 'open' && !(r.fob_kind === 'taka' && r.taka && !r.taka.ready) && <div className="ord-tiny" style={{ color: '#B45309' }}>Mark sent first — then Approved / Reprocess</div>}<span className="ord-tiny">{r.fob_kind === 'taka' ? `${r.kg ?? r.fob_kg} kg waiting at ${nm(r.process_code)}` : `waiting at ${nm(r.process_code)}`}</span>{lnk(`/fms/${encodeURIComponent(r.process_code || '')}`, `${nm(r.process_code)} FMS`)}</>
     : r.status === 'repairing' ? <>{r.reprocess_type === 'partial'
         ? <>Partial: {r.reprocess_kg} kg → <b>{r.batch_id_str}</b> ({whereNow(r.batch_status, r.batch_current)}) · the rest went on to {nm(r.next_process) || 'completed'}</>
         : <>Full reprocess → <b>{r.batch_id_str}</b> · {whereNow(r.batch_status, r.batch_current)}</>}{lnk('/repairing-order', 'Repairing')}</>
@@ -336,8 +338,8 @@ export default function FobPage() {
     { key: 'actions', label: 'Actions', width: 330, text: () => '', render: r => (
       <div style={acts}>
         {!r.sent_at && (r.status || 'open') === 'open' && (r.fob_kind !== 'taka' || !r.taka || r.taka.ready) && <button className="edit-only" onClick={() => handleMarkSent(r.id)} disabled={saving} style={rgBtn('blue')}>📤 Mark sent</button>}
-        {((r.status || 'open') === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => handleFobApproved(r)} disabled={saving} style={rgBtn('green')}>✓ Approved</button>}
-        {((r.status || 'open') === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => openReprocess(r)} disabled={saving} style={rgBtn('amber')}>🔄 Reprocess</button>}
+        {canDecide(r) && <button className="edit-only" onClick={() => handleFobApproved(r)} disabled={saving} style={rgBtn('green')}>✓ Approved</button>}
+        {canDecide(r) && <button className="edit-only" onClick={() => openReprocess(r)} disabled={saving} style={rgBtn('amber')}>🔄 Reprocess</button>}
         <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ notes: r.notes || '' }) }} style={rgBtn('grey')}>Notes</button>
         {isAdmin && r.status === 'approved' && <button onClick={() => handleDelete(r.id)} style={rgBtn('red')}>Delete</button>}
       </div>) },
@@ -353,7 +355,7 @@ export default function FobPage() {
         defaultTab="open" rows={records} columns={columns} idOf={r => r.id} prefPage="fob"
         searchFields={r => [r.order_number, r.party, r.batch_id_str, r.sub_prod_no, r.color, r.fob_type, r.article]}
         processOf={r => r.process_code || ''} processNames={procNames} onRefresh={load} toast={toast}
-        legend="1 Taka FOB: its taka runs on to Packing; Mark sent appears when it is ready · Mark sent = the FOB sample has gone out · Approved sends the batch to its next step · Reprocess sends fabric to Repairing" emptyText="No FOB records." />
+        legend="1 Taka FOB: its taka runs on to Packing; Mark sent appears when it is ready · Approved / Reprocess appear after Mark sent · Mark sent = the FOB sample has gone out · Approved sends the batch to its next step · Reprocess sends fabric to Repairing" emptyText="No FOB records." />
       {modals}
     </>
   )
