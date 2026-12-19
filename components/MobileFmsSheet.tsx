@@ -88,6 +88,7 @@ export default function MobileFmsSheet({ processCode, rows, allBatches, saving, 
                   : isFaulty ? <span style={pill('#FEE2E2', '#DC2626')}>⚠ Faulty</span>
                   : hasFob ? <span style={pill('#F3E8FF', '#7C3AED')}>FOB sent</span>
                   : row.held ? <span style={pill('#F3F4F6', '#6B7280')}>⏸ On hold</span>
+                  : row.noDate ? <span style={pill('#FEE2E2', '#991B1B')}>🔒 No planned date — locked</span>
                   : <span style={pill(urg === 'overdue' ? '#FEE2E2' : urg === 'due_soon' ? '#FEF3C7' : '#DBEAFE', urg === 'overdue' ? '#991B1B' : urg === 'due_soon' ? '#92400E' : '#1E40AF')}>
                       📅 {row.plannedDate ? fmt(row.plannedDate) : 'no date'}{urg === 'overdue' ? ' · missed' : urg === 'due_soon' ? ' · due soon' : ''}
                     </span>}
@@ -110,15 +111,15 @@ export default function MobileFmsSheet({ processCode, rows, allBatches, saving, 
                 </div>
                 {canEdit && (
                   <div className="edit-only" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                    <button onClick={() => !anyDone && onDone(row)} disabled={anyDone || saving}
+                    <button onClick={() => !anyDone && onDone(row)} disabled={anyDone || !!row.noDate || saving}
                       style={{ ...btn, gridColumn: anyDone ? undefined : '1 / -1', background: isDone ? '#DCFCE7' : anyDone ? '#F3F4F6' : '#16A34A', color: isDone ? '#16A34A' : anyDone ? '#9CA3AF' : '#fff' }}>
                       {isDone ? '✓ Done' : '✓ Mark Done'}
                     </button>
-                    {(allowFaulty || isFaulty) && <button onClick={() => !anyDone && onFaulty(row)} disabled={anyDone || saving}
+                    {(allowFaulty || isFaulty) && <button onClick={() => !anyDone && onFaulty(row)} disabled={anyDone || !!row.noDate || saving}
                       style={{ ...btn, background: isFaulty ? '#FEE2E2' : 'var(--bg-primary)', color: anyDone && !isFaulty ? '#9CA3AF' : '#DC2626', border: `1px solid ${anyDone && !isFaulty ? '#E5E7EB' : '#DC2626'}` }}>
                       {isFaulty ? '⚠ Faulty' : '⚠ Faulty'}
                     </button>}
-                    {(allowFob || hasFob) && <button onClick={() => !anyDone && onFob(row)} disabled={anyDone || saving}
+                    {(allowFob || hasFob) && <button onClick={() => !anyDone && onFob(row)} disabled={anyDone || !!row.noDate || saving}
                       style={{ ...btn, background: hasFob ? '#F3E8FF' : 'var(--bg-primary)', color: anyDone && !hasFob ? '#9CA3AF' : '#7C3AED', border: `1px solid ${anyDone && !hasFob ? '#E5E7EB' : '#7C3AED'}` }}>
                       {hasFob ? '✓ FOB' : '+ FOB'}
                     </button>}

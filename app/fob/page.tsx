@@ -5,6 +5,8 @@ import { useIsMobile } from '@/lib/useIsMobile'
 import MobileRecordCards, { mbtn } from '@/components/MobileRecordCards'
 import ReprocessModal from '@/components/ReprocessModal'
 
+import React from 'react'
+import RecordGrid, { RGCol, useProcessNames, rgBtn } from '@/components/RecordGrid'
 import { useEffect, useState, useCallback } from 'react'
 import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
 
@@ -58,6 +60,7 @@ const COLUMNS = [
 export default function FobPage() {
   const [isAdmin, setIsAdmin] = useState(false)
   const isMobile = useIsMobile()
+  const procNames = useProcessNames()
   useEffect(() => { setIsAdmin(isAdminUser(getActiveUserRecord())) }, [])
   const [records,     setRecords]     = useState<any[]>([])
   const [loading,     setLoading]     = useState(true)
@@ -270,272 +273,58 @@ export default function FobPage() {
     )
   }
 
+  // ── Desktop: the shared record look (components/RecordGrid.tsx)
+  const nm = (c: any) => c ? (procNames[c] || c) : ''
+  const whereNow = (st: any, cur: any) => st === 'repairing' ? 'waiting to split' : st === 'pending' ? 'split done · not sent yet'
+    : st === 'in-process' ? `split done · now at ${nm(cur)}` : st === 'done' ? 'completed' : st === 'faulty' ? 'faulty again' : String(st || '')
+  const lnk = (href: string, t: string) => <a href={href} style={{ color: '#2563EB', fontWeight: 600, fontSize: 12, textDecoration: 'none', whiteSpace: 'nowrap' }}> {t} ›</a>
+  const batchCell = (r: any) => <><a href={r.batch_id_str && r.batch_id_str !== '-' ? `/batches/${encodeURIComponent(r.batch_id_str)}` : undefined} style={{ color: 'var(--accent)', fontWeight: 700, textDecoration: 'none' }}>{r.batch_id_str || '-'}</a>
+    <div className="ord-tiny">{[r.sub_prod_no, r.party !== '-' ? r.party : ''].filter(Boolean).join(' · ')}</div></>
+  const extra = (keys: [string, string, number][]): RGCol[] => keys.map(([key, label, width]) => ({ key, label, width, hidden: true }))
+  const acts: React.CSSProperties = { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }
+  const nextFob = (r: any) => (r.status || 'open') === 'open' || r.status === 'sent'
+      ? <><span className="ord-tiny">waiting at {nm(r.process_code)}</span>{lnk(`/fms/${encodeURIComponent(r.process_code || '')}`, `${nm(r.process_code)} FMS`)}</>
+    : r.status === 'repairing' ? <>{r.reprocess_type === 'partial'
+        ? <>Partial: {r.reprocess_kg} kg → <b>{r.batch_id_str}</b> ({whereNow(r.batch_status, r.batch_current)}) · the rest went on to {nm(r.next_process) || 'completed'}</>
+        : <>Full reprocess → <b>{r.batch_id_str}</b> · {whereNow(r.batch_status, r.batch_current)}</>}{lnk('/repairing-order', 'Repairing')}</>
+    : r.status === 'approved' ? <>Approved{r.approved_at ? ` ${fmtDateTime(r.approved_at)}` : ''} · batch {r.batch_status === 'done' ? 'completed' : r.batch_current ? `now at ${nm(r.batch_current)}` : String(r.batch_status || '')}</> : '-'
+  const stFob = (r: any) => { const s = r.status || 'open'; return <span className={'spl-stg ' + (s === 'open' ? 'bad' : s === 'sent' ? 'run' : s === 'repairing' ? 'wait' : 'ok')}>{s === 'open' ? 'Open' : s === 'sent' ? '📤 Sent' : s === 'repairing' ? 'In repair' : 'Approved'}</span> }
+  const columns: RGCol[] = [
+    { key: 'created_at', label: 'Raised', width: 128, render: r => <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.created_at)}</span>, text: r => fmtDateTime(r.created_at) },
+    { key: 'batch_id_str', label: 'Batch', width: 190, render: batchCell, text: r => `${r.batch_id_str} ${r.sub_prod_no || ''} ${r.party}` },
+    ...extra([['order_number','Order #',120],['sub_prod_no','Sub Prod No.',120],['party','Party',120],['sub_party','Sub Party',110],['article','Article',110],['blend','Blend',70],['gsm','GSM',60],['lab_no','Lab No.',90],['challan_no','Challan No.',100]]).slice(0, 5),
+    { key: 'color', label: 'Colour', width: 120, render: r => <b>{r.color}</b> },
+    ...extra([['blend','Blend',70],['gsm','GSM',60],['lab_no','Lab No.',90],['challan_no','Challan No.',100]]),
+    { key: 'fob_kg', label: 'FOB kg', width: 80, num: true, render: r => <b>{r.fob_kg}</b> },
+    ...extra([['kg','Batch kg',80],['qty_mtr','Qty (mtr)',80],['no_of_taka','Taka',60]]),
+    ...extra([['type_of_finish','Finish',100],['type_of_packing','Packing',90],['supervisor','Supervisor',110],['machine','Machine',150]]),
+    { key: 'process_code', label: 'Process · type', width: 160, render: r => <><b>{nm(r.process_code)}</b> · {r.fob_type === 'rolling' ? 'Rolling FOB' : 'Dyeing FOB'}</>, text: r => `${nm(r.process_code)} ${r.fob_type} fob` },
+    { key: 'notes', label: 'Reason', width: 170 },
+    { key: 'sent_at', label: 'Sent', width: 128, hidden: true, render: r => r.sent_at ? fmtDateTime(r.sent_at) : '-', text: r => r.sent_at ? fmtDateTime(r.sent_at) : '' },
+    { key: 'status', label: 'Status', width: 110, render: stFob, text: r => r.status === 'repairing' ? 'in repair' : String(r.status || 'open') },
+    { key: 'next', label: 'What happened next', width: 290, render: nextFob },
+    { key: 'actions', label: 'Actions', width: 330, text: () => '', render: r => (
+      <div style={acts}>
+        {!r.sent_at && (r.status || 'open') === 'open' && <button className="edit-only" onClick={() => handleMarkSent(r.id)} disabled={saving} style={rgBtn('blue')}>📤 Mark sent</button>}
+        {((r.status || 'open') === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => handleFobApproved(r)} disabled={saving} style={rgBtn('green')}>✓ Approved</button>}
+        {((r.status || 'open') === 'open' || r.status === 'sent') && <button className="edit-only" onClick={() => setReprocessModal(r)} disabled={saving} style={rgBtn('amber')}>🔄 Reprocess</button>}
+        <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ notes: r.notes || '' }) }} style={rgBtn('grey')}>Notes</button>
+        {isAdmin && r.status === 'approved' && <button onClick={() => handleDelete(r.id)} style={rgBtn('red')}>Delete</button>}
+      </div>) },
+  ]
+  const isOpen = (r: any) => (r.status || 'open') === 'open' || r.status === 'sent'
   return (
-    <div className="content" style={{ display:'flex', flexDirection:'column',
-      height:'calc(100vh - 42px)', padding:'12px 16px 0', gap:0 }}>
-
-      {/* Stats */}
-      <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(110px,1fr))', gap:10, marginBottom:12, flexShrink:0 }}>
-        {[
-          { label:'Total',     value:stats.total,     color:'var(--text-primary)' },
-          { label:'Dyeing',    value:stats.dyeing,    color:'var(--accent)'  },
-          { label:'Rolling',   value:stats.rolling,   color:'var(--purple)'  },
-          { label:'Open',      value:stats.open,      color:'var(--danger)'  },
-          { label:'Sent',      value:stats.sent,      color:'#2563EB'        },
-          { label:'In Repair', value:stats.repairing, color:'#D97706'        },
-          { label:'Approved',  value:stats.approved,  color:'var(--success)' },
-        ].map(s => (
-          <div key={s.label} style={{ background:'var(--bg-secondary)',
-            border:'1px solid var(--border-light)', borderRadius:8, padding:'10px 14px' }}>
-            <div style={{ fontSize:10, fontWeight:700, color:'var(--text-tertiary)',
-              textTransform:'uppercase', letterSpacing:'0.05em', marginBottom:2 }}>{s.label}</div>
-            <div style={{ fontSize:24, fontWeight:800, color:s.color }}>{s.value}</div>
-          </div>
-        ))}
-      </div>
-
-      {/* Toolbar */}
-      <div style={{ display:'flex', gap:8, marginBottom:10, flexShrink:0, alignItems:'center', flexWrap:'wrap' }}>
-        <input value={search} onChange={e => setSearch(e.target.value)}
-          placeholder="Search batch, order, party…"
-          style={{ width:240, padding:'6px 10px', fontSize:12,
-            border:'1px solid var(--border-medium)', borderRadius:5,
-            background:'var(--bg-primary)', color:'var(--text-primary)' }} />
-        {(['all','dyeing','rolling'] as const).map(f => (
-          <button key={f} onClick={() => setTypeFilter(f)}
-            style={{ fontSize:11, padding:'5px 12px', borderRadius:6, cursor:'pointer', border:'none',
-              fontWeight: typeFilter===f ? 700 : 400,
-              background: typeFilter===f ? 'var(--accent)' : 'var(--bg-secondary)',
-              color: typeFilter===f ? '#fff' : 'var(--text-secondary)' }}>
-            {f === 'all' ? 'All Types' : f.charAt(0).toUpperCase()+f.slice(1)}
-          </button>
-        ))}
-        {(['all','open','sent','repairing','approved'] as const).map(f => (
-          <button key={f} onClick={() => setStatusFilter(f)}
-            style={{ fontSize:11, padding:'5px 12px', borderRadius:6, cursor:'pointer', border:'none',
-              fontWeight: statusFilter===f ? 700 : 400,
-              background: statusFilter===f ? 'var(--danger)' : 'var(--bg-secondary)',
-              color: statusFilter===f ? '#fff' : 'var(--text-secondary)' }}>
-            {FOB_STATUS_LABEL[f]}
-          </button>
-        ))}
-        <div style={{ position:'relative', marginLeft:'auto' }}>
-          <button onClick={() => setShowColMenu(v => !v)}
-            style={{ padding:'6px 12px', fontSize:12, border:'1px solid var(--border-medium)',
-              borderRadius:6, background:'var(--bg-primary)', cursor:'pointer' }}>
-            ⊞ Columns ({visibleCols.length}/{COLUMNS.length})
-          </button>
-          {showColMenu && (
-            <div style={{ position:'absolute', right:0, top:'110%', zIndex:100,
-              background:'white', border:'1px solid var(--border-medium)', borderRadius:8,
-              padding:12, minWidth:200, boxShadow:'0 4px 16px rgba(0,0,0,0.12)',
-              maxHeight:360, overflowY:'auto' }}>
-              <button onClick={() => setHiddenCols(new Set())}
-                style={{ fontSize:11, padding:'3px 8px', border:'1px solid var(--border-medium)',
-                  borderRadius:4, cursor:'pointer', marginBottom:8 }}>Show All</button>
-              {COLUMNS.map(col => (
-                <label key={col.key} style={{ display:'flex', alignItems:'center', gap:8,
-                  padding:'3px 0', cursor:'pointer', fontSize:12 }}>
-                  <input type="checkbox" checked={!hiddenCols.has(col.key)}
-                    onChange={() => setHiddenCols(prev => {
-                      const n = new Set(prev); n.has(col.key) ? n.delete(col.key) : n.add(col.key); return n
-                    })} style={{ accentColor:'var(--accent)' }} />
-                  {col.label}
-                </label>
-              ))}
-            </div>
-          )}
-        </div>
-        <RefreshStamp />
-        <button className="small" onClick={() => load()}>⟳</button>
-      </div>
-
-      {toast && (
-        <div style={{ flexShrink:0, background:'var(--success-light)', color:'var(--success)',
-          border:'1px solid var(--success)', borderRadius:8, padding:'8px 14px',
-          marginBottom:8, fontSize:13, fontWeight:600 }}>{toast}</div>
-      )}
-
-      {/* Table */}
-      <div style={{ flex:1, minHeight:0, background:'var(--bg-primary)',
-        border:'1px solid var(--border-light)', borderRadius:8, overflow:'hidden',
-        display:'flex', flexDirection:'column' }}>
-        {filtered.length === 0 ? (
-          <div style={{ display:'flex', alignItems:'center', justifyContent:'center',
-            flex:1, color:'var(--text-tertiary)', fontSize:14 }}>
-            {records.length === 0 ? 'No FOB records yet.' : 'No records match your filters.'}
-          </div>
-        ) : (
-          <div style={{ flex:1, overflow:'auto' }}>
-            <table style={{ width:'100%', borderCollapse:'collapse', tableLayout:'fixed' }}>
-              <colgroup>{visibleCols.map(c => <col key={c.key} style={{ width:c.width }} />)}</colgroup>
-              <thead style={{ position:'sticky', top:0, zIndex:10, background:'var(--bg-secondary)' }}>
-                <tr>
-                  {visibleCols.map(col => (
-                    <th key={col.key} style={{ padding:'9px 10px', textAlign:'left', fontSize:10,
-                      fontWeight:700, color:'var(--text-tertiary)', textTransform:'uppercase',
-                      letterSpacing:'0.05em', borderBottom:'2px solid var(--border-light)',
-                      borderRight:'1px solid var(--border-light)', whiteSpace:'nowrap',
-                      overflow:'hidden', width:col.width }}>
-                      {col.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((r, i) => (
-                  <tr key={r.id||i} style={{
-                    background: i%2===0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
-                    borderBottom:'1px solid var(--border-light)' }}>
-                    {visibleCols.map(col => {
-                      const s: React.CSSProperties = { padding:'9px 10px', fontSize:12,
-                        color:'var(--text-primary)', overflow:'hidden',
-                        textOverflow:'ellipsis', whiteSpace:'nowrap', width:col.width }
-                      switch(col.key) {
-                        case 'sent_at': return (
-                          <td key={col.key} style={{...s, fontSize:11, color:'var(--text-tertiary)'}}>
-                            {fmtDateTime(r.sent_at || r.created_at)}
-                          </td>
-                        )
-                        case 'order_number': return (
-                          <td key={col.key} style={{...s, fontWeight:700, color:'var(--accent)'}}>
-                            {r.order_number}
-                          </td>
-                        )
-                        case 'batch_id_str': return (
-                          <td key={col.key} style={{...s, fontWeight:700, color:'var(--accent)'}}>
-                            {r.batch_id_str || r.batch_id}
-                          </td>
-                        )
-                        case 'sub_prod_no': return <td key={col.key} style={s}><SubProdCell value={r.sub_prod_no} /></td>
-                        case 'kg': return (
-                          <td key={col.key} style={{...s, fontWeight:700, color:'var(--accent)'}}>
-                            {r.kg} Kg
-                          </td>
-                        )
-                        case 'fob_kg': return (
-                          <td key={col.key} style={{...s, fontWeight:700, color:'var(--purple)'}}>
-                            {r.fob_kg} Kg
-                          </td>
-                        )
-                        case 'gsm': return (
-                          <td key={col.key} style={{...s, fontWeight:700, color:'var(--accent)'}}>
-                            {r.gsm}
-                          </td>
-                        )
-                        case 'color': return (
-                          <td key={col.key} style={{...s, color:'var(--accent)'}}>{r.color}</td>
-                        )
-                        case 'lab_no': return (
-                          <td key={col.key} style={{...s, fontSize:11, color:'var(--accent)'}}>
-                            {r.lab_no}
-                          </td>
-                        )
-                        case 'challan_no': return (
-                          <td key={col.key} style={{...s, fontSize:11, color:'var(--accent)'}}>
-                            {r.challan_no}
-                          </td>
-                        )
-                        case 'qty_mtr': return (
-                          <td key={col.key} style={{...s, fontWeight:600, color:'var(--accent)'}}>
-                            {r.qty_mtr}
-                          </td>
-                        )
-                        case 'process_code': return (
-                          <td key={col.key} style={{...s, textAlign:'center'}}>
-                            <span style={{ display:'inline-flex', alignItems:'center',
-                              justifyContent:'center', width:28, height:28, borderRadius:'50%',
-                              background:'var(--accent)', color:'#fff', fontSize:11, fontWeight:700 }}>
-                              {r.process_code}
-                            </span>
-                          </td>
-                        )
-                        case 'fob_type': return (
-                          <td key={col.key} style={s}>
-                            <span style={{ fontSize:11, fontWeight:700, padding:'2px 8px',
-                              borderRadius:4,
-                              background: r.fob_type==='dyeing' ? 'var(--accent-light)' : 'var(--purple-light)',
-                              color: r.fob_type==='dyeing' ? 'var(--accent)' : 'var(--purple)' }}>
-                              {r.fob_type}
-                            </span>
-                          </td>
-                        )
-                        case 'status': return (
-                          <td key={col.key} style={s}>
-                            <span style={{ padding:'3px 8px', borderRadius:4, fontSize:11,
-                              fontWeight:600,
-                              background: (FOB_BADGE[r.status || 'open'] || FOB_BADGE.open).bg,
-                              color: (FOB_BADGE[r.status || 'open'] || FOB_BADGE.open).color }}>
-                              {FOB_STATUS_LABEL[r.status || 'open'] || r.status}
-                            </span>
-                          </td>
-                        )
-                        case 'actions': return (
-                          <td key={col.key} style={{...s, overflow:'visible'}}>
-                            <div style={{ display:'flex', gap:4, flexWrap:'wrap' }}>
-                              {!r.sent_at && r.status === 'open' && (
-                                <button className="edit-only" onClick={() => handleMarkSent(r.id)} disabled={saving}
-                                  style={{ padding:'3px 8px', fontSize:11, fontWeight:700,
-                                    border:'none', borderRadius:4, cursor:'pointer',
-                                    background:'#2563EB', color:'white' }}>
-                                  📤 Mark Sent
-                                </button>
-                              )}
-                              {r.sent_at && (
-                                <span style={{ fontSize:10, color:'#2563EB', fontWeight:600,
-                                  padding:'3px 6px', background:'#DBEAFE', borderRadius:4 }}>
-                                  📤 {new Date(r.sent_at).toLocaleDateString('en-GB')}
-                                </span>
-                              )}
-                              {(r.status === 'open' || r.status === 'sent') && (<>
-                                <button className="edit-only" onClick={() => handleFobApproved(r)} disabled={saving}
-                                  style={{ padding:'3px 8px', fontSize:11, fontWeight:700,
-                                    border:'none', borderRadius:4, cursor:'pointer',
-                                    background:'#16A34A', color:'white' }}>
-                                  ✓ Approved
-                                </button>
-                                <button className="edit-only" onClick={() => setReprocessModal(r)} disabled={saving}
-                                  style={{ padding:'3px 8px', fontSize:11, fontWeight:700,
-                                    border:'none', borderRadius:4, cursor:'pointer',
-                                    background:'#D97706', color:'white' }}>
-                                  🔄 Reprocess
-                                </button>
-                              </>)}
-                              {r.status === 'approved' && (
-                                <span style={{ fontSize:10, color:'#16A34A', fontWeight:700,
-                                  padding:'3px 6px', background:'#DCFCE7', borderRadius:4 }}>
-                                  ✓ Approved
-                                </span>
-                              )}
-                              {r.status === 'repairing' && (
-                                <span style={{ fontSize:10, color:'#D97706', fontWeight:600,
-                                  padding:'3px 6px', background:'#FEF3C7', borderRadius:4 }}>
-                                  🔄 Repairing
-                                </span>
-                              )}
-                              <button className="xs edit-only"
-                                onClick={() => { setEditModal(r); setEditData({ notes:r.notes||'' }) }}>
-                                Edit
-                              </button>
-                              {/* only an admin, only an approved FOB (the server refuses others) */}
-                              {isAdmin && r.status === 'approved' && (
-                                <button className="xs danger" onClick={() => handleDelete(r.id)}>Del</button>
-                              )}
-                            </div>
-                          </td>
-                        )
-                        default: return <td key={col.key} style={s}>{r[col.key] ?? '-'}</td>
-                      }
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
+    <>
+      <RecordGrid code="FOB" color="#7C3AED" title="FOB" subtitle="Batches waiting for a FOB decision · the batch stays at its process until Approved or Reprocess"
+        kpis={[{ label: 'Open', value: stats.open, color: stats.open ? '#B91C1C' : undefined }, { label: 'Sent', value: stats.sent }, { label: 'In repair', value: stats.repairing, color: '#B45309' },
+          { label: 'Approved', value: stats.approved, color: '#047857' }, { label: 'Dyeing / Rolling', value: `${stats.dyeing} / ${stats.rolling}` }]}
+        tabs={[{ key: 'open', label: 'Open', match: isOpen }, { key: 'repairing', label: 'In repair', match: r => r.status === 'repairing' },
+          { key: 'closed', label: 'Closed', match: r => r.status === 'approved' }, { key: 'all', label: 'All', match: () => true }]}
+        defaultTab="open" rows={records} columns={columns} idOf={r => r.id} prefPage="fob"
+        searchFields={r => [r.order_number, r.party, r.batch_id_str, r.sub_prod_no, r.color, r.fob_type, r.article]}
+        processOf={r => r.process_code || ''} processNames={procNames} onRefresh={load} toast={toast}
+        legend="Mark sent = the FOB sample has gone out · Approved sends the batch to its next step · Reprocess sends fabric to Repairing" emptyText="No FOB records." />
       {modals}
-    </div>
+    </>
   )
 }

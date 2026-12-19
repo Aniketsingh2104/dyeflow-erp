@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { dbSelect, dbInsert, dbUpdate, dbDelete, sb, auditLog } from '@/lib/supabase'
 import { requireAdmin } from '@/lib/auth'
 import { canonicalCode } from '@/lib/processCodes'
-import { heldBatchMsg } from '@/lib/holdCheck'
+import { sheetLockMsg } from '@/lib/holdCheck'
 import { guard, pick, canWorkProcess } from '@/lib/access'
 import { visibleOrderIds } from '@/lib/scopeServer'
 import { rpc, rpcFail } from '@/lib/rpc'
@@ -487,7 +487,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: false, error: 'batch_id and process_code required' }, { status: 400 })
       }
       if (!canWorkProcess(g.user!, process_code)) return noProcess(process_code)
-      { const held = await heldBatchMsg(batch_id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
+      { const held = await sheetLockMsg(batch_id, process_code); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
       const r = await rpc<any>('df_process_done', { p_batch: batch_id, p_code: process_code })
       if (r.error) return rpcFail(r)
       await refreshOrderStatus(r.data?.order_id)   // keep orders.status in step (lib/orderStatus.ts)
@@ -501,7 +501,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: false, error: 'batch_id and process_code required' }, { status: 400 })
       }
       if (!canWorkProcess(g.user!, process_code)) return noProcess(process_code)
-      { const held = await heldBatchMsg(batch_id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
+      { const held = await sheetLockMsg(batch_id, process_code); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
       const r = await rpc<any>('df_mark_faulty', {
         p_batch: batch_id, p_code: process_code, p_type: faulty_type || null,
         p_kg: faulty_kg !== undefined && faulty_kg !== '' && faulty_kg !== null ? Number(faulty_kg) : null,

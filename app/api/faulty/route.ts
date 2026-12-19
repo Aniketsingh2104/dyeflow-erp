@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
     let orderMap: Record<string,any> = {}
 
     if (batchIds.length) {
-      const { data: batches } = await dbSelectIn('batches', 'id', batchIds, 'id,batch_id,sub_prod_no,kg,mtr,taka,sent_at,created_at,process_route,machines(id,name)'
+      const { data: batches } = await dbSelectIn('batches', 'id', batchIds, 'id,batch_id,sub_prod_no,kg,mtr,taka,status,current_process,sent_at,created_at,process_route,machines(id,name)'
       )
       for (const b of batches||[]) batchMap[b.id] = b
     }
@@ -39,6 +39,8 @@ export async function GET(req: NextRequest) {
       const order = orderMap[r.order_id] || {}
       return {
         ...r,
+        batch_status:  batch.status || null,            // where the fabric of this record is now
+        batch_current: batch.current_process || null,
         batch_id_str: batch.batch_id || r.batch_id,
         batch_uuid:   r.batch_id,
         sub_prod_no:  batch.sub_prod_no || null,

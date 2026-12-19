@@ -3,6 +3,8 @@
 import { SubProdCell } from '@/components/SubProd'
 import { useIsMobile } from '@/lib/useIsMobile'
 import MobileRecordCards, { mbtn } from '@/components/MobileRecordCards'
+import React from 'react'
+import RecordGrid, { RGCol, useProcessNames, rgBtn } from '@/components/RecordGrid'
 import { useEffect, useState, useCallback } from 'react'
 import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
 
@@ -54,6 +56,7 @@ export default function RepairingOrderPage() {
 
   const [editModal,     setEditModal]     = useState<any>(null)
   const isMobile = useIsMobile()
+  const procNames = useProcessNames()
   const [editData,      setEditData]      = useState<any>({})
   const [splitModal,    setSplitModal]    = useState<any>(null)
   const [splitParts,    setSplitParts]    = useState<any[]>([])
@@ -402,241 +405,54 @@ export default function RepairingOrderPage() {
     )
   }
 
+  // ── Desktop: the shared record look (components/RecordGrid.tsx)
+  const nm = (c: any) => c ? (procNames[c] || c) : ''
+  const whereNow = (st: any, cur: any) => st === 'repairing' ? 'waiting to split' : st === 'pending' ? 'split done · not sent yet'
+    : st === 'in-process' ? `split done · now at ${nm(cur)}` : st === 'done' ? 'completed' : st === 'faulty' ? 'faulty again' : String(st || '')
+  const lnk = (href: string, t: string) => <a href={href} style={{ color: '#2563EB', fontWeight: 600, fontSize: 12, textDecoration: 'none', whiteSpace: 'nowrap' }}> {t} ›</a>
+  const batchCell = (r: any) => <><a href={r.batch_id_str && r.batch_id_str !== '-' ? `/batches/${encodeURIComponent(r.batch_id_str)}` : undefined} style={{ color: 'var(--accent)', fontWeight: 700, textDecoration: 'none' }}>{r.batch_id_str || '-'}</a>
+    <div className="ord-tiny">{[r.sub_prod_no, r.party !== '-' ? r.party : ''].filter(Boolean).join(' · ')}</div></>
+  const extra = (keys: [string, string, number][]): RGCol[] => keys.map(([key, label, width]) => ({ key, label, width, hidden: true }))
+  const acts: React.CSSProperties = { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }
+  const waiting = (r: any) => r.batch_status === 'repairing'
+  const columns: RGCol[] = [
+    { key: 'created_at', label: 'Created', width: 128, render: r => <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.created_at)}</span>, text: r => fmtDateTime(r.created_at) },
+    { key: 'batch_id_str', label: 'Repair batch', width: 190, render: r => <>{batchCell(r)}<div className="ord-tiny">{r.reprocess_type === 'partial' ? 'partial' : r.reprocess_type || ''}</div></>, text: r => `${r.batch_id_str} ${r.sub_prod_no || ''} ${r.party} ${r.reprocess_type || ''}` },
+    ...extra([['order_number','Order #',120],['sub_prod_no','Sub Prod No.',120],['party','Party',120],['sub_party','Sub Party',110],['article','Article',110]]),
+    { key: 'color', label: 'Colour', width: 120, render: r => <b>{r.color}</b> },
+    ...extra([['blend','Blend',70],['gsm','GSM',60],['lab_no','Lab No.',90],['challan_no','Challan No.',100]]),
+    { key: 'repair_kg', label: 'Repair kg', width: 84, num: true, render: r => <b>{r.repair_kg}</b> },
+    ...extra([['repair_mtr','Repair mtr',90],['repair_taka','Repair taka',90]]),
+    ...extra([['type_of_finish','Finish',100],['type_of_packing','Packing',90],['supervisor','Supervisor',110],['machine','Machine',150]]),
+    { key: 'source_type', label: 'From', width: 160, render: r => r.source_type === 'reassign' ? 'Started again (re-assigned)'
+        : <>{r.source_type === 'fob' ? 'FOB' : 'Faulty'}{r.source_process ? ` at ${nm(r.source_process)}` : ''}{lnk(r.source_type === 'fob' ? '/fob' : '/faulty', r.source_type === 'fob' ? 'FOB' : 'Faulty')}</>,
+      text: r => `${r.source_type} ${nm(r.source_process)}` },
+    { key: 'notes', label: 'Reason', width: 140 },
+    { key: 'process_route', label: 'New route', width: 190, render: r => (r.process_route || []).length ? <span style={{ color: '#2563EB', fontWeight: 600, fontSize: 12 }}>{(r.process_route || []).join('/')}</span> : <span className="ord-nil">not assigned yet</span>,
+      text: r => (r.process_route || []).join('/') },
+    { key: 'status', label: 'Status · where now', width: 250, render: r => waiting(r)
+        ? <><span className="spl-stg wait">Waiting to split</span> <span className="ord-tiny">{r.status === 'In Repair' ? 'route assigned by supervisor' : 'no route yet'}</span></>
+        : <><span className="spl-stg ok">✓ Split done</span> <span className="ord-tiny">{r.batch_status === 'pending' ? 'not sent yet' : r.batch_status === 'in-process' ? `now at ${nm(r.batch_current)}` : r.batch_status === 'done' ? 'completed' : String(r.batch_status || '')}</span></>,
+      text: r => waiting(r) ? 'waiting to split' : `split done ${r.batch_status} ${nm(r.batch_current)}` },
+    { key: 'actions', label: 'Actions', width: 330, text: () => '', render: r => (
+      <div style={acts}>
+        {waiting(r) && <button className="edit-only" onClick={() => openSplitModal(r)} disabled={saving} style={rgBtn('blue')}>✂ Split</button>}
+        {waiting(r) && <button className="edit-only" onClick={() => doFullSplit(r)} disabled={saving} style={rgBtn('purple')}>▶ Full Split</button>}
+        <button className="edit-only" onClick={() => { setAssignModal(r); setChosenSup(r.supervisor || '') }} disabled={saving} style={rgBtn('grey')}>👤 Reassign</button>
+        <button className="edit-only" onClick={() => { setEditModal(r); setEditData({ notes: r.notes || '', repair_kg: r.repair_kg }) }} style={rgBtn('grey')}>Notes</button>
+        {waiting(r) && <button className="edit-only" onClick={() => handleDelete(r)} disabled={saving} style={rgBtn('grey')} title="Send this fabric back to the Faulty / FOB page">↩ Undo reprocess</button>}
+      </div>) },
+  ]
   return (
-    <div className="content" style={{ display:'flex', flexDirection:'column',
-      height:'calc(100vh - 42px)', padding:'12px 16px 0', gap:0 }}>
-
-      <div style={{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:10, marginBottom:12, flexShrink:0 }}>
-        {[
-          { label:'Total',     value:stats.total,     color:'var(--text-primary)' },
-          { label:'Pending',   value:stats.pending,   color:'var(--warning)' },
-          { label:'In Repair', value:stats.inRepair,  color:'var(--accent)' },
-          { label:'Completed', value:stats.completed, color:'var(--success)' },
-        ].map(s => (
-          <div key={s.label} style={{ background:'var(--bg-secondary)',
-            border:'1px solid var(--border-light)', borderRadius:8, padding:'10px 14px' }}>
-            <div style={{ fontSize:10, fontWeight:700, color:'var(--text-tertiary)',
-              textTransform:'uppercase', letterSpacing:'0.05em', marginBottom:2 }}>{s.label}</div>
-            <div style={{ fontSize:24, fontWeight:800, color:s.color }}>{s.value}</div>
-          </div>
-        ))}
-      </div>
-
-      <div style={{ display:'flex', gap:8, marginBottom:10, flexShrink:0, alignItems:'center', flexWrap:'wrap' }}>
-        <input value={search} onChange={e => setSearch(e.target.value)}
-          placeholder="Search batch, order, party..."
-          style={{ width:240, padding:'6px 10px', fontSize:12,
-            border:'1px solid var(--border-medium)', borderRadius:5,
-            background:'var(--bg-primary)', color:'var(--text-primary)' }} />
-        {(['all','pending','In Repair','completed','rejected'] as const).map(f => (
-          <button key={f} onClick={() => setStatusFilter(f)}
-            style={{ fontSize:11, padding:'5px 12px', borderRadius:6, cursor:'pointer', border:'none',
-              fontWeight: statusFilter===f ? 700 : 400,
-              background: statusFilter===f ? 'var(--accent)' : 'var(--bg-secondary)',
-              color: statusFilter===f ? '#fff' : 'var(--text-secondary)' }}>
-            {f === 'all' ? 'All' : f === 'In Repair' ? 'In Repair' : f.charAt(0).toUpperCase()+f.slice(1)}
-          </button>
-        ))}
-        <div style={{ position:'relative', marginLeft:'auto' }}>
-          <button onClick={() => setShowColMenu(v => !v)}
-            style={{ padding:'6px 12px', fontSize:12, border:'1px solid var(--border-medium)',
-              borderRadius:6, background:'var(--bg-primary)', cursor:'pointer' }}>
-            Columns ({visibleCols.length}/{COLUMNS.length})
-          </button>
-          {showColMenu && (
-            <div style={{ position:'absolute', right:0, top:'110%', zIndex:100,
-              background:'white', border:'1px solid var(--border-medium)', borderRadius:8,
-              padding:12, minWidth:200, boxShadow:'0 4px 16px rgba(0,0,0,0.12)',
-              maxHeight:360, overflowY:'auto' }}>
-              <button onClick={() => setHiddenCols(new Set())}
-                style={{ fontSize:11, padding:'3px 8px', border:'1px solid var(--border-medium)',
-                  borderRadius:4, cursor:'pointer', marginBottom:8 }}>Show All</button>
-              {COLUMNS.map(col => (
-                <label key={col.key} style={{ display:'flex', alignItems:'center', gap:8,
-                  padding:'3px 0', cursor:'pointer', fontSize:12 }}>
-                  <input type="checkbox" checked={!hiddenCols.has(col.key)}
-                    onChange={() => setHiddenCols(prev => {
-                      const n = new Set(prev); n.has(col.key) ? n.delete(col.key) : n.add(col.key); return n
-                    })} style={{ accentColor:'var(--accent)' }} />
-                  {col.label}
-                </label>
-              ))}
-            </div>
-          )}
-        </div>
-        <RefreshStamp />
-        <button className="small" onClick={() => load()}>Refresh</button>
-      </div>
-
-      {toast && (
-        <div style={{ flexShrink:0, background:'var(--success-light)', color:'var(--success)',
-          border:'1px solid var(--success)', borderRadius:8, padding:'8px 14px',
-          marginBottom:8, fontSize:13, fontWeight:600 }}>{toast}</div>
-      )}
-
-      <div style={{ flex:1, minHeight:0, background:'var(--bg-primary)',
-        border:'1px solid var(--border-light)', borderRadius:8, overflow:'hidden',
-        display:'flex', flexDirection:'column' }}>
-        {filtered.length === 0 ? (
-          <div style={{ display:'flex', alignItems:'center', justifyContent:'center',
-            flex:1, color:'var(--text-tertiary)', fontSize:14 }}>
-            {records.length === 0 ? 'No repairing orders yet.' : 'No records match your filters.'}
-          </div>
-        ) : (
-          <div style={{ flex:1, overflow:'auto' }}>
-            <table style={{ width:'100%', borderCollapse:'collapse', tableLayout:'fixed' }}>
-              <colgroup>{visibleCols.map(c => <col key={c.key} style={{ width:c.width }} />)}</colgroup>
-              <thead style={{ position:'sticky', top:0, zIndex:10, background:'var(--bg-secondary)' }}>
-                <tr>
-                  {visibleCols.map(col => (
-                    <th key={col.key} style={{ padding:'9px 10px', textAlign:'left', fontSize:10,
-                      fontWeight:700, color:'var(--text-tertiary)', textTransform:'uppercase',
-                      letterSpacing:'0.05em', borderBottom:'2px solid var(--border-light)',
-                      borderRight:'1px solid var(--border-light)', whiteSpace:'nowrap',
-                      overflow:'hidden', width:col.width }}>
-                      {col.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((r, i) => (
-                  <tr key={r.id||i} style={{
-                    background: i%2===0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
-                    borderBottom:'1px solid var(--border-light)',
-                    borderLeft: `3px solid ${r.status==='completed'?'var(--success)':r.status==='rejected'?'var(--danger)':'var(--warning)'}` }}>
-                    {visibleCols.map(col => {
-                      const s: React.CSSProperties = { padding:'9px 10px', fontSize:12,
-                        color:'var(--text-primary)', overflow:'hidden',
-                        textOverflow:'ellipsis', whiteSpace:'nowrap', width:col.width }
-                      switch(col.key) {
-                        case 'created_at': return (
-                          <td key={col.key} style={{...s, fontSize:11, color:'var(--text-tertiary)'}}>
-                            {fmtDateTime(r.created_at)}
-                          </td>
-                        )
-                        case 'order_number': return (
-                          <td key={col.key} style={{...s, fontWeight:700, color:'var(--accent)'}}>
-                            {r.order_number || '-'}
-                          </td>
-                        )
-                        case 'sub_prod_no': return <td key={col.key} style={s}><SubProdCell value={r.sub_prod_no} /></td>
-                        case 'batch_id_str': return (
-                          <td key={col.key} style={{...s, fontWeight:700, color:'var(--accent)'}}>
-                            {r.batch_id_str || r.batch_id || '-'}
-                          </td>
-                        )
-                        case 'repair_kg': return (
-                          <td key={col.key} style={{...s, fontWeight:700, color:'var(--danger)'}}>
-                            {r.repair_kg ? `${r.repair_kg} Kg` : '-'}
-                          </td>
-                        )
-                        case 'repair_mtr': return (
-                          <td key={col.key} style={{...s, fontWeight:600, color:'var(--accent)'}}>
-                            {r.repair_mtr || '-'}
-                          </td>
-                        )
-                        case 'repair_taka': return (
-                          <td key={col.key} style={{...s, fontWeight:600, color:'var(--accent)'}}>
-                            {r.repair_taka || '-'}
-                          </td>
-                        )
-                        case 'gsm': return (
-                          <td key={col.key} style={{...s, fontWeight:700, color:'var(--accent)'}}>
-                            {r.gsm || '-'}
-                          </td>
-                        )
-                        case 'color': return (
-                          <td key={col.key} style={{...s, color:'var(--accent)'}}>{r.color || '-'}</td>
-                        )
-                        case 'process_route': return (
-                          <td key={col.key} style={{...s, fontSize:11, whiteSpace:'normal'}}>
-                            {Array.isArray(r.process_route) ? r.process_route.join(' -> ') : (r.process_route || '-')}
-                          </td>
-                        )
-                        case 'source_type': return (
-                          <td key={col.key} style={s}>
-                            <span style={{ fontSize:11, fontWeight:700, padding:'2px 7px',
-                              borderRadius:4,
-                              background: r.source_type==='fob' ? 'var(--purple-light)' : r.source_type==='reassign' ? 'var(--accent-light)' : 'var(--danger-light)',
-                              color: r.source_type==='fob' ? 'var(--purple)' : r.source_type==='reassign' ? 'var(--accent)' : 'var(--danger)' }}>
-                              {r.source_type === 'reassign' ? 're-assign' : (r.source_type || 'faulty')}
-                            </span>
-                          </td>
-                        )
-                        case 'reprocess_type': return (
-                          <td key={col.key} style={s}>
-                            <span style={{ fontSize:11, fontWeight:600, padding:'2px 7px',
-                              borderRadius:4,
-                              background: r.reprocess_type==='partial' ? '#FEF3C7' : '#F3F4F6',
-                              color: r.reprocess_type==='partial' ? '#D97706' : '#6B7280' }}>
-                              {r.reprocess_type || 'full'}
-                            </span>
-                          </td>
-                        )
-                        case 'status': return (
-                          <td key={col.key} style={s}>
-                            <span style={{ padding:'3px 8px', borderRadius:4, fontSize:11, fontWeight:600,
-                              background: r.status==='pending'?'var(--warning-light)':r.status==='completed'?'var(--success-light)':r.status==='rejected'?'var(--danger-light)':'var(--accent-light)',
-                              color: r.status==='pending'?'var(--warning)':r.status==='completed'?'var(--success)':r.status==='rejected'?'var(--danger)':'var(--accent)' }}>
-                              {r.status}
-                            </span>
-                          </td>
-                        )
-                        case 'actions': return (
-                          <td key={col.key} style={{...s, overflow:'visible'}}>
-                            <div style={{ display:'flex', gap:4, flexWrap:'wrap', alignItems:'center' }}>
-                              <button className="xs edit-only"
-                                onClick={() => { setEditModal(r); setEditData({ notes:r.notes||'', repair_kg:r.repair_kg }) }}>
-                                Edit
-                              </button>
-                              {r.batch_status === 'repairing' ? (<>
-                                <button className="edit-only" onClick={() => openSplitModal(r)} disabled={saving}
-                                  style={{ padding:'3px 8px', fontSize:11, fontWeight:600,
-                                    border:'1px solid var(--accent)', borderRadius:4,
-                                    cursor:'pointer', background:'transparent', color:'var(--accent)' }}>
-                                  Split
-                                </button>
-                                <button className="edit-only" onClick={() => doFullSplit(r)} disabled={saving}
-                                  style={{ padding:'3px 8px', fontSize:11, fontWeight:600,
-                                    border:'none', borderRadius:4, cursor:'pointer',
-                                    background:'#7C3AED', color:'white' }}>
-                                  Full Split
-                                </button>
-                              </>) : (
-                                <span style={{ fontSize:11, fontWeight:700, padding:'3px 8px',
-                                  borderRadius:4, background:'#DCFCE7', color:'#166534' }}>
-                                  Split Done
-                                </span>
-                              )}
-                              <button className="edit-only" onClick={() => { setAssignModal(r); setChosenSup(r.supervisor||'') }}
-                                disabled={saving}
-                                style={{ padding:'3px 8px', fontSize:11, fontWeight:600,
-                                  border:'1px solid #D97706', borderRadius:4,
-                                  cursor:'pointer', background:'#FFFBEB', color:'#92400E' }}>
-                                Reassign
-                              </button>
-                              <button className="edit-only" onClick={() => handleDelete(r)} disabled={saving}
-                                style={{ padding:'3px 8px', fontSize:11, fontWeight:600,
-                                  border:'1px solid #DC2626', borderRadius:4,
-                                  cursor:'pointer', background:'transparent', color:'#DC2626' }}>
-                                ↩ Undo reprocess
-                              </button>
-                            </div>
-                          </td>
-                        )
-                        default: return <td key={col.key} style={s}>{r[col.key] ?? '-'}</td>
-                      }
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
+    <>
+      <RecordGrid code="R" color="#D97706" title="Repairing Order" subtitle="Fabric sent for repair from Faulty / FOB · give it a route and Split — it then runs like a new batch"
+        kpis={[{ label: 'To split', value: records.filter(waiting).length, color: '#B45309' }, { label: 'Split done', value: records.filter(r => !waiting(r)).length, color: '#047857' },
+          { label: 'Repair kg waiting', value: Math.round(records.filter(waiting).reduce((t, r) => t + (parseFloat(r.repair_kg) || 0), 0)).toLocaleString('en-IN') }]}
+        tabs={[{ key: 'waiting', label: 'To split', match: waiting }, { key: 'done', label: 'Split done', match: r => !waiting(r) }, { key: 'all', label: 'All', match: () => true }]}
+        defaultTab="waiting" rows={records} columns={columns} idOf={r => r.id} prefPage="repairing-order"
+        searchFields={r => [r.order_number, r.party, r.batch_id_str, r.sub_prod_no, r.color, r.article, r.notes]}
+        onRefresh={load} toast={toast} legend="Split = several batches · Full Split = one batch · Undo reprocess sends the fabric back to Faulty / FOB (only before the split)" emptyText="No repairing orders." />
       {modals}
-    </div>
+    </>
   )
 }

@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
     const orderMap: Record<string, any> = {}
 
     if (batchIds.length) {
-      const { data: batches } = await dbSelectIn('batches', 'id', batchIds, 'id,batch_id,sub_prod_no,kg,mtr,taka,status,machine_id,process_route,machines(id,name)'
+      const { data: batches } = await dbSelectIn('batches', 'id', batchIds, 'id,batch_id,sub_prod_no,kg,mtr,taka,status,current_process,machine_id,process_route,machines(id,name)'
       )
       for (const b of batches || []) batchMap[b.id] = b
     }
@@ -35,6 +35,15 @@ export async function GET(req: NextRequest) {
       const { data: orders } = await dbSelectIn('orders', 'id', orderIds, 'id,order_number,party,sub_party,article,blend,width,gsm,color,lab_no,lot_no,challan_no,type_of_finish,type_of_packing,supervisors(id,name)'
       )
       for (const o of orders || []) orderMap[o.id] = o
+    }
+
+    // the step where the fabric was marked Faulty / FOB
+    const srcCode: Record<string, string> = {}
+    for (const [tbl, key] of [['faulty_records', 'faulty_id'], ['fob_records', 'fob_id']] as const) {
+      const ids = [...new Set((records || []).map((r: any) => r[key]).filter(Boolean))]
+      if (!ids.length) continue
+      const { data } = await dbSelectIn(tbl, 'id', ids, 'id,process_code')
+      for (const x of (data || []) as any[]) srcCode[x.id] = x.process_code
     }
 
     const enriched = (records || []).map((r: any) => {
@@ -48,6 +57,8 @@ export async function GET(req: NextRequest) {
       const route = waiting ? (assigned ? (batch.process_route || []) : []) : (r.process_route || batch.process_route || [])
       return {
         ...r,
+        source_process:  srcCode[r.faulty_id || r.fob_id] || null,
+        batch_current:   batch.current_process   || null,
         process_route:   route,
         batch_id_str:    batch.batch_id          || '-',
         batch_status:    batch.status            || null,   // 'repairing' = still waiting to be split

@@ -23,6 +23,7 @@ import { batchMachineMap } from '@/lib/machineMap'
 import { isBatchFinished } from '@/lib/batchStatus'
 import { isMachineStep, routeOf, stepDone } from '@/lib/datePlan'
 import { todayIST, ymdIST } from '@/lib/istDate'
+import { loadColPrefs, saveColPrefs, clearColPrefs } from '@/lib/colPrefs'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -101,7 +102,6 @@ const DEFAULT_COLS = [
   { id: 'actions',          label: 'ACTIONS',          visible: true,  width: 300 },
 ]
 type Col = typeof DEFAULT_COLS[number]
-const COL_KEY = 'fms_col_settings_v5'
 const TABS: [string, string][] = [['running', 'Running here'], ['coming', 'Coming next'], ['done', 'Done (7 days)'], ['fault', 'Faulty / FOB'], ['hold', 'On hold']]
 
 export default function FmsProcessPage() {
@@ -121,19 +121,22 @@ export default function FmsProcessPage() {
   const [procInfo, setProcInfo] = useState<{ name: string; names: Record<string, string>; allowFaulty: boolean; allowFob: boolean }>({ name: processCode, names: {}, allowFaulty: true, allowFob: true })
   // numbers on this step that are not done yet (machine → number → batch) — for the "out of order" warning
   const [openNums, setOpenNums] = useState<{ machine: string; num: number; id: string; batch: string }[]>([])
-  const [cols,     setCols]     = useState<Col[]>(() => {
-    try {
-      const s = localStorage.getItem(COL_KEY)
-      if (!s) return DEFAULT_COLS
-      const saved: Col[] = JSON.parse(s)
-      DEFAULT_COLS.forEach((c, i) => {
-        if (saved.some(x => x.id === c.id)) return
-        const after = i > 0 ? saved.findIndex(x => x.id === DEFAULT_COLS[i - 1].id) : -1
-        saved.splice(after + 1, 0, c)
-      })
-      return saved.map(c => ({ ...c, label: DEFAULT_COLS.find(d => d.id === c.id)?.label || c.label }))
-    } catch { return DEFAULT_COLS }
-  })
+  // Columns: remembered per USER and per PROCESS sheet (lib/colPrefs.ts) — hiding
+  // "Machine" on Heat-Set does not hide it on Dyeing, or for another user.
+  const colPage = 'fms:' + processCode
+  const defaultCols = (): Col[] => DEFAULT_COLS.map(c => c.id === 'machine' && !machineStep ? { ...c, visible: false } : c)
+  const [cols,     setCols]     = useState<Col[]>(DEFAULT_COLS)
+  useEffect(() => {
+    const saved = loadColPrefs<Col[]>(colPage)
+    if (!Array.isArray(saved)) { setCols(defaultCols()); return }
+    // a column added later: put it in after its neighbour
+    DEFAULT_COLS.forEach((c, i) => {
+      if (saved.some(x => x.id === c.id)) return
+      const after = i > 0 ? saved.findIndex(x => x.id === DEFAULT_COLS[i - 1].id) : -1
+      saved.splice(after + 1, 0, c)
+    })
+    setCols(saved.filter(c => DEFAULT_COLS.some(d => d.id === c.id)).map(c => ({ ...c, label: DEFAULT_COLS.find(d => d.id === c.id)?.label || c.label })))
+  }, [colPage])   // eslint-disable-line react-hooks/exhaustive-deps
   const [showCols, setShowCols] = useState(false)
   const [resizing, setResizing] = useState<{ id: string; startX: number; startW: number } | null>(null)
   // look
@@ -164,7 +167,7 @@ export default function FmsProcessPage() {
   useEffect(() => {
     if (!resizing) return
     const onMove = (e: MouseEvent) => setCols(p => p.map(c => c.id === resizing.id ? { ...c, width: Math.max(50, Math.round(resizing.startW + e.pageX - resizing.startX)) } : c))
-    const onUp = () => { setResizing(null); setCols(p => { try { localStorage.setItem(COL_KEY, JSON.stringify(p)) } catch {} ; return p }) }
+    const onUp = () => { setResizing(null); setCols(p => { saveColPrefs(colPage, p); return p }) }
     document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp)
     document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none'
     return () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); document.body.style.cursor = ''; document.body.style.userSelect = '' }
@@ -282,6 +285,8 @@ export default function FmsProcessPage() {
         enriched.push({
           ...b,
           cat, held, result,
+          // no Date Calculator date for this step → Done / Faulty / FOB are locked
+          noDate:          bpStatus === 'pending' && !planned && isActive,
           sentAt:          isComing ? '' : ((enterAt as string) || b.sent_at || b.updated_at || b.created_at || ''),
           nowAt:           b.current_process || '',
           orderNo:         order.order_number    || '-',
@@ -345,7 +350,7 @@ export default function FmsProcessPage() {
   }, [loadRows])
   useAutoRefresh(() => loadRows(true))
 
-  const saveCols = (next: Col[]) => { setCols(next); try { localStorage.setItem(COL_KEY, JSON.stringify(next)) } catch {} }
+  const saveCols = (next: Col[]) => { setCols(next); saveColPrefs(colPage, next) }
 
   // ── Actions ─────────────────────────────────────────────────────────────────
 
@@ -357,13 +362,17 @@ export default function FmsProcessPage() {
     return [row, ...rows.filter(r => ids.has(r.id) && r.cat === 'running' && r.bpStatus === 'pending' && !r.hasFob)]
   }
   const heldMsg = (row: any) => `${row.batch_id} is on hold — release the order first.`
+  const noDateMsg = (row: any) => `${row.batch_id} has no planned date for ${procInfo.name} — generate its dates in the Date Calculator first.`
 
   // Done — a collab group (one machine number) is marked together
   const handleDone = async (row: any) => {
     if (row.held) { alert(heldMsg(row)); return }
+    if (row.noDate) { alert(noDateMsg(row)); return }
     const block = collabBlockMessage(row, processCode, allBatches)
     if (block) { alert(block); return }
     const group = groupOf(row)
+    const undated = group.find(r => r.noDate)
+    if (undated) { alert(noDateMsg(undated)); return }
     const heldOne = group.find(r => r.held)
     if (heldOne) { alert(heldMsg(heldOne)); return }
     // machine-sheet order: a lower number on the same machine is not done yet
@@ -467,11 +476,13 @@ export default function FmsProcessPage() {
   }
   const openFaulty = (row: any) => {
     if (row.held) { alert(heldMsg(row)); return }
+    if (row.noDate) { alert(noDateMsg(row)); return }
     const block = collabBlockMessage(row, processCode, allBatches); if (block) { alert(block); return }
     setFaultyModal(row); setFaultyReason('')
   }
   const openFob = (row: any) => {
     if (row.held) { alert(heldMsg(row)); return }
+    if (row.noDate) { alert(noDateMsg(row)); return }
     const block = collabBlockMessage(row, processCode, allBatches); if (block) { alert(block); return }
     setFobModal(row); setFobType('dyeing'); setFobReason('')
   }
@@ -707,6 +718,14 @@ export default function FmsProcessPage() {
         if (row.held) return <span className="spl-stg grey" title="Release the order on the Orders page">⏸ On hold — locked</span>
         const group = groupOf(row)
         const runningHere = sameCode(row.current_process, processCode) && row.status === 'in-process' && !row.is_faulty
+        // no planned date for this step → nothing can be marked until the Date Calculator gives one
+        if (row.noDate || group.some(r => r.noDate)) return (
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <a href="/date-calculator" className="spl-stg bad" style={{ textDecoration: 'none', whiteSpace: 'normal' }}
+              title="Done / Faulty / FOB are locked until this step has a planned date">🔒 No planned date{row.noDate ? '' : ' in the group'} — generate in Date Calculator ›</a>
+            {runningHere && canEdit && <button className="edit-only" onClick={() => handleRollback(row)} disabled={saving} style={{ ...btn, color: '#475569', borderColor: '#CBD5E1' }}>↩ Send back</button>}
+          </div>
+        )
         return (
           <div className="edit-only" style={{ display: canEdit ? 'flex' : 'none', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
             <button onClick={() => handleDone(row)} disabled={saving} style={{ ...btn, background: '#16A34A', borderColor: '#16A34A', color: '#fff' }}
@@ -772,10 +791,10 @@ export default function FmsProcessPage() {
         <div style={{ position: 'relative' }}>
           <button className={'ord-btn fms-colsbtn' + (showCols ? ' on' : '')} onClick={() => setShowCols(v => !v)}>▦ Columns ({visible.length}/{cols.length})</button>
           {showCols && <div className="ord-colsmenu" style={{ left: 0, right: 'auto', maxHeight: '60vh', overflow: 'auto' }}>
-            <div className="ord-mhead">Show columns</div>
+            <div className="ord-mhead">Show columns — only for you, on this sheet</div>
             {cols.map(c => (
               <label key={c.id}><input type="checkbox" checked={c.visible} onChange={() => saveCols(cols.map(x => x.id === c.id ? { ...x, visible: !x.visible } : x))} />{c.label}</label>))}
-            <div className="ord-mhead" style={{ cursor: 'pointer', textTransform: 'none' }} onClick={() => saveCols(DEFAULT_COLS)}>↺ Reset columns</div>
+            <div className="ord-mhead" style={{ cursor: 'pointer', textTransform: 'none' }} onClick={() => { clearColPrefs(colPage); setCols(defaultCols()) }}>↺ Reset columns</div>
           </div>}
         </div>
         <span className="ord-meta"><b>{displayRows.length}</b> batch{displayRows.length === 1 ? '' : 'es'} · <b>{Math.round(displayRows.reduce((t, r) => t + (parseFloat(r.kg) || 0), 0)).toLocaleString('en-IN')}</b> kg</span>
@@ -841,7 +860,7 @@ export default function FmsProcessPage() {
       </div>
       <div className="ord-legend" style={{ flexShrink: 0 }}>
         {machineStep ? 'Sorted by machine, then machine-sheet number · ⛓ purple bar = collab group, one Done for all · ' : 'Sorted by planned date · '}
-        planned date from the Date Calculator (red = date passed) · Faulty / FOB buttons follow Process Master · Done tab keeps 7 days, older by search · drag a column edge to resize
+        planned date from the Date Calculator (red = date passed) · Faulty / FOB buttons follow Process Master · 🔒 = no planned date, nothing can be marked · Done tab keeps 7 days, older by search · drag a column edge to resize
       </div>
 
       {modals}

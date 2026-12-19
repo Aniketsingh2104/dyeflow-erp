@@ -4,7 +4,7 @@ import { canonicalCode } from '@/lib/processCodes'
 import { refreshOrderStatus } from '@/lib/orderStatus'
 import { guard, canWorkProcess } from '@/lib/access'
 import { rpc, rpcFail } from '@/lib/rpc'
-import { heldBatchMsg, heldRecordMsg } from '@/lib/holdCheck'
+import { sheetLockMsg, heldRecordMsg } from '@/lib/holdCheck'
 
 
 export async function GET(req: NextRequest) {
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
     let orderMap:Record<string,any> = {}
 
     if (batchIds.length) {
-      const { data:batches } = await dbSelectIn('batches', 'id', batchIds, 'id,batch_id,sub_prod_no,kg,mtr,taka,sent_at,created_at,process_route,machines(id,name)'
+      const { data:batches } = await dbSelectIn('batches', 'id', batchIds, 'id,batch_id,sub_prod_no,kg,mtr,taka,status,current_process,sent_at,created_at,process_route,machines(id,name)'
       )
       for (const b of batches||[]) batchMap[b.id] = b
     }
@@ -45,6 +45,8 @@ export async function GET(req: NextRequest) {
       const order = orderMap[r.order_id] || {}
       return {
         ...r,
+        batch_status:  batch.status || null,            // where the fabric of this record is now
+        batch_current: batch.current_process || null,
         batch_id_str:  batch.batch_id || r.batch_id,
         batch_uuid:    r.batch_id,
         sub_prod_no:   batch.sub_prod_no || null,
@@ -95,7 +97,7 @@ export async function POST(req: NextRequest) {
     if (!canWorkProcess(g.user!, payload.process_code)) {
       return NextResponse.json({ ok: false, error: `You don't have Edit permission on FMS — ${payload.process_code}.` }, { status: 403 })
     }
-    { const held = await heldBatchMsg(payload.batch_id); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
+    { const held = await sheetLockMsg(payload.batch_id, payload.process_code); if (held) return NextResponse.json({ ok: false, error: held }, { status: 409 }) }
     const r = await rpc<any>('df_fob_create', {
       p_batch: payload.batch_id, p_code: payload.process_code, p_kg: num(payload.fob_kg),
       p_type: payload.fob_type || 'dyeing', p_notes: payload.notes || '',

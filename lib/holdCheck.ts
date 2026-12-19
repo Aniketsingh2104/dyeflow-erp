@@ -5,6 +5,7 @@
  * order is released. '' = not held, else the message to show.
  */
 import { dbSelect } from '@/lib/supabase'
+import { dateColFor, canonicalCode } from '@/lib/processCodes'
 
 export async function heldBatchMsg(batchId: string | null | undefined): Promise<string> {
   if (!batchId) return ''
@@ -22,4 +23,23 @@ export async function heldRecordMsg(table: 'faulty_records' | 'fob_records' | 'r
   if (!id) return ''
   const { data } = await dbSelect(table, { id: `eq.${id}`, limit: '1' }, 'batch_id')
   return heldBatchMsg((data as any[])?.[0]?.batch_id)
+}
+
+/**
+ * A batch can be marked Done / Faulty / FOB at a step only when the Date
+ * Calculator has given that step a planned date. '' = fine, else the message.
+ */
+export async function noDateMsg(batchId: string | null | undefined, code: string): Promise<string> {
+  const col = dateColFor(canonicalCode(code))
+  if (!batchId || !col) return ''
+  const { data, error } = await dbSelect('batch_date_plans', { batch_id: `eq.${batchId}`, limit: '1' }, `batch_id_str,${col}`)
+  if (error) return ''
+  if ((data as any[])?.[0]?.[col]) return ''
+  const { data: bs } = await dbSelect('batches', { id: `eq.${batchId}`, limit: '1' }, 'batch_id')
+  return `${(bs as any[])?.[0]?.batch_id || 'This batch'} has no planned date for ${canonicalCode(code)} — generate its dates in the Date Calculator first.`
+}
+
+/** hold, then planned date — the checks before Done / Faulty / FOB on a sheet */
+export async function sheetLockMsg(batchId: string, code: string): Promise<string> {
+  return (await heldBatchMsg(batchId)) || (await noDateMsg(batchId, code))
 }
