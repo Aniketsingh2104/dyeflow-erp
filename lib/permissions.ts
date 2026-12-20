@@ -78,6 +78,10 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/greige/lots',                 label: 'Greige Lot Details',      group: 'Greige' },
   { path: '/greige/recheck',              label: 'Greige Recheck',          group: 'Greige' },
   { path: '/greige/no-lot',               label: 'Orders without Greige Lot', group: 'Greige' },
+  // the three Greige steps — each done by its own person (tick Edit)
+  { path: '/greige/lot-allocation',       label: 'Greige — Lot no. allocation', group: 'Greige' },
+  { path: '/greige/erp-entry',            label: 'Greige — ERP entry',      group: 'Greige' },
+  { path: '/greige/sikka',                label: 'Greige — Sikka on greige', group: 'Greige' },
   { path: '/greige/open',                 label: 'Greige Open',             group: 'Greige' },
   { path: '/lab/indent',                  label: 'Lab Indent',              group: 'Lab' },
   { path: '/lab/requested',               label: 'Lab Requested',           group: 'Lab' },

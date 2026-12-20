@@ -9,7 +9,9 @@ import { todayIST } from '@/lib/istDate'
 import { canonicalCode } from '@/lib/processCodes'
 import { buildHolidaySet, sundayOffFrom, cleaningPlanFrom, latestCleaningDue } from '@/lib/workdays'
 import { labVisible } from '@/lib/scope'
-import { loadGreigeMatch, reportRows } from '@/lib/greigeServer'
+import { loadGreigeMatch, reportRows, loadGreigeSettings } from '@/lib/greigeServer'
+import { addHoursSkipping } from '@/lib/greigeMatch'
+import { loadHolidaySet } from '@/lib/holidays'
 const addDaysTxt = (ymd: string, n: number) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10)
 
 interface Notice { id: string; type: string; title: string; body: string; link: string; urgent: boolean }
@@ -227,6 +229,27 @@ export async function GET(req: NextRequest) {
   // reply, Lab's answers, and approve / reject of the last 3 days
   if (me?.scope && !me.isParty) {
     try { notes.push(...await unitLabNotices(me.scope, list)) } catch { /* the bell must still open */ }
+  }
+
+  // Greige steps waiting for this person (Greige — Lot no. allocation / ERP entry / Sikka on greige), not for admins
+  if (me && factory && !me.isAdmin) {
+    const mine = ([['lot', '/greige/lot-allocation', 'lot no.'], ['erp', '/greige/erp-entry', 'ERP entry'], ['sikka', '/greige/sikka', 'Sikka']] as const)
+      .filter(([, page]) => hasPage(me, [page], 'edit'))
+    if (mine.length) try {
+      const [{ data: ge }, st, off] = await Promise.all([
+        dbSelectAll<any>('greige_entries', { or: '(lot_done_at.is.null,erp_done_at.is.null,sikka_done_at.is.null)' }, 'id,challan_no,created_at,lot_done_at,erp_done_at,sikka_done_at'),
+        loadGreigeSettings(), loadHolidaySet(null),
+      ])
+      const hrs = { lot: st.lotHours, erp: st.erpHours, sikka: st.sikkaHours }
+      for (const [step, , label] of mine) {
+        const wait = (ge || []).filter((e: any) => !e[`${step}_done_at`] && (step === 'lot' || e.lot_done_at))
+        if (!wait.length) continue
+        const late = wait.filter((e: any) => addHoursSkipping(e.created_at, hrs[step], off) < Date.now()).length
+        notes.push({ id: `greige-step-${step}-${wait.length}-${late}`, type: 'inbox', urgent: late > 0,
+          title: `${wait.length} Greige entr${wait.length > 1 ? 'ies' : 'y'} waiting for your ${label}${late ? ` · ${late} late` : ''}`,
+          body: list(wait.map((e: any) => e.challan_no)), link: '/greige/register' })
+      }
+    } catch { /* section50 not run yet */ }
   }
 
   // Greige → Orders without Greige lot (section50): open rows, for logins that have the page

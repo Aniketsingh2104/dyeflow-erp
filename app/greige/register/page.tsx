@@ -5,12 +5,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import RecordGrid, { RGCol, rgBtn } from '@/components/RecordGrid'
 import { useAutoRefresh } from '@/components/useAutoRefresh'
-import { usePageEdit } from '@/components/PageGuard'
-import { getActiveUserRecord, isAdminUser } from '@/lib/permissions'
+import { getActiveUserRecord, isAdminUser, usePermission } from '@/lib/permissions'
 import { greigeApi, greigePost, StepCell, EntryForm, LotsModal, fmtDT, fmtD } from '@/components/greige/GreigeShared'
 
 export default function GreigeRegisterPage() {
-  const { canEdit } = usePageEdit()
+  // each step is its own person's (User Management → Greige — Lot no. allocation / ERP entry / Sikka on greige)
+  const pLot = usePermission('/greige/lot-allocation'), pErp = usePermission('/greige/erp-entry'), pSik = usePermission('/greige/sikka')
+  const pEntry = usePermission('/greige/entry')
+  const canLot = pLot.canEdit, canErp = pErp.canEdit, canSikka = pSik.canEdit, canEntry = pEntry.canEdit
+  const permsReady = !pLot.loading && !pErp.loading && !pSik.loading
+  const [loaded, setLoaded] = useState(false)
   const [isAdmin, setIsAdmin] = useState(false)
   const [entries, setEntries] = useState<any[]>([])
   const [hours, setHours] = useState({ lot: 6, erp: 24, sikka: 24 })
@@ -29,9 +33,15 @@ export default function GreigeRegisterPage() {
   const load = useCallback(async () => {
     const r = await greigeApi()
     if (!r.ok) return
-    setEntries(r.data || []); if (r.hours) setHours(r.hours); setSetup(r.setup || '')
-    if (first.current) { first.current = false; if ((r.data || []).some((e: any) => !e.lot_done_at)) setTab('lot') }
+    setEntries(r.data || []); if (r.hours) setHours(r.hours); setSetup(r.setup || ''); setLoaded(true)
   }, [])
+  // open on the user's own step (admin: Lot pending when any)
+  useEffect(() => {
+    if (!loaded || !permsReady || !first.current) return
+    first.current = false
+    if (pLot.isAdmin) { if (entries.some(e => !e.lot_done_at)) setTab('lot'); return }
+    setTab(canLot ? 'lot' : canErp ? 'erp' : canSikka ? 'sikka' : 'all')
+  }, [loaded, permsReady])   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load() }, [load])
   useAutoRefresh(() => load())
 
@@ -75,12 +85,14 @@ export default function GreigeRegisterPage() {
         const all = e.lot_done_at && e.erp_done_at && e.sikka_done_at
         return <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
           {all && <span className="spl-stg ok">All done</span>}
-          {canEdit && <>
-            <button className="edit-only" style={rgBtn((e.lots || []).length ? 'grey' : 'green')} disabled={busy} onClick={() => setLotsOf(e)}>{(e.lots || []).length ? '✎ Lots' : '+ Add lot'}</button>
-            {!e.erp_done_at && <button className="edit-only" style={rgBtn('grey')} disabled={busy} onClick={() => post({ action: 'mark_step', id: e.id, step: 'erp' }, `✓ ERP entry done — ${e.challan_no}`)}>ERP ✓</button>}
-            {!e.sikka_done_at && <button className="edit-only" style={rgBtn('grey')} disabled={busy} onClick={() => post({ action: 'mark_step', id: e.id, step: 'sikka' }, `✓ Sikka done — ${e.challan_no}`)}>Sikka ✓</button>}
-            <button className="edit-only" style={rgBtn('grey')} disabled={busy} onClick={() => setForm({ entry: e })}>✎ Edit</button>
-          </>}
+          {canLot && <button style={rgBtn((e.lots || []).length ? 'grey' : 'green')} disabled={busy} onClick={() => setLotsOf(e)}>{(e.lots || []).length ? '✎ Lots' : '+ Add lot'}</button>}
+          {canErp && !e.erp_done_at && (e.lot_done_at
+            ? <button style={rgBtn('green')} disabled={busy} onClick={() => post({ action: 'mark_step', id: e.id, step: 'erp' }, `✓ ERP entry done — ${e.challan_no}`)}>ERP ✓</button>
+            : <span className="ord-tiny" title="ERP entry comes after the lot no.">🔒 ERP after lot no.</span>)}
+          {canSikka && !e.sikka_done_at && (e.lot_done_at
+            ? <button style={rgBtn('green')} disabled={busy} onClick={() => post({ action: 'mark_step', id: e.id, step: 'sikka' }, `✓ Sikka done — ${e.challan_no}`)}>Sikka ✓</button>
+            : <span className="ord-tiny" title="Sikka comes after the lot no.">🔒 Sikka after lot no.</span>)}
+          {canEntry && <button style={rgBtn('grey')} disabled={busy} onClick={() => setForm({ entry: e })}>✎ Edit</button>}
           {isAdmin && e.erp_done_at && <button style={rgBtn('grey')} disabled={busy} title="Admin: take ERP entry back"
             onClick={() => confirm(`Take back ERP entry done on ${e.challan_no}?`) && post({ action: 'undo_step', id: e.id, step: 'erp' }, 'ERP entry taken back')}>↩ ERP</button>}
           {isAdmin && e.sikka_done_at && <button style={rgBtn('grey')} disabled={busy} title="Admin: take Sikka back"
@@ -100,7 +112,7 @@ export default function GreigeRegisterPage() {
         subtitle={`Lot no. within ${hours.lot} h · ERP entry ${hours.erp} h · Sikka ${hours.sikka} h — from the entry, Sundays and holidays not counted`}
         kpis={[{ label: 'Lot pending', value: lotP, color: lotP ? '#B45309' : undefined }, { label: 'ERP pending', value: erpP }, { label: 'Sikka pending', value: skP },
           { label: 'Late', value: nLate, color: nLate ? '#B91C1C' : undefined }, { label: 'Entries', value: entries.length }]}
-        headerRight={canEdit ? <button className="primary edit-only" onClick={() => setForm({ entry: null })}>+ New entry</button> : undefined}
+        headerRight={canEntry ? <button className="primary" onClick={() => setForm({ entry: null })}>+ New entry</button> : undefined}
         tabs={[
           { key: 'lot', label: 'Lot pending', match: e => !e.lot_done_at, dot: entries.some(e => !e.lot_done_at && late(e)) },
           { key: 'erp', label: 'ERP pending', match: e => !e.erp_done_at },
@@ -113,7 +125,7 @@ export default function GreigeRegisterPage() {
         searchPlaceholder="Search challan, party, lot, article…"
         searchFields={e => [e.challan_no, e.party, lotText(e), e.article, e.blend, e.linked_order_no, e.fin_year]}
         onRefresh={load} toast={toast} emptyText="No Greige entries yet — + New entry."
-        legend="A lot number is used once per financial year (1 April – 31 March) · ERP / Sikka done times are the server's · admin can take a step back or delete an entry no order uses"
+        legend="Each step is done by its own person (User Management → Greige — Lot no. allocation / ERP entry / Sikka on greige) · ERP and Sikka come after the lot no. · a lot number is used once per financial year · admin can take a step back or delete an entry no order uses"
       />
       {form && <EntryForm entry={form.entry} hours={hours} onClose={() => setForm(null)} onSaved={() => { setForm(null); say(form.entry ? '✓ Entry saved' : '✓ Entry saved — add its lot no. now'); load() }} />}
       {lotsOf && <LotsModal entry={lotsOf} onClose={() => setLotsOf(null)} onSaved={() => { setLotsOf(null); say('✓ Lots saved'); load() }} />}

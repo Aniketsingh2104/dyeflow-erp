@@ -127,7 +127,7 @@ export async function POST(req: NextRequest) {
     const r = rows?.[0]
     if (!r) return fail('Recheck not found', 404)
     // Lab pages answer Lab rechecks, Greige pages answer Greige rechecks
-    if (me && !me.isAdmin && !hasPage(me, [r.kind === 'lab' ? '/lab' : '/greige'], 'edit'))
+    if (me && !me.isAdmin && !hasPage(me, [r.kind === 'lab' ? '/lab' : '/greige/recheck'], 'edit'))
       return fail(`You don't have Edit permission on ${r.kind === 'lab' ? 'Lab' : 'Greige'} pages.`, 403)
     if (!['open', 'fail'].includes(r.status)) return fail(r.status === 'withdrawn' ? 'The supervisor removed this recheck.' : 'This recheck is already answered.', 409)
     const result = String(body.result || '')

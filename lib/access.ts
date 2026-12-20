@@ -117,10 +117,17 @@ export const POLICY: Record<string, Record<string, Rule>> = {
   'repair-assign': { GET: 'staff', POST: { edit: ['/supervisor', '/repairing-order'] } },
   // Lab / Greige recheck asked from the supervisor page; answered on the Lab / Greige recheck pages
   rechecks: { GET: 'staff', ask: { edit: ['/supervisor'] }, withdraw: { edit: ['/supervisor'] }, receive: { edit: ['/supervisor'] },
-    answer: { edit: ['/lab', '/greige'] } },
-  // Greige (section50): steps / lots / edit = Edit on a Greige page · delete, undo a step, open a closed report row = admin
-  greige:  { GET: 'staff', POST: { edit: ['/greige'] }, delete_entry: 'admin', undo_step: 'admin', report_reopen: 'admin',
-    report_close: { edit: ['/greige/no-lot'] }, pick_year: { edit: ['/greige/lots', '/greige/no-lot'] } },
+    answer: { edit: ['/lab', '/greige/recheck'] } },
+  // Greige (section50). Each step is its own person's (User Management → Greige — Lot no. allocation /
+  // ERP entry / Sikka on greige); the route checks ERP vs Sikka. New / edit entry = Edit on Greige Entry.
+  // Delete, take a step back, open a closed report row = admin.
+  greige:  { GET: 'staff', POST: 'admin',
+    create_entry: { edit: ['/greige/entry'] }, update_entry: { edit: ['/greige/entry'] },
+    create_lots_bulk: { edit: ['/greige/lot-allocation'] },
+    mark_step: { edit: ['/greige/erp-entry', '/greige/sikka'] },
+    update_lot: { edit: ['/greige/lots', '/greige/recheck'] },
+    report_close: { edit: ['/greige/no-lot'] }, pick_year: { edit: ['/greige/lots', '/greige/no-lot'] },
+    delete_entry: 'admin', undo_step: 'admin', report_reopen: 'admin' },
   // Greige Open: sent from the First Process page · Done on its own page · undo = admin
   // 🧹 machine cleaning log (machine sheet banner) · undo = admin
   'machine-cleaning': { GET: 'staff', done: { edit: ['/machines'] }, undo: 'admin' },

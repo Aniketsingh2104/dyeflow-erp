@@ -8,7 +8,7 @@
 // GET ?type=stock     lots + what orders took + what is left (lib/greigeMatch.ts)
 // GET ?type=report    orders without a Greige lot (open / closed by hand / matched later)
 import { NextRequest, NextResponse } from 'next/server'
-import { guard } from '@/lib/access'
+import { guard, hasPage } from '@/lib/access'
 import { rpc } from '@/lib/rpc'
 import { dbSelect, dbSelectAll, dbInsert, dbUpdate, dbDelete, dbUpsert, auditLog } from '@/lib/supabase'
 import { loadHolidaySet } from '@/lib/holidays'
@@ -150,8 +150,13 @@ export async function POST(req: NextRequest) {
   if (action === 'mark_step' || action === 'undo_step') {
     const step = payload.step
     if (!id || !['erp', 'sikka'].includes(step)) return fail('id and step (erp | sikka) required')
-    const { data: cur } = await dbSelect<any>('greige_entries', { id: `eq.${id}`, limit: '1' }, `id,challan_no,${step}_done_at`)
+    const stepName = step === 'erp' ? 'ERP entry' : 'Sikka on greige'
+    // each step is its own person's: Greige — ERP entry / Greige — Sikka on greige
+    if (action === 'mark_step' && g.user && !hasPage(g.user, [step === 'erp' ? '/greige/erp-entry' : '/greige/sikka'], 'edit'))
+      return fail(`You don't have permission for ${stepName} — admin can give it in User Management (Greige — ${stepName}).`, 403)
+    const { data: cur } = await dbSelect<any>('greige_entries', { id: `eq.${id}`, limit: '1' }, `id,challan_no,lot_done_at,${step}_done_at`)
     if (!cur?.[0]) return fail('Entry not found', 404)
+    if (action === 'mark_step' && !cur[0].lot_done_at) return fail(`Enter the lot no. of ${cur[0].challan_no} first — ${stepName} comes after it.`, 409)
     const done = !!cur[0][`${step}_done_at`]
     if (action === 'mark_step' && done) return fail(`${step === 'erp' ? 'ERP entry' : 'Sikka'} is already done.`, 409)
     if (action === 'undo_step' && !done) return fail('Nothing to undo.', 409)

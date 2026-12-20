@@ -2,7 +2,7 @@
 // Shared pieces of the Greige pages (Register, New Entry, Lot Details,
 // Orders without Greige lot): API calls, the entry form, the lots box and
 // the "step" cell (done / time left / late).
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { getOrders } from '@/lib/db'
 import PartyPicker, { PartyOption, partyKeyOf } from '@/components/PartyPicker'
 
@@ -159,6 +159,17 @@ export function LotsModal({ entry, onSaved, onClose }: { entry: any; onSaved: ()
     return ex.length ? ex.map(l => ({ lotNumber: l.lot_number || '', taka: l.taka != null ? String(l.taka) : '' })) : [{ lotNumber: '', taka: '' }]
   })
   const [saving, setSaving] = useState(false)
+  // Enter: Lot number → its Taka · Taka → next row (a new row on the last one)
+  const boxes = useRef<Record<string, HTMLInputElement | null>>({})
+  const [focusRow, setFocusRow] = useState<number | null>(null)
+  useEffect(() => { if (focusRow != null) { boxes.current['lot' + focusRow]?.focus(); setFocusRow(null) } }, [focusRow, rows.length])
+  const onEnter = (i: number, field: 'lot' | 'taka') => (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return
+    e.preventDefault()
+    if (field === 'lot') { boxes.current['taka' + i]?.focus(); return }
+    if (i < rows.length - 1) { boxes.current['lot' + (i + 1)]?.focus(); return }
+    setRows(p => [...p, { lotNumber: '', taka: '' }]); setFocusRow(i + 1)
+  }
   const entryTaka = parseInt(entry.no_of_taka) || 0
   const entryKg = entry.kg != null && entry.kg !== '' ? parseFloat(entry.kg) : null
   const entryQty = entry.qty != null && entry.qty !== '' ? parseFloat(entry.qty) : null
@@ -197,9 +208,9 @@ export function LotsModal({ entry, onSaved, onClose }: { entry: any; onSaved: ()
           return (
             <div key={i} style={{ marginBottom: 8 }}>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <input value={r.lotNumber} placeholder="e.g. 13365" autoFocus={i === 0} onChange={e => upd(i, 'lotNumber', e.target.value)}
+                <input ref={el => { boxes.current['lot' + i] = el }} onKeyDown={onEnter(i, 'lot')} value={r.lotNumber} placeholder="e.g. 13365" autoFocus={i === 0} onChange={e => upd(i, 'lotNumber', e.target.value)}
                   style={{ flex: 1, padding: '7px 10px', fontSize: 13, border: '1px solid var(--border-medium)', borderRadius: 6 }} />
-                <input type="number" min="0" value={r.taka} placeholder="Taka" onChange={e => upd(i, 'taka', e.target.value)}
+                <input ref={el => { boxes.current['taka' + i] = el }} onKeyDown={onEnter(i, 'taka')} type="number" min="0" value={r.taka} placeholder="Taka" onChange={e => upd(i, 'taka', e.target.value)}
                   style={{ width: 90, padding: '7px 10px', fontSize: 13, border: '1px solid var(--border-medium)', borderRadius: 6 }} />
                 <button className="xs" onClick={() => setRows(p => p.filter((_, j) => j !== i))} disabled={rows.length === 1} style={{ opacity: rows.length === 1 ? 0.3 : 1 }}>✕</button>
               </div>
@@ -208,7 +219,10 @@ export function LotsModal({ entry, onSaved, onClose }: { entry: any; onSaved: ()
             </div>
           )
         })}
-        <button className="small" onClick={() => setRows(p => [...p, { lotNumber: '', taka: '' }])} style={{ marginBottom: 12 }}>+ Add another lot</button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+          <button className="small" onClick={() => { setRows(p => [...p, { lotNumber: '', taka: '' }]); setFocusRow(rows.length) }}>+ Add another lot</button>
+          <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>⏎ Enter: lot no. → taka → next row</span>
+        </div>
         <div style={{ padding: '8px 12px', borderRadius: 6, marginBottom: 12, fontSize: 13, fontWeight: 600,
           background: total === entryTaka ? 'var(--success-light)' : 'var(--warning-light)', color: total === entryTaka ? 'var(--success)' : 'var(--warning)' }}>
           Entered so far: {total} / {entryTaka} taka
