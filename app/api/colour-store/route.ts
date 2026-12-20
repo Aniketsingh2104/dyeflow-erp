@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { guard } from '@/lib/access'
-import { dbSelect, dbSelectAll, sb } from '@/lib/supabase'
+import { dbSelect, dbSelectAll, dbUpsert, dbDelete, sb } from '@/lib/supabase'
 import { lastByKey } from '@/lib/dedupe'
 import { computeFutureRequirement } from '@/lib/futureRequirement'
 import { imsSettingsFrom } from '@/lib/imsCalc'
@@ -33,16 +33,36 @@ export async function GET(req: NextRequest) {
   if (chemRes.error) return NextResponse.json({ ok: false, error: chemRes.error }, { status: 500 })
   if (stockRes.error) return NextResponse.json({ ok: false, error: stockRes.error }, { status: 500 })
   const { data: st } = await dbSelect<any>('settings', { key: 'eq.ims', limit: '1' }, 'value')
+  // Bought in excess — explained purchases (dyeflow-section52-ims-excess.sql; empty before it is run)
+  const { data: excessNotes } = await dbSelect<any>('colour_store_excess_notes', { order: 'stock_date.desc', limit: '5000' }, 'chemical_id,stock_date,reason,remark,noted_by,noted_at')
   // Future Requirement per chemical from recipes × open dyeing orders (lib/futureRequirement.ts)
   let future = null
   try { future = await computeFutureRequirement((chemRes.data || []).map((c: any) => c.name)) } catch (e) { console.error('[colour-store] future requirement:', e) }
-  return NextResponse.json({ ok: true, chemicals: chemRes.data || [], stock: stockRes.data || [], future, settings: imsSettingsFrom(st?.[0]?.value) })
+  return NextResponse.json({ ok: true, chemicals: chemRes.data || [], stock: stockRes.data || [], future, settings: imsSettingsFrom(st?.[0]?.value), excessNotes: excessNotes || [] })
 }
 
 export async function POST(req: NextRequest) {
   const body = await req.json()
-  { const g = await guard(req, 'colour-store', (body as any)?.action); if (g.deny) return g.deny }
+  const g = await guard(req, 'colour-store', (body as any)?.action); if (g.deny) return g.deny
   const { action } = body
+
+  // Bought in excess → explain one purchase (item + upload day); reason null = remove the explanation
+  if (action === 'excess_note') {
+    const { chemicalId, stockDate, reason, remark } = body
+    if (!chemicalId || !/^\d{4}-\d{2}-\d{2}$/.test(String(stockDate || ''))) return NextResponse.json({ ok: false, error: 'chemicalId and stockDate required' }, { status: 400 })
+    if (!reason) {
+      const { error } = await dbDelete('colour_store_excess_notes', { chemical_id: chemicalId, stock_date: stockDate })
+      if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+      return NextResponse.json({ ok: true })
+    }
+    if (!['return', 'order', 'deal', 'other'].includes(reason)) return NextResponse.json({ ok: false, error: 'Unknown reason' }, { status: 400 })
+    const text = String(remark ?? '').trim().slice(0, 500)
+    if (reason === 'other' && !text) return NextResponse.json({ ok: false, error: 'Write a remark for "Other".' }, { status: 400 })
+    const { error } = await dbUpsert('colour_store_excess_notes', { chemical_id: chemicalId, stock_date: stockDate, reason, remark: text || null,
+      noted_by: g.user?.username || null, noted_at: new Date().toISOString() }, 'chemical_id,stock_date')
+    if (error) return NextResponse.json({ ok: false, error: /colour_store_excess_notes|relation|does not exist/i.test(error) ? 'Run dyeflow-section52-ims-excess.sql in Supabase first.' : error }, { status: 500 })
+    return NextResponse.json({ ok: true })
+  }
 
   if (action === 'upload_stock') {
     const { stockDate, rows } = body

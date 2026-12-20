@@ -1,7 +1,7 @@
 // Colour Store IMS: actual avg from uploads, non-moving, run-out date, order today, month in / out
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { imsCalc, monthInOut, addWorkDays, workDays, avgOff, fillGaps, Pt } from '@/lib/imsCalc'
+import { imsCalc, monthInOut, addWorkDays, workDays, avgOff, fillGaps, excessBuys, Pt } from '@/lib/imsCalc'
 
 // uploads Mon–Sat 1/12 … 19/12/2026 (Sundays 6/12, 13/12 skipped) — 17 days
 const days: string[] = []
@@ -67,4 +67,17 @@ test('a day missing from the report after the first upload counts as 0 kg', () =
   assert.equal(imsCalc(f.pts, '2026-12-05', 2, 20, 4).orderToday, true)
   assert.equal(fillGaps([], all).pts.length, 0)                                    // never uploaded stays "not in report"
   assert.equal(imsCalc([], '2026-12-05', 2, 20, 4).status, 'notinreport')
+})
+
+test('bought in excess: previous upload above MAX and this upload higher', () => {
+  // Levocol LM7, MAX 150: 17/12 158.2 → 18/12 408.3 = +250.1 bought in excess
+  const p: Pt[] = [{ date: '2026-12-15', kg: 120 }, { date: '2026-12-16', kg: 160 }, { date: '2026-12-17', kg: 158.2 },
+    { date: '2026-12-18', kg: 408.3 }, { date: '2026-12-19', kg: 408.3 }]
+  assert.deepEqual(excessBuys(p, 150), [{ date: '2026-12-18', prevDate: '2026-12-17', prev: 158.2, kg: 408.3, inc: 250.1 }])
+  // 15/12 → 16/12 rose ABOVE MAX but was below before: not counted · same stock: not counted
+  assert.equal(excessBuys(p, 170).length, 0)                  // 17/12 (158.2) not above MAX 170
+  assert.equal(excessBuys(p, null).length, 0)                 // no MAX, nothing to check
+  // a day missing from the report is 0 (fillGaps): no purchase "in excess" when it comes back
+  const g = fillGaps([{ date: '2026-12-01', kg: 200 }, { date: '2026-12-03', kg: 300 }], ['2026-12-01', '2026-12-02', '2026-12-03'])
+  assert.equal(excessBuys(g.pts, 150).length, 0)
 })

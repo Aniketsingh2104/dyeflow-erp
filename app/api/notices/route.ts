@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { guard, hasPage, isSheetOffice } from '@/lib/access'
 import { LEAVE_APPROVE_PAGE } from '@/lib/leaveCover'
 import { dbSelect, dbSelectAll } from '@/lib/supabase'
-import { todayIST } from '@/lib/istDate'
+import { todayIST, addDaysYMD } from '@/lib/istDate'
 import { canonicalCode } from '@/lib/processCodes'
 import { buildHolidaySet, sundayOffFrom, cleaningPlanFrom, latestCleaningDue } from '@/lib/workdays'
 import { labVisible } from '@/lib/scope'
@@ -276,6 +276,33 @@ export async function GET(req: NextRequest) {
         const lastDay = last?.[0]?.stock_date ? String(last[0].stock_date).slice(0, 10) : null
         if (lastDay && lastDay < today) notes.push({ id: `ims-upload-${today}`, type: 'overdue', urgent: false,
           title: "Today's colour store stock not uploaded", body: `Last upload ${lastDay.slice(8, 10)}/${lastDay.slice(5, 7)}/${lastDay.slice(0, 4)}`, link: '/inventory/colour-store-ims' })
+      }
+    } catch { /* the bell must still open */ }
+  }
+
+  // Colour Store IMS → Bought in excess on the latest upload (admins): previous upload above MAX, this upload higher
+  if (me?.isAdmin) {
+    try {
+      const { data: days } = await dbSelect<any>('colour_store_stock', { order: 'stock_date.desc', limit: '1' }, 'stock_date')
+      const last = days?.[0]?.stock_date ? String(days[0].stock_date).slice(0, 10) : null
+      if (last && last >= addDaysYMD(today, -3)) {
+        const { data: prevD } = await dbSelect<any>('colour_store_stock', { stock_date: `lt.${last}`, order: 'stock_date.desc', limit: '1' }, 'stock_date')
+        const prev = prevD?.[0]?.stock_date ? String(prevD[0].stock_date).slice(0, 10) : null
+        if (prev) {
+          const [{ data: chem }, { data: two }] = await Promise.all([
+            dbSelect<any>('colour_chemicals', { limit: '5000' }, 'name,lead_time,safety_factor,avg_daily_consumption'),
+            dbSelectAll<any>('colour_store_stock', { stock_date: `in.(${prev},${last})` }, 'name,stock_date,stock_qty'),
+          ])
+          const key = (v: any) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+          const maxOf: Record<string, number> = {}
+          for (const c of chem || []) { const m = Number(c.lead_time) * Number(c.safety_factor) * Number(c.avg_daily_consumption); if (m > 0) maxOf[key(c.name)] = m }
+          const kg: Record<string, Record<string, number>> = {}, nameOf: Record<string, string> = {}
+          for (const r of two || []) { const k = key(r.name); (kg[k] ||= {})[String(r.stock_date).slice(0, 10)] = (Number(r.stock_qty) || 0) / 1000; nameOf[k] = r.name }
+          const hits = Object.keys(kg).filter(k => maxOf[k] && kg[k][prev] > maxOf[k] && (kg[k][last] ?? 0) > kg[k][prev] + 0.0005)
+          if (hits.length) notes.push({ id: `ims-excess-${last}-${hits.length}`, type: 'overdue', urgent: false,
+            title: `${hits.length} item${hits.length > 1 ? 's' : ''} bought in excess on ${last.slice(8, 10)}/${last.slice(5, 7)}`,
+            body: list(hits.map(k => `${nameOf[k]} (+${Math.round((kg[k][last] - kg[k][prev]) * 10) / 10} kg)`)), link: '/inventory/colour-store-ims' })
+        }
       }
     } catch { /* the bell must still open */ }
   }

@@ -7,6 +7,9 @@
 //   actual avg / run-out date / order today / month in-out: lib/imsCalc.ts (from the uploads only)
 //   Future Req: recipe qty × open dyeing kg (lib/futureRequirement.ts)
 //   Order kg = MAX + Future Req − stock
+//   Bought in excess: previous upload above MAX and this upload higher → the increase is a
+//     purchase made while in excess (lib/imsCalc.ts excessBuys); explained on the row
+//     (colour_store_excess_notes, dyeflow-section52-ims-excess.sql)
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx'
 import RecordGrid, { RGCol, rgBtn } from '@/components/RecordGrid'
@@ -14,7 +17,7 @@ import { useAutoRefresh } from '@/components/useAutoRefresh'
 import { usePageEdit } from '@/components/PageGuard'
 import { usePermission } from '@/lib/permissions'
 import { toCsv } from '@/lib/csv'
-import { imsCalc, avgOff, monthInOut, fillGaps, imsSettingsFrom, DEFAULT_IMS, ImsSettings, ImsStatus, Pt } from '@/lib/imsCalc'
+import { imsCalc, avgOff, monthInOut, fillGaps, excessBuys, ymdAdd, imsSettingsFrom, DEFAULT_IMS, ImsSettings, ImsStatus, Pt } from '@/lib/imsCalc'
 
 const p2 = (n: number) => String(n).padStart(2, '0')
 const todayYMD = () => { const d = new Date(); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}` }
@@ -57,10 +60,14 @@ export default function ColourStoreIMSPage() {
   const [orderOpen, setOrderOpen] = useState(false)
   const [monthOpen, setMonthOpen] = useState(false)
   const say = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3500) }
+  const [notes, setNotes] = useState<any[]>([])          // explained purchases (excess_note)
+  const [buyDays, setBuyDays] = useState(30)              // Bought in excess: period (0 = all)
+  const [buyShow, setBuyShow] = useState<'open' | 'explained' | 'all'>('open')
+  const [explain, setExplain] = useState<any>(null)
 
   const load = useCallback(async () => {
     const res = await fetch('/api/colour-store', { cache: 'no-store' }).then(r => r.json()).catch(() => null)
-    if (res?.ok) { setChemicals(res.chemicals || []); setStock(res.stock || []); setFuture(res.future || null); setSt(imsSettingsFrom(res.settings)); setLoaded(true) }
+    if (res?.ok) { setChemicals(res.chemicals || []); setStock(res.stock || []); setFuture(res.future || null); setSt(imsSettingsFrom(res.settings)); setNotes(res.excessNotes || []); setLoaded(true) }
   }, [])
   useEffect(() => { load() }, [load])
   useAutoRefresh(() => load())
@@ -119,6 +126,27 @@ export default function ColourStoreIMSPage() {
   const excessValue = sum(r => r.status === 'excess' && r.rate && r.maxKg ? (r.stockKg - r.maxKg) * r.rate : null)
   const nmValue = sum(r => r.status === 'nonmoving' ? r.value : null)
   const nOrder = rows.filter(r => r.orderToday).length
+
+  // ── Bought in excess: one row per purchase, newest day first ──
+  const allBuys = useMemo(() => {
+    const noteOf: Record<string, any> = {}
+    for (const n of notes) noteOf[`${n.chemical_id}|${String(n.stock_date).slice(0, 10)}`] = n
+    const out: any[] = []
+    for (const r of rows) for (const b of excessBuys(r.pts, r.maxKg)) out.push({
+      kind: 'buy', id: `buy|${r.id}|${b.date}`, chemId: r.id, name: r.name, group: r.group, ctype: r.ctype, supplier: r.supplier,
+      ...b, maxKg: r.maxKg, rate: r.rate, buyValue: r.rate ? b.inc * r.rate : null,
+      stockNow: r.stockKg, nowStatus: r.status, nowPct: r.pct, futureKg: r.futureKg, note: noteOf[`${r.id}|${b.date}`] || null,
+    })
+    return out.sort((a, b) => b.date.localeCompare(a.date) || (b.buyValue || 0) - (a.buyValue || 0))
+  }, [rows, notes])
+  const buyFrom = latest && buyDays > 0 ? ymdAdd(latest, -buyDays) : ''
+  const inPeriod = allBuys.filter(b => b.date > buyFrom)
+  const timesOf: Record<string, number> = {}
+  for (const b of inPeriod) timesOf[b.chemId] = (timesOf[b.chemId] || 0) + 1
+  const buys = inPeriod.filter(b => buyShow === 'all' || (buyShow === 'explained') === !!b.note).map(b => ({ ...b, times: timesOf[b.chemId] }))
+  const buyValue = inPeriod.reduce((t, b) => t + (b.note?.reason === 'return' ? 0 : b.buyValue || 0), 0)
+  const newToday = !!latest && inPeriod.some(b => b.date === latest && !b.note)
+  const isBuy = tab === 'buy'
   const today = todayYMD()
   const sunday = new Date().getDay() === 0
   const missing = !!latest && latest < today && !sunday
@@ -194,8 +222,50 @@ export default function ColourStoreIMSPage() {
     { key: 'nonmoving', label: `Non-moving ${st.nonMovingDays} d`, match: (r: any) => r.status === 'nonmoving' },
     { key: 'notinreport', label: 'Not in any report', match: (r: any) => r.status === 'notinreport' },
     { key: 'none', label: 'No plan data', match: (r: any) => r.status === 'none' },
-    { key: 'all', label: 'All', match: () => true },
+    { key: 'buy', label: 'Bought in excess', match: (r: any) => r.kind === 'buy', dot: newToday },
+    { key: 'all', label: 'All', match: (r: any) => r.kind !== 'buy' },
   ]
+  const REASON: Record<string, string> = { return: 'Return / correction — not a purchase', order: 'Needed for an order', deal: 'Bulk / price deal', other: 'Other' }
+  const buyCols: RGCol[] = [
+    { key: 'b_day', label: 'Day', width: 82, pin: true, sort: r => r.date, text: r => dmy(r.date),
+      render: r => <div><b>{dm(r.date)}</b><div className="ord-tiny">vs {dm(r.prevDate)}</div></div> },
+    { key: 'b_item', label: 'Item', width: 220, pin: true, sort: r => String(r.name).toLowerCase(), text: r => `${r.name} ${r.group} ${r.ctype}`,
+      render: r => <div><b>{r.name}</b><div className="ord-tiny">{[r.group, r.ctype].filter(Boolean).join(' · ')}</div></div> },
+    { key: 'b_sup', label: 'Supplier', width: 140, sort: r => r.supplier.toLowerCase() || null, render: r => r.supplier || <span className="ord-nil">— not set</span> },
+    { key: 'b_max', label: 'MAX kg', width: 76, num: true, sort: r => r.maxKg, render: r => <b>{nf(r.maxKg, 0)}</b> },
+    { key: 'b_prev', label: 'Stock before', width: 96, num: true, sort: r => r.prev, title: 'stock on the previous upload — already above MAX',
+      render: r => <div><span style={{ color: '#1D4ED8', fontWeight: 700 }}>{nf(r.prev, 1)}</span><div className="ord-tiny">{dm(r.prevDate)} · {Math.round(r.prev / r.maxKg * 100)}%</div></div> },
+    { key: 'b_inc', label: 'Bought kg', width: 88, num: true, sort: r => r.inc, title: 'the increase over the previous upload',
+      render: r => <b style={{ color: '#B91C1C' }}>+{nf(r.inc, r.inc < 10 ? 2 : 1)}</b> },
+    { key: 'b_after', label: 'Stock after', width: 92, num: true, sort: r => r.kg, render: r => <div>{nf(r.kg, 1)}<div className="ord-tiny">{Math.round(r.kg / r.maxKg * 100)}% of MAX</div></div> },
+    { key: 'b_val', label: 'Value', width: 96, num: true, sort: r => r.buyValue, title: 'Bought kg × rate',
+      render: r => r.buyValue != null ? <b>{rupees(r.buyValue)}</b> : <span className="ord-nil">no rate</span> },
+    { key: 'b_times', label: 'Times', width: 64, num: true, sort: r => r.times, title: `purchases in excess of this item in the period`,
+      render: r => r.times > 1 ? <b style={{ color: '#B91C1C' }}>{r.times}×</b> : <span className="ord-tiny">1×</span> },
+    { key: 'b_now', label: 'Stock now', width: 104, num: true, sort: r => r.stockNow, text: r => String(r.stockNow ?? ''),
+      render: r => { const s = STATUS[r.nowStatus as ImsStatus]
+        return r.stockNow == null ? nil : <div><span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 10, fontWeight: 700, fontSize: 11.5, background: s.bg, color: s.fg }}>{nf(r.stockNow, 1)} kg</span>
+          <div className="ord-tiny">{s.label}{r.nowPct != null && r.nowStatus !== 'zero' ? ` · ${Math.round(r.nowPct * 100)}%` : ''}</div></div> } },
+    { key: 'b_future', label: 'Future req kg', width: 92, num: true, sort: r => r.futureKg, title: 'today’s Future Req (open orders) — not stored for the purchase day',
+      render: r => r.futureKg != null ? nf(r.futureKg, r.futureKg < 10 ? 2 : 0) : nil },
+    { key: 'b_note', label: 'Explained', width: 230, sort: r => r.note ? r.note.reason : null, text: r => r.note ? `${REASON[r.note.reason]} ${r.note.remark || ''}` : 'not explained',
+      render: r => <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>{r.note
+          ? <><span style={{ display: 'inline-block', padding: '1px 7px', borderRadius: 8, fontSize: 11, fontWeight: 700, background: r.note.reason === 'return' ? '#F1F5F9' : '#DCFCE7', color: r.note.reason === 'return' ? '#475569' : '#15803D' }}>{REASON[r.note.reason]}</span>
+              {r.note.remark && <div style={{ fontSize: 11.5, marginTop: 2 }}>{r.note.remark}</div>}
+              <div className="ord-tiny">{r.note.noted_by || ''}{r.note.noted_at ? ` · ${dm(String(r.note.noted_at).slice(0, 10))}` : ''}</div></>
+          : <span className="ord-tiny" style={{ color: '#B45309', fontWeight: 600 }}>not explained</span>}</div>
+        {canEdit && <button style={rgBtn(r.note ? 'grey' : 'amber')} onClick={() => setExplain(r)}>{r.note ? 'Edit' : 'Explain'}</button>}
+      </div> },
+  ]
+  const exportBuys = () => {
+    const head = ['Upload day', 'Previous upload', 'Item', 'Group', 'Consumable type', 'Supplier', 'MAX kg', 'Stock before kg', 'Bought kg', 'Stock after kg', 'Rate/kg', 'Value ₹', 'Times in period', 'Explained', 'Remark', 'By']
+    const body = buys.map(b => [dmy(b.date), dmy(b.prevDate), b.name, b.group, b.ctype, b.supplier, Math.round(b.maxKg * 100) / 100, b.prev, b.inc, b.kg, b.rate, b.buyValue != null ? Math.round(b.buyValue) : null,
+      b.times, b.note ? REASON[b.note.reason] : '', b.note?.remark || '', b.note?.noted_by || ''])
+    const ws = XLSX.utils.aoa_to_sheet([head, ...body]); ws['!cols'] = head.map((h, i) => ({ wch: i === 2 ? 40 : 13 }))
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Bought in excess')
+    XLSX.writeFile(wb, `Colour_Store_bought_in_excess_${latest || today}.xlsx`)
+  }
 
   const exportExcel = () => {
     const head = ['Item', 'Group', 'Consumable type', 'Supplier', 'Rate/kg', 'Avg/day kg (typed)', 'Actual avg/day kg', 'Lead days', 'Safety', 'MAX kg',
@@ -218,7 +288,13 @@ export default function ColourStoreIMSPage() {
     const a = document.createElement('a'); a.href = url; a.download = `colour-store-ims-${latest || today}.csv`; a.click(); URL.revokeObjectURL(url)
   }
 
-  const barExtra = <>
+  const barExtra = isBuy ? <>
+    <select className="ord-sel" value={buyDays} onChange={e => setBuyDays(parseInt(e.target.value))} title="Purchases from">
+      {[30, 60, 90, 0].map(n => <option key={n} value={n}>{n ? `Last ${n} days` : 'All uploads'}</option>)}</select>
+    <select className="ord-sel" value={buyShow} onChange={e => setBuyShow(e.target.value as any)}>
+      <option value="open">Not explained</option><option value="explained">Explained</option><option value="all">All</option></select>
+    <button className="ord-btn" onClick={exportBuys}>⬇ Excel</button>
+  </> : <>
     <select className="ord-sel" value={dateWin} onChange={e => setDateWin(parseInt(e.target.value))} title="Date columns shown">
       {[4, 8, 12, 31, 0].map(n => <option key={n} value={n}>{n ? `Dates: last ${n}` : 'Dates: all'}</option>)}</select>
     <button className="ord-btn" onClick={() => setOrderOpen(true)}>🧾 Order list by supplier</button>
@@ -237,27 +313,35 @@ export default function ColourStoreIMSPage() {
     {' · '}date colours: grey 0 · red &lt;33% · amber 33–66% · green 66–100% · blue above MAX · an item missing from a day's report is taken as 0 that day (the report leaves out empty items) · "·" = before its first upload · Not in any report = never uploaded
   </>
 
+  const buyLegend = <>
+    Bought in excess = the stock was above MAX on the previous upload and went up on this upload — the increase counts as a purchase made while in excess
+    {' · '}Value = Bought kg × rate · Times = purchases in excess of the item in the period · Stock now / Future Req are today’s
+    {' · '}Explain a purchase: Return / correction (not counted in the total), Needed for an order, Bulk / price deal, Other — explained rows move to “Explained”
+  </>
+
   return (
     <>
       <RecordGrid code="IMS" color="#0E7490" title="Colour Store IMS"
         subtitle={`${chemicals.length} items · ${allDates.length} upload days${latest ? ` · latest ${dmy(latest)}` : ''}`}
         kpis={[{ label: 'Stock value', value: inr(stockValue) }, { label: 'Above MAX', value: inr(excessValue), color: '#1D4ED8' },
-          { label: 'Non-moving', value: inr(nmValue), color: '#6D28D9' }, { label: 'Order today', value: nOrder, color: nOrder ? '#B91C1C' : undefined }]}
+          { label: 'Non-moving', value: inr(nmValue), color: '#6D28D9' }, { label: 'Order today', value: nOrder, color: nOrder ? '#B91C1C' : undefined },
+          { label: `Bought in excess · ${buyDays ? buyDays + ' d' : 'all'}`, value: inr(buyValue), color: buyValue ? '#B91C1C' : undefined }]}
         headerRight={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {missing && <span style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C', borderRadius: 8, padding: '6px 10px', fontSize: 12, fontWeight: 700 }}>
             ⚠ Today's stock report not uploaded — last {dmy(latest)}</span>}
           {canEdit && <button className={missing ? 'primary' : 'ord-btn'} onClick={() => setUploadOpen(true)}>⬆ Upload daily stock</button>}
         </div>}
         tabs={tabs} defaultTab="all" tab={tab} onTab={setTab}
-        rows={rows} columns={cols} idOf={r => r.id} prefPage="colour-store-ims" noun="item"
+        rows={[...rows, ...buys]} columns={isBuy ? buyCols : cols} idOf={r => r.id} prefPage={isBuy ? 'colour-store-ims-buy' : 'colour-store-ims'} noun={isBuy ? 'purchase' : 'item'}
         pickers={[{ key: 'sup', label: 'Supplier', of: r => r.supplier }, { key: 'ctype', label: 'Type', of: r => r.ctype }, { key: 'grp', label: 'Group', of: r => r.group }]}
         barExtra={barExtra} defaultSort={{ key: 'avg', dir: -1 }}
         searchPlaceholder="Search item, supplier, type…" searchFields={r => [r.name, r.supplier, r.ctype, r.group]}
-        onRefresh={load} toast={toast} legend={legend}
+        onRefresh={load} toast={toast} legend={isBuy ? buyLegend : legend}
         emptyText="No items in Colour Chemical Master yet — add them in Setup → Colour Chemical Master." />
       {uploadOpen && <UploadModal onClose={() => setUploadOpen(false)} onSaved={(n, d) => { setUploadOpen(false); say(`✓ ${n} rows saved for ${dmy(d)} — all matched the master`); load() }} />}
       {orderOpen && <OrderList rows={rows} latest={latest} onClose={() => setOrderOpen(false)} />}
       {monthOpen && <MonthlyInOut rows={rows} allDates={allDates} onClose={() => setMonthOpen(false)} />}
+      {explain && <ExplainModal buy={explain} reasons={REASON} onClose={() => setExplain(null)} onSaved={m => { setExplain(null); say(m); load() }} />}
     </>
   )
 }
@@ -409,6 +493,49 @@ function MonthlyInOut({ rows, allDates, onClose }: { rows: any[]; allDates: stri
               </tr>))}</tbody>
           </table>
           {!data.length && <div style={{ padding: 30, textAlign: 'center', color: 'var(--text-tertiary)' }}>No uploads in this month.</div>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── Explain a purchase made in excess (one note per item and upload day) ──────
+function ExplainModal({ buy, reasons, onClose, onSaved }: { buy: any; reasons: Record<string, string>; onClose: () => void; onSaved: (msg: string) => void }) {
+  const [reason, setReason] = useState<string>(buy.note?.reason || '')
+  const [remark, setRemark] = useState<string>(buy.note?.remark || '')
+  const [busy, setBusy] = useState(false)
+  const send = async (clear: boolean) => {
+    if (!clear && !reason) { alert('Pick a reason.'); return }
+    if (!clear && reason === 'other' && !remark.trim()) { alert('Write a remark for "Other".'); return }
+    setBusy(true)
+    const res = await fetch('/api/colour-store', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'excess_note', chemicalId: buy.chemId, stockDate: buy.date, reason: clear ? null : reason, remark: remark.trim() }) })
+      .then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    setBusy(false)
+    if (!res.ok) { alert('Not saved: ' + (res.error || 'unknown error')); return }
+    onSaved(clear ? `✓ ${buy.name} ${dm(buy.date)}: explanation removed` : `✓ ${buy.name} ${dm(buy.date)}: explained`)
+  }
+  return (
+    <div className="modal-overlay" onClick={() => !busy && onClose()}>
+      <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header"><span className="modal-title">Explain purchase</span><button className="small" onClick={onClose}>✕</button></div>
+        <div style={{ fontSize: 13, marginBottom: 12, lineHeight: 1.5 }}>
+          <b>{buy.name}</b> · {dmy(buy.date)}<br />
+          <span style={{ color: 'var(--text-secondary)' }}>{nf(buy.prev, 1)} kg on {dm(buy.prevDate)} (MAX {nf(buy.maxKg, 0)}) → {nf(buy.kg, 1)} kg · bought <b style={{ color: '#B91C1C' }}>+{nf(buy.inc, 1)} kg</b>{buy.buyValue != null ? ` · ${rupees(buy.buyValue)}` : ''}</span>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+          {Object.entries(reasons).map(([k, l]) => (
+            <label key={k} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', padding: '6px 10px', borderRadius: 8,
+              border: '1px solid ' + (reason === k ? 'var(--accent)' : 'var(--border-light)'), background: reason === k ? 'var(--accent-light)' : 'transparent' }}>
+              <input type="radio" name="reason" checked={reason === k} onChange={() => setReason(k)} style={{ width: 'auto' }} />{l}
+            </label>))}
+        </div>
+        <div className="form-group" style={{ marginBottom: 12 }}><label>Remark{reason === 'other' ? ' *' : ''}</label>
+          <textarea rows={2} value={remark} onChange={e => setRemark(e.target.value)} placeholder="e.g. order DYE26-0412 needs 300 kg" /></div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="primary" onClick={() => send(false)} disabled={busy}>{busy ? 'Saving…' : '✓ Save'}</button>
+          {buy.note && <button onClick={() => send(true)} disabled={busy}>Remove explanation</button>}
+          <button onClick={onClose} style={{ marginLeft: 'auto' }}>Cancel</button>
         </div>
       </div>
     </div>

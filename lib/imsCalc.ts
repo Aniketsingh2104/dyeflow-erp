@@ -117,6 +117,24 @@ export function fillGaps(pts: Pt[], allDates: string[]): { pts: Pt[]; filled: Se
   return { pts: out.sort((a, b) => a.date.localeCompare(b.date)), filled }
 }
 
+export interface ExcessBuy { date: string; prevDate: string; prev: number; kg: number; inc: number }
+/**
+ * Bought in excess: the previous upload was ABOVE MAX and this upload is higher —
+ * the increase counts as a purchase made while the stock was in excess.
+ * pts: the item's uploads with the gaps filled (fillGaps); maxKg from Colour Chemical Master.
+ */
+export function excessBuys(pts: Pt[], maxKg: number | null): ExcessBuy[] {
+  if (maxKg == null || !(maxKg > 0)) return []
+  const p = [...pts].sort((a, b) => a.date.localeCompare(b.date))
+  const out: ExcessBuy[] = []
+  for (let i = 1; i < p.length; i++) {
+    const a = p[i - 1], b = p[i]
+    if (a.kg > maxKg && b.kg > a.kg + 0.0005)
+      out.push({ date: b.date, prevDate: a.date, prev: a.kg, kg: b.kg, inc: Math.round((b.kg - a.kg) * 1000) / 1000 })
+  }
+  return out
+}
+
 /** the typed avg looks wrong: less than half or more than double the actual */
 export const avgOff = (typed: number | null, actual: number | null) =>
   actual != null && typed != null && typed > 0 && actual > 0 && (actual > 2 * typed || actual < 0.5 * typed)
