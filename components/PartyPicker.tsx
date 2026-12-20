@@ -11,8 +11,10 @@ export interface PartyOption { name: string; inMaster: boolean; uses: number }
 export const partyKeyOf = (v: any) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
 type Pos = { left: number; width: number; top?: number; bottom?: number; maxH: number }
 
-export default function PartyPicker({ value, onChange, options, placeholder = 'Select or type…', usesLabel = 'orders' }: {
+export default function PartyPicker({ value, onChange, options, placeholder = 'Select or type…', usesLabel = 'orders', allLabel = 'All parties in Customer Master', newHint = 'not in Master yet (add it later on Setup → Customer Master)', compact, noun = 'party' }: {
   value: string; onChange: (name: string) => void; options: PartyOption[]; placeholder?: string; usesLabel?: string
+  allLabel?: string; newHint?: string; compact?: boolean   // the same box for other lists (Supplier, Consumable type …)
+  noun?: string                                            // 'party' · 'supplier' · 'type' (search box and messages)
 }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
@@ -90,35 +92,35 @@ export default function PartyPicker({ value, onChange, options, placeholder = 'S
   return (
     <>
       <button ref={btn} type="button" onClick={() => setOpen(v => !v)} title={value || placeholder}
-        style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: '7px 10px', fontSize: 13, borderRadius: 6, cursor: 'pointer', textAlign: 'left',
+        style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: compact ? '4px 8px' : '7px 10px', fontSize: compact ? 12.5 : 13, borderRadius: 6, cursor: 'pointer', textAlign: 'left',
           background: 'var(--bg-primary, #fff)', border: `1px solid ${open ? '#2563EB' : 'var(--border-medium, #CBD5E1)'}`, boxShadow: open ? '0 0 0 2px #DBEAFE' : 'none',
-          color: value ? 'var(--text-primary, #1F2937)' : '#94A3B8', fontWeight: value ? 600 : 400, minHeight: 34 }}>
+          color: value ? 'var(--text-primary, #1F2937)' : '#94A3B8', fontWeight: value ? 600 : 400, minHeight: compact ? 28 : 34 }}>
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{value || placeholder}</span>
-        {value && !cur && <span style={{ fontSize: 9.5, fontWeight: 700, color: '#B45309', background: '#FEF3C7', borderRadius: 8, padding: '1px 6px' }}>new</span>}
+        {value && !cur && !compact && <span style={{ fontSize: 9.5, fontWeight: 700, color: '#B45309', background: '#FEF3C7', borderRadius: 8, padding: '1px 6px' }}>new</span>}
         <span style={{ color: '#94A3B8' }}>▾</span>
       </button>
       {open && pos && createPortal(
         <div ref={box} className="ppick" style={{ position: 'fixed', left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxH, zIndex: 10050,
           display: 'flex', flexDirection: 'column', background: 'var(--bg-primary, #fff)', border: '1px solid #CBD5E1', borderRadius: 9,
           boxShadow: '0 10px 28px rgba(15,23,42,.18)', padding: 8, fontFamily: 'inherit' }}>
-          <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Type to search party…"
+          <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder={`Type to search ${noun}…`}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (exact) pick(exact.name); else if (found.length === 1 && partyKeyOf(found[0].name).includes(tKey)) pick(found[0].name); else if (typed) pick(typed) } }}
             style={{ width: '100%', padding: '6px 9px', fontSize: 12.5, border: '1px solid #CBD5E1', borderRadius: 6, marginBottom: 4, outline: 'none', flexShrink: 0 }} />
           <div style={{ overflowY: 'auto', minHeight: 0 }}>
             {!tKey ? <>
               {most.length > 0 && <><Sec>Most used</Sec>{most.map(o => <Row key={'m' + o.name} o={o} />)}</>}
-              <Sec>All parties in Customer Master · {master.length}</Sec>
+              <Sec>{allLabel} · {master.length}</Sec>
               {master.map(o => <Row key={'a' + o.name} o={o} />)}
               {extra.length > 0 && <><Sec>Used on orders · not in Master · {extra.length}</Sec>{extra.map(o => <Row key={'x' + o.name} o={o} />)}</>}
             </> : <>
               {exact && <Row o={exact} hl />}
-              {!exact && <Sec>{found.length ? 'No party with this name · similar names' : 'No party with this name'}</Sec>}
+              {!exact && <Sec>{found.length ? `No ${noun} with this name · similar names` : `No ${noun} with this name`}</Sec>}
               {exact && found.length > 0 && <Sec>Other names</Sec>}
               {found.map(o => <Row key={'f' + o.name} o={o} />)}
               {!exact && (
                 <div className="ppick-new" onMouseDown={e => e.preventDefault()} onClick={() => pick(typed)}
                   style={{ marginTop: 6, borderTop: '1px solid #E5E7EB', padding: '9px 8px 4px', fontSize: 12.5, fontWeight: 700, color: '#047857', cursor: 'pointer' }}>
-                  ✓ Use “{typed}” — new party <span style={{ fontWeight: 500, color: '#64748B', fontSize: 11 }}>· not in Master yet (add it later on Setup → Customer Master)</span>
+                  ✓ Use “{typed}” — new {noun} <span style={{ fontWeight: 500, color: '#64748B', fontSize: 11 }}>· {newHint}</span>
                 </div>
               )}
             </>}

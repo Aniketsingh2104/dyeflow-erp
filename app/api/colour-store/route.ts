@@ -3,6 +3,7 @@ import { guard } from '@/lib/access'
 import { dbSelect, dbSelectAll, sb } from '@/lib/supabase'
 import { lastByKey } from '@/lib/dedupe'
 import { computeFutureRequirement } from '@/lib/futureRequirement'
+import { imsSettingsFrom } from '@/lib/imsCalc'
 
 // ── app/api/colour-store ── Colour Store IMS ─────────────────────────────
 // GET  -> { chemicals: colour_chemicals[], stock: colour_store_stock[], future }
@@ -24,15 +25,18 @@ import { computeFutureRequirement } from '@/lib/futureRequirement'
 export async function GET(req: NextRequest) {
   { const g = await guard(req, 'colour-store', 'GET'); if (g.deny) return g.deny }
   const [chemRes, stockRes] = await Promise.all([
-    dbSelect('colour_chemicals', { order: 'name.asc', limit: '5000' }, 'id,name,type,rate,lead_time,safety_factor,avg_daily_consumption,created_at'),
+    dbSelect('colour_chemicals', { order: 'name.asc', limit: '5000' }, 'id,name,type,rate,lead_time,safety_factor,avg_daily_consumption,created_at,supplier,consumable_type')
+      .then(r => r.error   // e.g. before dyeflow-section51-ims.sql (no supplier / consumable_type yet)
+        ? dbSelect('colour_chemicals', { order: 'name.asc', limit: '5000' }, 'id,name,type,rate,lead_time,safety_factor,avg_daily_consumption,created_at') : r),
     dbSelectAll('colour_store_stock', { order: 'stock_date.desc' }, 'id,chemical_id,name,group_name,stock_qty,stock_date,rate,created_at'),
   ])
   if (chemRes.error) return NextResponse.json({ ok: false, error: chemRes.error }, { status: 500 })
   if (stockRes.error) return NextResponse.json({ ok: false, error: stockRes.error }, { status: 500 })
+  const { data: st } = await dbSelect<any>('settings', { key: 'eq.ims', limit: '1' }, 'value')
   // Future Requirement per chemical from recipes × open dyeing orders (lib/futureRequirement.ts)
   let future = null
   try { future = await computeFutureRequirement((chemRes.data || []).map((c: any) => c.name)) } catch (e) { console.error('[colour-store] future requirement:', e) }
-  return NextResponse.json({ ok: true, chemicals: chemRes.data || [], stock: stockRes.data || [], future })
+  return NextResponse.json({ ok: true, chemicals: chemRes.data || [], stock: stockRes.data || [], future, settings: imsSettingsFrom(st?.[0]?.value) })
 }
 
 export async function POST(req: NextRequest) {

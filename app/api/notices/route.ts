@@ -12,6 +12,7 @@ import { labVisible } from '@/lib/scope'
 import { loadGreigeMatch, reportRows, loadGreigeSettings } from '@/lib/greigeServer'
 import { addHoursSkipping } from '@/lib/greigeMatch'
 import { loadHolidaySet } from '@/lib/holidays'
+import { imsSettingsFrom } from '@/lib/imsCalc'
 const addDaysTxt = (ymd: string, n: number) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10)
 
 interface Notice { id: string; type: string; title: string; body: string; link: string; urgent: boolean }
@@ -262,6 +263,21 @@ export async function GET(req: NextRequest) {
           title: `${open.length} order${open.length > 1 ? 's' : ''} without Greige lot`, body: list(open.map(r => `${r.order_number} (${r.lot_no || 'no lot'})`)), link: '/greige/no-lot' })
       }
     } catch { /* section50 not run yet */ }
+  }
+
+  // Colour Store IMS: today's stock report not uploaded by the alert hour (working days only; settings 'ims')
+  if (me && !me.isParty && hasPage(me, ['/inventory/colour-store-ims'], 'view')) {
+    try {
+      const { data: st } = await dbSelect<any>('settings', { key: 'eq.ims', limit: '1' }, 'value')
+      const ims = imsSettingsFrom(st?.[0]?.value)
+      const hourIST = (new Date().getUTCHours() + 5 + (new Date().getUTCMinutes() >= 30 ? 1 : 0)) % 24   // IST = UTC+5:30
+      if (hourIST >= ims.alertHour && !(await loadHolidaySet(null)).has(today)) {
+        const { data: last } = await dbSelect<any>('colour_store_stock', { order: 'stock_date.desc', limit: '1' }, 'stock_date')
+        const lastDay = last?.[0]?.stock_date ? String(last[0].stock_date).slice(0, 10) : null
+        if (lastDay && lastDay < today) notes.push({ id: `ims-upload-${today}`, type: 'overdue', urgent: false,
+          title: "Today's colour store stock not uploaded", body: `Last upload ${lastDay.slice(8, 10)}/${lastDay.slice(5, 7)}/${lastDay.slice(0, 4)}`, link: '/inventory/colour-store-ims' })
+      }
+    } catch { /* the bell must still open */ }
   }
 
   // Greige Open: batches past their planned date (logins that have the page)

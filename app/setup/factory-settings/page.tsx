@@ -129,6 +129,26 @@ export default function FactorySettingsPage() {
     setGrSaved(true); setTimeout(() => setGrSaved(false), 2500)
   }
 
+  // Colour Store IMS — non-moving days, actual-avg window, missing-upload alert hour (own settings key)
+  const [ims, setIms] = useState({ nonMovingDays: '30', actualDays: '60', minUploads: '10', alertHour: '12' })
+  const [imsSaved, setImsSaved] = useState(false)
+  useEffect(() => {
+    fetch('/api/setup/settings?key=ims', { cache: 'no-store' }).then(r => r.json())
+      .then(d => { const v = d?.value; if (d.ok && v) setIms({ nonMovingDays: String(v.nonMovingDays ?? 30), actualDays: String(v.actualDays ?? 60), minUploads: String(v.minUploads ?? 10), alertHour: String(v.alertHour ?? 12) }) }).catch(() => {})
+  }, [])
+  const saveIms = async () => {
+    const lim = { nonMovingDays: [7, 365, 'Non-moving days'], actualDays: [14, 365, 'Actual average — days'], minUploads: [3, 100, 'Minimum uploads'], alertHour: [0, 23, 'Alert hour'] } as const
+    for (const k of Object.keys(lim) as (keyof typeof lim)[]) {
+      const n = parseFloat(ims[k]); const [lo, hi, l] = lim[k]
+      if (!isFinite(n) || n < lo || n > hi) { alert(`${l} must be between ${lo} and ${hi}.`); return }
+    }
+    const d = await fetch('/api/setup/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'ims', value: { nonMovingDays: +ims.nonMovingDays, actualDays: +ims.actualDays, minUploads: +ims.minUploads, alertHour: +ims.alertHour } }) })
+      .then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!d.ok) { alert('Save failed: ' + d.error); return }
+    setImsSaved(true); setTimeout(() => setImsSaved(false), 2500)
+  }
+
   const handleChange = (field: keyof FactorySettings, value: string | boolean | number) => {
     setForm(prev => ({ ...prev, [field]: value }))
   }
@@ -239,6 +259,25 @@ export default function FactorySettingsPage() {
           <button className="primary" style={{ marginLeft: 'auto' }} onClick={saveGr}>Save</button>
         </div>
         <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 8 }}>Admin only · orders received before the date are not listed on the report (they still take from a lot that matches)</div>
+      </div>
+
+      {/* Colour Store IMS */}
+      <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
+        borderRadius: 12, padding: '20px 24px', marginBottom: 16 }}>
+        <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>Colour Store IMS</div>
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 12 }}>
+          Worked out from the daily stock uploads only. Actual avg/day = the fall in stock over the last N days ÷ working days (shown once an item has enough upload days). Non-moving = stock has not fallen for this many days.
+        </div>
+        <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          {([['nonMovingDays', 'Non-moving after', 'days'], ['actualDays', 'Actual average — last', 'days'], ['minUploads', 'Minimum uploads for actual', 'uploads'], ['alertHour', '"Not uploaded" alert from', 'o\'clock']] as const).map(([k, l, u]) => (
+            <label key={k} style={{ fontSize: 12, fontWeight: 600 }}>{l}<br />
+              <input type="number" value={ims[k]} onChange={e => setIms(p => ({ ...p, [k]: e.target.value }))}
+                style={{ width: 90, padding: '8px 12px', fontSize: 14, border: '1px solid var(--border-medium)', borderRadius: 6, background: 'var(--bg-primary)', color: 'var(--text-primary)', marginTop: 4 }} /> {u}
+            </label>))}
+          {imsSaved && <span style={{ fontSize: 12, color: 'var(--success)', fontWeight: 600 }}>✓ Saved</span>}
+          <button className="primary" style={{ marginLeft: 'auto' }} onClick={saveIms}>Save</button>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 8 }}>Admin only · the bell reminds Inventory users when the day's stock report is not uploaded by the alert hour (Sundays and Holiday Master dates skipped)</div>
       </div>
 
       {/* Order Number Format */}

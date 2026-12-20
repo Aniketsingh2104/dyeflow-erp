@@ -1,599 +1,414 @@
 'use client'
-// Colour Store IMS — reorder dashboard.
-//
-// Layout implements design 3a from the Claude Design review: the single 34px
-// control strip (2a) over the tinted, pinned sheet (1c). Findings addressed:
-//   01-04  Saturated Excel fills (#FF0000/#FFFF00/#6AA84F) replaced with the
-//          three tint bands; status encoded ONCE (segmented control + cell
-//          tint); zebra striping dropped so row separation has one owner.
-//   05     Date columns windowed (last 4/8/12/all) instead of growing
-//          unbounded — one extra column per upload widened the grid forever.
-//   06     Item column and header row both pin while scrolling.
-//   07     "Sr. No." removed — it renumbered on every filter/sort, so it
-//          could never be quoted between two people.
-//   08     Column headers are clickable to sort; status rank is just the
-//          default now, not a lock.
-//   09-10  Editable fields (Lead/Safety/Avg) carry a dotted underline;
-//          computed fields (MAX/Order) sit in a tinted block. Save failures
-//          surface inline instead of through alert().
-//   11     Type scale collapsed to 20 / 13 / 11.
-//   12     Units in every header; "·" means "no upload that day" and is
-//          distinct from a real 0.
-//
-// Data model unchanged: MAX Level = Lead Time × Safety Factor × Avg Daily
-// Consumption, computed live, never stored. Stock is stored in grams and rate
-// per gram as uploaded; both convert for display only. Upload stays
-// all-or-nothing against the Colour Chemical Master.
-
-import { useEffect, useState, useCallback, useMemo } from 'react'
-import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
-import { toCsv } from '@/lib/csv'
+// Inventory → Colour Store IMS. One row per item of Colour Chemical Master,
+// stock from the daily store report upload (grams, shown in kg).
+//   MAX = Lead × Safety × Avg/day (typed in Colour Chemical Master)
+//   status: Below 33% · 33–66% · Healthy 66–100% · Excess (above MAX) · Zero ·
+//           Non-moving (no fall for N days) · Not in report (no row on the latest upload)
+//   actual avg / run-out date / order today / month in-out: lib/imsCalc.ts (from the uploads only)
+//   Future Req: recipe qty × open dyeing kg (lib/futureRequirement.ts)
+//   Order kg = MAX + Future Req − stock
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx'
+import RecordGrid, { RGCol, rgBtn } from '@/components/RecordGrid'
+import { useAutoRefresh } from '@/components/useAutoRefresh'
+import { usePageEdit } from '@/components/PageGuard'
+import { usePermission } from '@/lib/permissions'
+import { toCsv } from '@/lib/csv'
+import { imsCalc, avgOff, monthInOut, fillGaps, imsSettingsFrom, DEFAULT_IMS, ImsSettings, ImsStatus, Pt } from '@/lib/imsCalc'
 
-type Band = 'crit' | 'warn' | 'ok' | 'none'
+const p2 = (n: number) => String(n).padStart(2, '0')
+const todayYMD = () => { const d = new Date(); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}` }
+const dm = (ymd?: string | null) => ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}` : ''
+const dmy = (ymd?: string | null) => ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${ymd.slice(0, 4)}` : '-'
+const nf = (v: number | null | undefined, d = 1) => v == null ? '' : v.toLocaleString('en-IN', { maximumFractionDigits: d })
+const inr = (v: number) => v >= 1e7 ? `₹${(v / 1e7).toFixed(2)} Cr` : v >= 1e5 ? `₹${(v / 1e5).toFixed(1)} L` : `₹${Math.round(v).toLocaleString('en-IN')}`
+const rupees = (v: number) => `₹${Math.round(v).toLocaleString('en-IN')}`
+const num = (v: any) => { if (v == null || v === '') return null; const n = parseFloat(v); return isFinite(n) ? n : null }
+const keyOf = (v: any) => String(v ?? '').trim().toLowerCase()
 
-const ACCENT: Record<Exclude<Band, 'none'>, string> = {
-  crit: 'oklch(0.55 0.16 28)',
-  warn: 'oklch(0.72 0.13 78)',
-  ok:   'oklch(0.62 0.1 150)',
+const STATUS: Record<ImsStatus, { label: string; bg: string; fg: string }> = {
+  crit: { label: 'Below 33%', bg: '#FEE2E2', fg: '#B91C1C' }, warn: { label: '33–66%', bg: '#FEF3C7', fg: '#B45309' },
+  ok: { label: 'Healthy', bg: '#DCFCE7', fg: '#15803D' }, excess: { label: 'Excess', bg: '#DBEAFE', fg: '#1D4ED8' },
+  zero: { label: 'Zero', bg: '#E5E7EB', fg: '#374151' }, nonmoving: { label: 'Non-moving', bg: '#EDE9FE', fg: '#6D28D9' },
+  notinreport: { label: 'Not in any report', bg: '#F1F5F9', fg: '#64748B' }, none: { label: 'No plan data', bg: '#F1F5F9', fg: '#64748B' },
 }
-const TINT: Record<Exclude<Band, 'none'>, string> = {
-  crit: 'oklch(0.9 0.055 28)',
-  warn: 'oklch(0.93 0.06 88)',
-  ok:   'oklch(0.93 0.05 150)',
-}
-const TINT_FG: Record<Exclude<Band, 'none'>, string> = {
-  crit: 'oklch(0.4 0.14 28)',
-  warn: '#25241F',
-  ok:   '#25241F',
-}
-const MONO = "ui-monospace, 'SF Mono', Menlo, monospace"
-
-function todayStr() {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-function fmtDate(d: string) {
-  if (!d) return '-'
-  const [y, m, day] = d.split('-')
-  return `${day}/${m}/${y}`
-}
-function shortDate(d: string) {
-  if (!d) return ''
-  const [, m, day] = d.split('-')
-  return `${day}/${m}`
-}
-const n = (v: number, d = 1) => v.toLocaleString(undefined, { maximumFractionDigits: d })
-
-function bandOf(stockKg: number | null, maxLevel: number | null): Band {
-  if (stockKg == null || !maxLevel || maxLevel <= 0) return 'none'
-  const pct = stockKg / maxLevel
-  if (pct < 0.33) return 'crit'
-  if (pct < 0.66) return 'warn'
-  return 'ok'
+// a stock figure's tint against MAX (date columns)
+const tintOf = (kg: number, max: number | null): React.CSSProperties | undefined => {
+  if (kg <= 0) return { background: '#E5E7EB' }
+  if (!max) return undefined
+  const p = kg / max
+  return { background: p > 1 ? '#DBEAFE' : p >= 0.66 ? '#DCFCE7' : p >= 0.33 ? '#FEF3C7' : '#FEE2E2' }
 }
 
 export default function ColourStoreIMSPage() {
+  const { canEdit } = usePageEdit()
+  const pMaster = usePermission('/setup/colour-chemical-master')
+  const canPlan = canEdit || pMaster.canEdit      // update_planning: Edit on Inventory or Colour Chemical Master (lib/access.ts)
   const [chemicals, setChemicals] = useState<any[]>([])
-  const [stock,     setStock]     = useState<any[]>([])
-  const [future,    setFuture]    = useState<any>(null)   // Future Requirement per chemical (lib/futureRequirement.ts)
-  const [loading,   setLoading]   = useState(true)
+  const [stock, setStock] = useState<any[]>([])
+  const [future, setFuture] = useState<any>(null)
+  const [st, setSt] = useState<ImsSettings>(DEFAULT_IMS)
+  const [loaded, setLoaded] = useState(false)
+  const [tab, setTab] = useState('all')
+  const first = useRef(true)
+  const [dateWin, setDateWin] = useState(4)
+  const [toast, setToast] = useState('')
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [orderOpen, setOrderOpen] = useState(false)
+  const [monthOpen, setMonthOpen] = useState(false)
+  const say = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3500) }
 
-  const [search,      setSearch]      = useState('')
-  const [groupFilter, setGroupFilter] = useState('')
-  const [bandFilter,  setBandFilter]  = useState<Band | ''>('')
-  // Default: heaviest-consuming items first, alphabetical within ties.
-  const [sortKey,     setSortKey]     = useState('avg')
-  const [sortDir,     setSortDir]     = useState<1 | -1>(-1)
-
-  const [uploadOpen,   setUploadOpen]   = useState(false)
-  const [file,         setFile]         = useState<File | null>(null)
-  const [uploadDate,   setUploadDate]   = useState(todayStr())
-  const [uploading,    setUploading]    = useState(false)
-  const [uploadResult, setUploadResult] = useState<any>(null)
-  const [uploadError,  setUploadError]  = useState<{ message: string; unmatched: string[] } | null>(null)
-  const [dragOver,     setDragOver]     = useState(false)
-
-
-  // silent = auto-refresh: no spinner, the table just updates in place
-  const load = useCallback(async (silent: boolean | unknown = false) => {
-    if (silent !== true) setLoading(true)
-    try {
-      const res = await fetch('/api/colour-store', { cache: 'no-store' }).then(r => r.json())
-      if (res.ok) { setChemicals(res.chemicals || []); setStock(res.stock || []); setFuture(res.future || null) }
-    } finally { setLoading(false) }
+  const load = useCallback(async () => {
+    const res = await fetch('/api/colour-store', { cache: 'no-store' }).then(r => r.json()).catch(() => null)
+    if (res?.ok) { setChemicals(res.chemicals || []); setStock(res.stock || []); setFuture(res.future || null); setSt(imsSettingsFrom(res.settings)); setLoaded(true) }
   }, [])
   useEffect(() => { load() }, [load])
-  useAutoRefresh(() => load(true))
+  useAutoRefresh(() => load())
 
-  const latestByName = useMemo(() => {
-    const m: Record<string, any> = {}
+  // uploads per item (kg) and the upload days
+  const { ptsByName, allDates, rateByName, groupByName } = useMemo(() => {
+    const m: Record<string, Pt[]> = {}, rate: Record<string, number> = {}, grp: Record<string, string> = {}
+    const days = new Set<string>()
+    const latestOf: Record<string, string> = {}
     for (const s of stock) {
-      const k = String(s.name).trim().toLowerCase()
-      if (!m[k]) m[k] = s
+      const k = keyOf(s.name)
+      ;(m[k] ||= []).push({ date: s.stock_date, kg: (parseFloat(s.stock_qty) || 0) / 1000 })
+      days.add(s.stock_date)
+      if (!latestOf[k] || s.stock_date > latestOf[k]) {
+        latestOf[k] = s.stock_date
+        if (s.rate != null && s.rate !== '') rate[k] = parseFloat(s.rate) * 1000      // upload rate is per gram
+        if (s.group_name) grp[k] = s.group_name
+      }
     }
-    return m
+    return { ptsByName: m, allDates: [...days].sort(), rateByName: rate, groupByName: grp }
   }, [stock])
-
-  const allDates = useMemo(() => {
-    const set = new Set<string>()
-    for (const s of stock) set.add(s.stock_date)
-    return Array.from(set).sort()
-  }, [stock])
-
-  const shownDates = allDates
-  const latestDate = allDates.length ? allDates[allDates.length - 1] : null
-
-  const stockByNameDate = useMemo(() => {
-    const m: Record<string, Record<string, number>> = {}
-    for (const s of stock) {
-      const k = String(s.name).trim().toLowerCase()
-      if (!m[k]) m[k] = {}
-      m[k][s.stock_date] = parseFloat(s.stock_qty)
-    }
-    return m
-  }, [stock])
+  const latest = allDates.length ? allDates[allDates.length - 1] : null
 
   const rows = useMemo(() => chemicals.map((c: any) => {
-    const k = String(c.name).trim().toLowerCase()
-    const latest = latestByName[k]
-    const leadTime = c.lead_time             != null ? parseFloat(c.lead_time)             : null
-    const safety   = c.safety_factor         != null ? parseFloat(c.safety_factor)         : null
-    const avgCons  = c.avg_daily_consumption != null ? parseFloat(c.avg_daily_consumption) : null
-    const maxLevel = (leadTime != null && safety != null && avgCons != null)
-      ? leadTime * safety * avgCons : null
-    const dateValues = stockByNameDate[k] || {}
-    const latestG  = latestDate ? dateValues[latestDate] : undefined
-    const latestKg = latestG != null ? latestG / 1000 : null
-    const band = bandOf(latestKg, maxLevel)
-    // Future Requirement: recipe kg-per-kg × remaining dyeing kg of open orders (kg)
+    const k = keyOf(c.name)
+    const { pts, filled } = fillGaps(ptsByName[k] || [], allDates)      // missing from a day's report = 0 kg that day
+    const lead = num(c.lead_time), safety = num(c.safety_factor), avg = num(c.avg_daily_consumption)
+    const maxKg = lead != null && safety != null && avg != null ? lead * safety * avg : null
+    const calc = imsCalc(pts, latest, avg, maxKg, lead, st)
     const fut = future?.byName?.[k] || null
     const futureKg: number | null = fut ? fut.kg : null
-    // Order Kg = what is missing to cover MAX plus the future requirement
-    const reorder = maxLevel != null
-      ? Math.max(0, maxLevel + (futureKg || 0) - (latestKg || 0))
-      : (futureKg != null && futureKg > (latestKg || 0) ? futureKg - (latestKg || 0) : null)
+    const stockKg = calc.stockKg
+    const reorder = maxKg != null ? Math.max(0, maxKg + (futureKg || 0) - (stockKg || 0))
+      : futureKg != null && futureKg > (stockKg || 0) ? futureKg - (stockKg || 0) : null
+    const rate = num(c.rate) ?? rateByName[k] ?? null
+    const byDate: Record<string, number> = {}
+    for (const p of pts) byDate[p.date] = p.kg
     return {
-      ...c, leadTime, safety, avgCons, maxLevel, latestKg, band, reorder: reorder && reorder > 0 ? reorder : (maxLevel != null ? 0 : null),
-      futureKg, futureOrders: fut?.orders || [],
-      short: futureKg != null && latestKg != null && futureKg > latestKg ? futureKg - latestKg : null,
-      // Type and Rate come from Colour Chemical Master; the stock upload's group / rate fill in where the master is blank
-      group: (c.type && String(c.type).trim()) || latest?.group_name || null,
-      rate:  c.rate != null && c.rate !== '' ? parseFloat(c.rate) : latest?.rate != null ? parseFloat(latest.rate) * 1000 : null,
-      dateValues,
+      ...c, k, lead, safety, avg, maxKg, ...calc, futureKg, futureOrders: fut?.orders || [],
+      short: futureKg != null && stockKg != null && futureKg > stockKg ? futureKg - stockKg : null,
+      reorder, rate, value: stockKg != null && stockKg > 0 && rate ? stockKg * rate : null,
+      group: (c.type && String(c.type).trim()) || groupByName[k] || '',
+      supplier: String(c.supplier || '').trim(), ctype: String(c.consumable_type || '').trim(),
+      byDate, pts, filled, leftReport: calc.stockKg === 0 && filled.has(latest || '') ? pts.filter(x => !filled.has(x.date)).pop()?.date || null : null,
     }
-  }), [chemicals, latestByName, stockByNameDate, latestDate, future])
+  }), [chemicals, ptsByName, allDates, latest, st, future, rateByName, groupByName])
 
-  const groupOptions = useMemo(() => {
-    const set = new Set<string>()
-    for (const r of rows) if (r.group) set.add(r.group)
-    return Array.from(set).sort()
-  }, [rows])
+  useEffect(() => {
+    if (!loaded || !first.current) return
+    first.current = false
+    if (rows.some(r => r.orderToday)) setTab('order')
+  }, [loaded, rows])
 
-  const counts = useMemo(() => ({
-    crit: rows.filter(r => r.band === 'crit').length,
-    warn: rows.filter(r => r.band === 'warn').length,
-    ok:   rows.filter(r => r.band === 'ok').length,
-    none: rows.filter(r => r.band === 'none').length,
-  }), [rows])
+  const sum = (f: (r: any) => number | null) => rows.reduce((t, r) => t + (f(r) || 0), 0)
+  const stockValue = sum(r => r.value)
+  const excessValue = sum(r => r.status === 'excess' && r.rate && r.maxKg ? (r.stockKg - r.maxKg) * r.rate : null)
+  const nmValue = sum(r => r.status === 'nonmoving' ? r.value : null)
+  const nOrder = rows.filter(r => r.orderToday).length
+  const today = todayYMD()
+  const sunday = new Date().getDay() === 0
+  const missing = !!latest && latest < today && !sunday
 
-  const filtered = useMemo(() => {
-    let out = rows
-    if (search.trim()) out = out.filter(r => String(r.name).toLowerCase().includes(search.toLowerCase()))
-    if (groupFilter)   out = out.filter(r => r.group === groupFilter)
-    if (bandFilter)    out = out.filter(r => r.band === bandFilter)
-    return out
-  }, [rows, search, groupFilter, bandFilter])
-
-  const sorted = useMemo(() => {
-    const rank: Record<Band, number> = { crit: 0, warn: 1, ok: 2, none: 3 }
-    const val = (r: any) => {
-      switch (sortKey) {
-        case 'name':    return String(r.name).toLowerCase()
-        case 'rate':    return r.rate ?? -1
-        case 'lead':    return r.leadTime ?? -1
-        case 'safety':  return r.safety ?? -1
-        case 'avg':     return r.avgCons ?? -1
-        case 'max':     return r.maxLevel ?? -1
-        case 'reorder': return r.reorder ?? -1
-        case 'future': return r.futureKg ?? -1
-        case 'stock':   return r.latestKg ?? -1
-        default:        return rank[r.band as Band]
-      }
-    }
-    return [...filtered].sort((a, b) => {
-      const av = val(a), bv = val(b)
-      if (av < bv) return -sortDir
-      if (av > bv) return  sortDir
-      return String(a.name).localeCompare(String(b.name))
-    })
-  }, [filtered, sortKey, sortDir])
-
-  const toggleSort = (key: string) => {
-    if (sortKey === key) setSortDir(d => (d === 1 ? -1 : 1))
-    else { setSortKey(key); setSortDir(1) }
-  }
-  const resetFilters = () => {
-    setSearch(''); setGroupFilter(''); setBandFilter('')
-    setSortKey('avg'); setSortDir(-1)
+  const applyActual = async (r: any) => {
+    if (!confirm(`${r.name}: set Avg/day to the actual ${nf(r.actualAvg, 2)} kg (typed now: ${nf(r.avg, 2)})?\nMAX becomes ${nf((r.lead || 0) * (r.safety || 0) * r.actualAvg, 0)} kg.`)) return
+    const res = await fetch('/api/colour-chemicals', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update_planning', id: r.id, avgDailyConsumption: Math.round(r.actualAvg * 100) / 100 }) })
+      .then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!res.ok) { alert('Not saved: ' + (res.error || 'unknown error')); return }
+    say(`✓ ${r.name}: Avg/day ${nf(r.actualAvg, 2)} kg`); load()
   }
 
-  const parseExcel = (f: File): Promise<string[][]> => new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = e => {
-      try {
-        const data = e.target?.result
-        if (!data) { reject(new Error('Failed to read file')); return }
-        const wb = XLSX.read(data, { type: 'array' })
-        const ws = wb.Sheets[wb.SheetNames[0]]
-        if (!ws) { reject(new Error('No sheets found')); return }
-        const rws: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false })
-        resolve(rws.map(row => row.map((cell: any) => String(cell ?? '').trim())))
-      } catch (err: any) { reject(new Error('Failed to parse Excel: ' + err.message)) }
-    }
-    reader.onerror = () => reject(new Error('Failed to read file'))
-    reader.readAsArrayBuffer(f)
-  })
+  const shownDates = dateWin > 0 ? allDates.slice(-dateWin) : allDates
+  const nil = <span className="ord-nil">—</span>
+  // planning values are entered on Setup → Colour Chemical Master; blank ones link there
+  const plan = (r: any, v: number | null, d = 2) => v != null ? nf(v, d)
+    : <a href={`/setup/colour-chemical-master?q=${encodeURIComponent(r.name)}`} title="Not set — click to enter it in Colour Chemical Master" style={{ color: '#B45309', fontWeight: 700, textDecoration: 'none' }}>—</a>
+  const cols: RGCol[] = [
+    { key: 'name', label: 'Item', width: 220, pin: true, sort: r => String(r.name).toLowerCase(), text: r => `${r.name} ${r.group} ${r.ctype}`,
+      render: r => <div><b>{r.name}</b><div className="ord-tiny">{[r.group, r.ctype].filter(Boolean).join(' · ')}</div></div> },
+    { key: 'supplier', label: 'Supplier', width: 150, sort: r => r.supplier.toLowerCase() || null, render: r => r.supplier || <span className="ord-nil">— not set</span> },
+    { key: 'rate', label: 'Rate/kg', width: 80, num: true, sort: r => r.rate, render: r => r.rate != null ? nf(r.rate, 2) : nil },
+    { key: 'avg', label: 'Avg/day kg', width: 120, num: true, sort: r => r.avg, title: 'Typed in Colour Chemical Master · actual = average daily fall over the uploads',
+      text: r => `${r.avg ?? ''} ${r.actualAvg ?? ''}`,
+      render: r => {
+        const off = avgOff(r.avg, r.actualAvg)
+        return <div><b>{plan(r, r.avg)}</b>
+          {r.actualAvg != null
+            ? <div className="ord-tiny" style={off ? { color: '#B91C1C', fontWeight: 600 } : undefined} title={`over ${r.actualDays} upload days`}>
+                actual {nf(r.actualAvg, 2)}{off ? ' ⚠' : ''}
+                {off && canPlan && <> · <a style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => applyActual(r)}>use</a></>}</div>
+            : <div className="ord-tiny" title={`needs ${st.minUploads} upload days`}>actual — ({r.actualDays}/{st.minUploads} days)</div>}</div>
+      } },
+    { key: 'lead', label: 'Lead d', width: 60, num: true, sort: r => r.lead, render: r => plan(r, r.lead, 1) },
+    { key: 'safety', label: 'Safety', width: 62, num: true, sort: r => r.safety, render: r => plan(r, r.safety, 2) },
+    { key: 'max', label: 'MAX kg', width: 76, num: true, sort: r => r.maxKg, render: r => r.maxKg != null ? <b>{nf(r.maxKg, 0)}</b> : nil },
+    { key: 'stock', label: 'Stock', width: 120, num: true, sort: r => r.stockKg, text: r => `${r.stockKg ?? ''} ${STATUS[r.status as ImsStatus].label}`,
+      render: r => { const s = STATUS[r.status as ImsStatus]
+        return r.stockKg == null ? <span className="ord-tiny" title="never in any stock report upload">not in any report</span>
+          : <div><span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 10, fontWeight: 700, fontSize: 11.5, background: s.bg, color: s.fg }}>{nf(r.stockKg, 1)} kg</span>
+            <div className="ord-tiny">{r.leftReport ? `left report after ${dm(r.leftReport)}` : <>{s.label}{r.pct != null && r.status !== 'zero' ? ` · ${Math.round(r.pct * 100)}%` : ''}</>}</div></div> } },
+    { key: 'runs', label: 'Runs out', width: 130, sort: r => r.daysLeft, title: 'stock ÷ actual avg (typed avg until there are enough uploads) — Sundays skipped',
+      text: r => `${dm(r.runsOut)} ${r.orderToday ? 'order today' : ''}`,
+      render: r => r.status === 'zero' ? <div><b style={{ color: '#B91C1C' }}>empty</b><div className="ord-tiny">{r.orderToday ? <b style={{ color: '#B91C1C' }}>order today</b> : r.lastFall ? `last used ${dm(r.lastFall)}` : 'not used in the uploads'}</div></div>
+        : r.status === 'nonmoving' ? <div><span className="ord-nil">not used</span><div className="ord-tiny">{r.lastFall ? `since ${dm(r.lastFall)}` : `in ${st.nonMovingDays}+ days`}</div></div>
+        : r.runsOut ? <div><b style={{ color: r.orderToday ? '#B91C1C' : undefined }}>{dm(r.runsOut)}</b>
+            <div className="ord-tiny">{nf(r.daysLeft, 1)} days{r.orderToday ? <> · <b style={{ color: '#B91C1C' }}>order today</b></> : ''}</div></div> : nil },
+    { key: 'future', label: 'Future req kg', width: 96, num: true, sort: r => r.futureKg, title: 'Recipe qty (per 1 kg of fabric) × remaining dyeing kg of open orders with that Lab No.',
+      cellStyle: r => r.short != null ? { background: '#FEF3C7' } : undefined,
+      render: r => r.futureKg == null ? nil : <div title={r.futureOrders.map((o: any) => `${o.order_number} · ${o.lab_no} · ${o.kg} kg`).join('\n')}>
+        <b>{nf(r.futureKg, r.futureKg < 1 ? 3 : r.futureKg < 10 ? 2 : 0)}</b>{r.short != null && <div className="ord-tiny" style={{ color: '#92400E' }}>short {nf(r.short, r.short < 10 ? 2 : 0)}</div>}</div> },
+    { key: 'order', label: 'Order kg', width: 80, num: true, sort: r => r.reorder, title: 'MAX + Future Req − stock',
+      render: r => r.reorder != null && r.reorder > 0 ? <b style={{ color: r.status === 'crit' || r.orderToday ? '#B91C1C' : undefined }}>{nf(r.reorder, 0)}</b> : <span className="ord-nil">0</span> },
+    { key: 'value', label: 'Value', width: 96, num: true, sort: r => r.value, render: r => r.value != null ? rupees(r.value) : nil },
+    { key: 'lastFall', label: 'Last used', width: 84, hidden: true, sort: r => r.lastFall, render: r => r.lastFall ? dmy(r.lastFall) : nil },
+    { key: 'ctype', label: 'Consumable type', width: 130, hidden: true, sort: r => r.ctype.toLowerCase() || null, render: r => r.ctype || nil },
+    ...shownDates.map((d): RGCol => ({
+      key: 'd:' + d, label: dm(d), width: 70, num: true, sort: r => r.byDate[d] ?? null, title: dmy(d), text: r => String(r.byDate[d] ?? ''),
+      cellStyle: r => r.byDate[d] != null ? tintOf(r.byDate[d], r.maxKg) : undefined,
+      render: r => r.byDate[d] == null ? <span className="ord-nil" title="before the item's first upload">·</span>
+        : r.filled.has(d) ? <span title="not in that day's report — taken as 0 (the report leaves out empty items)">0</span> : nf(r.byDate[d], 1),
+    })),
+  ]
 
-  const handleUpload = async () => {
-    if (!file) return
-    setUploading(true); setUploadError(null); setUploadResult(null)
-    try {
-      const rawRows = await parseExcel(file)
-      if (rawRows.length < 2) throw new Error('File has no data rows.')
-      const NAME = 1, GROUP = 2, QTY = 10, RATE = 11
-      const parsed = rawRows.slice(1)
-        .map(r => ({ name: r[NAME], group: r[GROUP], qty: r[QTY], rate: r[RATE] }))
-        .filter(r => r.name)
-      if (!parsed.length) throw new Error('No valid rows — check column B has names and column K has Balance Qty.')
-      const res = await fetch('/api/colour-store', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'upload_stock', stockDate: uploadDate, rows: parsed }),
-      }).then(r => r.json())
-      if (!res.ok) {
-        if (res.error === 'not_in_master') { setUploadError({ message: res.message, unmatched: res.unmatched || [] }); return }
-        throw new Error(res.error || 'Upload failed')
-      }
-      setUploadResult(res); setFile(null); setUploadOpen(false); load()
-    } catch (err: any) {
-      setUploadError({ message: err.message || 'Upload failed', unmatched: [] })
-    } finally { setUploading(false) }
+  const tabs = [
+    { key: 'order', label: 'Order today', match: (r: any) => r.orderToday, dot: nOrder > 0 },
+    { key: 'crit', label: 'Below 33%', match: (r: any) => r.status === 'crit' },
+    { key: 'warn', label: '33–66%', match: (r: any) => r.status === 'warn' },
+    { key: 'ok', label: 'Healthy', match: (r: any) => r.status === 'ok' },
+    { key: 'excess', label: 'Excess', match: (r: any) => r.status === 'excess' },
+    { key: 'zero', label: 'Zero', match: (r: any) => r.status === 'zero' },
+    { key: 'nonmoving', label: `Non-moving ${st.nonMovingDays} d`, match: (r: any) => r.status === 'nonmoving' },
+    { key: 'notinreport', label: 'Not in any report', match: (r: any) => r.status === 'notinreport' },
+    { key: 'none', label: 'No plan data', match: (r: any) => r.status === 'none' },
+    { key: 'all', label: 'All', match: () => true },
+  ]
+
+  const exportExcel = () => {
+    const head = ['Item', 'Group', 'Consumable type', 'Supplier', 'Rate/kg', 'Avg/day kg (typed)', 'Actual avg/day kg', 'Lead days', 'Safety', 'MAX kg',
+      'Stock kg', 'Status', 'Runs out', 'Days left', 'Order today', 'Future req kg', 'Order kg', 'Value ₹', 'Last used', ...shownDates.map(dmy)]
+    const body = rows.map(r => [r.name, r.group, r.ctype, r.supplier, r.rate, r.avg, r.actualAvg, r.lead, r.safety, r.maxKg != null ? Math.round(r.maxKg * 100) / 100 : null,
+      r.stockKg, STATUS[r.status as ImsStatus].label, r.runsOut ? dmy(r.runsOut) : '', r.daysLeft, r.orderToday ? 'yes' : '', r.futureKg, r.reorder != null ? Math.round(r.reorder * 100) / 100 : null,
+      r.value != null ? Math.round(r.value) : null, r.lastFall ? dmy(r.lastFall) : '', ...shownDates.map(d => r.byDate[d] ?? null)])
+    const ws = XLSX.utils.aoa_to_sheet([head, ...body]); ws['!cols'] = head.map((h, i) => ({ wch: i === 0 ? 40 : 12 }))
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Colour Store IMS')
+    XLSX.writeFile(wb, `Colour_Store_IMS_${latest || today}.xlsx`)
   }
 
   const exportCsv = () => {
-    const head = ['Item', 'Group', 'Rate per Kg', 'Lead days', 'Safety factor', 'Avg Kg/day',
-      'MAX Kg', 'Future Req Kg', 'Order Kg', ...shownDates.map(d => `${fmtDate(d)} Kg`)]
-    const body = sorted.map(r => [
-      r.name, r.group ?? '', r.rate ?? '', r.leadTime ?? '', r.safety ?? '', r.avgCons ?? '',
-      r.maxLevel != null ? r.maxLevel.toFixed(2) : '',
-      r.futureKg != null ? r.futureKg.toFixed(3) : '',
-      r.reorder  != null ? r.reorder.toFixed(2)  : '',
-      ...shownDates.map(d => { const g = r.dateValues[d]; return g != null ? (g / 1000).toFixed(3) : '' }),
-    ])
-    const csv = toCsv([head, ...body])
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }))
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `colour-store-ims-${latestDate || todayStr()}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
+    const head = ['Item', 'Group', 'Supplier', 'Rate per Kg', 'Lead days', 'Safety factor', 'Avg Kg/day', 'Actual Kg/day',
+      'MAX Kg', 'Future Req Kg', 'Order Kg', ...shownDates.map(d => `${dmy(d)} Kg`)]
+    const body = rows.map(r => [r.name, r.group, r.supplier, r.rate ?? '', r.lead ?? '', r.safety ?? '', r.avg ?? '', r.actualAvg ?? '',
+      r.maxKg != null ? r.maxKg.toFixed(2) : '', r.futureKg != null ? r.futureKg.toFixed(3) : '', r.reorder != null ? r.reorder.toFixed(2) : '',
+      ...shownDates.map(d => r.byDate[d] != null ? r.byDate[d].toFixed(3) : '')])
+    const url = URL.createObjectURL(new Blob([toCsv([head, ...body])], { type: 'text/csv;charset=utf-8;' }))
+    const a = document.createElement('a'); a.href = url; a.download = `colour-store-ims-${latest || today}.csv`; a.click(); URL.revokeObjectURL(url)
   }
 
-  if (loading && chemicals.length === 0) return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
-      height: '60vh', color: 'var(--text-tertiary)', fontSize: 13 }}>Loading…</div>
-  )
-
-  const CTRL: React.CSSProperties = {
-    display: 'flex', alignItems: 'center', gap: 8, height: 34, padding: '0 13px',
-    border: '1px solid var(--border-medium)', borderRadius: 8,
-    background: 'var(--bg-primary)', color: 'var(--text-primary)',
-    fontSize: 13, boxSizing: 'border-box',
-  }
-  const TH: React.CSSProperties = {
-    padding: '9px 8px', fontSize: 11, fontWeight: 700, letterSpacing: '0.06em',
-    color: 'var(--text-tertiary)', background: 'var(--bg-secondary)',
-    borderBottom: '1px solid var(--border-medium)', whiteSpace: 'nowrap',
-    textAlign: 'right', position: 'sticky', top: 0, zIndex: 2, cursor: 'pointer',
-    fontFamily: MONO,
-  }
-  const TD: React.CSSProperties = {
-    padding: '9px 8px', textAlign: 'right', fontFamily: MONO, fontSize: 12,
-    borderBottom: '1px solid var(--border-light)', whiteSpace: 'nowrap',
-  }
-  const arrow = (k: string) => (sortKey === k ? (sortDir === 1 ? ' ↑' : ' ↓') : '')
-
-  // Selects/inputs need an explicit width and no flex-grow — without this they
-  // stretch to fill the strip and each ends up on its own line.
-  const SEL: React.CSSProperties = { ...CTRL, width: 200, flex: '0 0 auto' }
-
-  const segment = (key: Band | '', label: string, count: number, accent?: string) => {
-    const active = bandFilter === key
-    return (
-      <button key={label} onClick={() => setBandFilter(key)}
-        style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '0 13px', height: '100%',
-          border: 'none', borderLeft: label === 'All' ? 'none' : '1px solid var(--border-light)',
-          background: active ? 'var(--text-primary)' : 'transparent',
-          color: active ? 'var(--bg-primary)' : 'var(--text-primary)',
-          fontSize: 13, fontWeight: active ? 600 : 400, cursor: 'pointer' }}>
-        {accent && <span style={{ width: 7, height: 7, borderRadius: 2, background: accent }} />}
-        {label}
-        <span style={{ fontFamily: MONO, fontSize: 11, fontWeight: 700, opacity: active ? 0.65 : 1 }}>{count}</span>
-      </button>
-    )
-  }
+  const barExtra = <>
+    <select className="ord-sel" value={dateWin} onChange={e => setDateWin(parseInt(e.target.value))} title="Date columns shown">
+      {[4, 8, 12, 31, 0].map(n => <option key={n} value={n}>{n ? `Dates: last ${n}` : 'Dates: all'}</option>)}</select>
+    <button className="ord-btn" onClick={() => setOrderOpen(true)}>🧾 Order list by supplier</button>
+    <button className="ord-btn" onClick={() => setMonthOpen(true)}>📅 Monthly in / out</button>
+    <button className="ord-btn" onClick={exportExcel}>⬇ Excel</button>
+    <button className="ord-btn" onClick={exportCsv}>⬇ CSV</button>
+  </>
+  const fut = future
+  const legend = <>
+    MAX = Avg/day × Lead × Safety (set in <a href="/setup/colour-chemical-master" style={{ color: 'var(--accent)' }}>Colour Chemical Master</a>)
+    {' · '}actual = average daily fall over the last {st.actualDays} days of uploads (shown from {st.minUploads} upload days; Sundays not counted) · ⚠ = typed avg is less than half or more than double the actual
+    {' · '}Runs out = stock ÷ actual avg (typed until there are enough uploads) · order today = runs out within the lead time, or empty while in use · Non-moving = stock has not fallen for {st.nonMovingDays} days
+    {' · '}Future Req = recipe qty × open dyeing kg ({fut?.orders ?? 0} order{fut?.orders === 1 ? '' : 's'}) · amber = more than the stock
+    {!!fut?.unmatchedNames?.length && <span title={fut.unmatchedNames.join(', ')} style={{ color: '#92400E' }}> · ⚠ {fut.unmatchedNames.length} recipe name{fut.unmatchedNames.length === 1 ? '' : 's'} not in the master: {fut.unmatchedNames.slice(0, 3).join(', ')}{fut.unmatchedNames.length > 3 ? '…' : ''}</span>}
+    {!!fut?.unparsedQty?.length && <span title={fut.unparsedQty.map((x: any) => `${x.lab_no} · ${x.name}: "${x.qty}"`).join('\n')} style={{ color: '#92400E' }}> · ⚠ {fut.unparsedQty.length} recipe qty not a number (e.g. {fut.unparsedQty[0].lab_no} · {fut.unparsedQty[0].name}: "{fut.unparsedQty[0].qty}")</span>}
+    {' · '}date colours: grey 0 · red &lt;33% · amber 33–66% · green 66–100% · blue above MAX · an item missing from a day's report is taken as 0 that day (the report leaves out empty items) · "·" = before its first upload · Not in any report = never uploaded
+  </>
 
   return (
-    <div className="content" style={{ padding: '16px 20px' }}>
-      <div style={{ border: '1px solid var(--border-light)', borderRadius: 12,
-        background: 'var(--bg-primary)', overflow: 'hidden' }}>
+    <>
+      <RecordGrid code="IMS" color="#0E7490" title="Colour Store IMS"
+        subtitle={`${chemicals.length} items · ${allDates.length} upload days${latest ? ` · latest ${dmy(latest)}` : ''}`}
+        kpis={[{ label: 'Stock value', value: inr(stockValue) }, { label: 'Above MAX', value: inr(excessValue), color: '#1D4ED8' },
+          { label: 'Non-moving', value: inr(nmValue), color: '#6D28D9' }, { label: 'Order today', value: nOrder, color: nOrder ? '#B91C1C' : undefined }]}
+        headerRight={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {missing && <span style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C', borderRadius: 8, padding: '6px 10px', fontSize: 12, fontWeight: 700 }}>
+            ⚠ Today's stock report not uploaded — last {dmy(latest)}</span>}
+          {canEdit && <button className={missing ? 'primary' : 'ord-btn'} onClick={() => setUploadOpen(true)}>⬆ Upload daily stock</button>}
+        </div>}
+        tabs={tabs} defaultTab="all" tab={tab} onTab={setTab}
+        rows={rows} columns={cols} idOf={r => r.id} prefPage="colour-store-ims" noun="item"
+        pickers={[{ key: 'sup', label: 'Supplier', of: r => r.supplier }, { key: 'ctype', label: 'Type', of: r => r.ctype }, { key: 'grp', label: 'Group', of: r => r.group }]}
+        barExtra={barExtra} defaultSort={{ key: 'avg', dir: -1 }}
+        searchPlaceholder="Search item, supplier, type…" searchFields={r => [r.name, r.supplier, r.ctype, r.group]}
+        onRefresh={load} toast={toast} legend={legend}
+        emptyText="No items in Colour Chemical Master yet — add them in Setup → Colour Chemical Master." />
+      {uploadOpen && <UploadModal onClose={() => setUploadOpen(false)} onSaved={(n, d) => { setUploadOpen(false); say(`✓ ${n} rows saved for ${dmy(d)} — all matched the master`); load() }} />}
+      {orderOpen && <OrderList rows={rows} latest={latest} onClose={() => setOrderOpen(false)} />}
+      {monthOpen && <MonthlyInOut rows={rows} allDates={allDates} onClose={() => setMonthOpen(false)} />}
+    </>
+  )
+}
 
-        <div style={{ padding: '14px 20px', display: 'flex', alignItems: 'center', gap: 10,
-          flexWrap: 'wrap', borderBottom: '1px solid var(--border-light)' }}>
-          <span style={{ fontSize: 20, fontWeight: 600, letterSpacing: '-0.01em', marginRight: 6 }}>
-            Colour Store IMS
-          </span>
-          <span style={{ fontFamily: MONO, fontSize: 11, color: 'var(--text-tertiary)' }}>
-            {chemicals.length} ITEMS · {allDates.length} DATES{latestDate ? ` · LATEST ${fmtDate(latestDate)}` : ''}
-          </span>
-          <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
-            <RefreshStamp />
-            <button onClick={exportCsv} style={{ ...CTRL, fontWeight: 600, cursor: 'pointer' }}>Export</button>
-            <button onClick={() => setUploadOpen(o => !o)}
-              style={{ ...CTRL, background: 'var(--text-primary)', color: 'var(--bg-primary)',
-                border: 'none', fontWeight: 600, cursor: 'pointer' }}>
-              {uploadOpen ? 'Close' : 'Upload daily stock'}
-            </button>
-          </span>
+// ── Upload the store's daily report (all-or-nothing against the master) ───────
+function UploadModal({ onClose, onSaved }: { onClose: () => void; onSaved: (n: number, date: string) => void }) {
+  const [file, setFile] = useState<File | null>(null)
+  const [date, setDate] = useState(todayYMD())
+  const [busy, setBusy] = useState(false)
+  const [drag, setDrag] = useState(false)
+  const [err, setErr] = useState<{ message: string; unmatched: string[] } | null>(null)
+  const go = async () => {
+    if (!file) return
+    setBusy(true); setErr(null)
+    try {
+      const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' })
+      const ws = wb.Sheets[wb.SheetNames[0]]
+      const raw: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false })
+      const rws = raw.map(r => r.map((c: any) => String(c ?? '').trim()))
+      if (rws.length < 2) throw new Error('File has no data rows.')
+      const NAME = 1, GROUP = 2, QTY = 10, RATE = 11
+      const parsed = rws.slice(1).map(r => ({ name: r[NAME], group: r[GROUP], qty: r[QTY], rate: r[RATE] })).filter(r => r.name)
+      if (!parsed.length) throw new Error('No valid rows — check column B has names and column K has Balance Qty.')
+      const res = await fetch('/api/colour-store', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'upload_stock', stockDate: date, rows: parsed }) }).then(r => r.json())
+      if (!res.ok) {
+        if (res.error === 'not_in_master') { setErr({ message: res.message, unmatched: res.unmatched || [] }); return }
+        throw new Error(res.error || 'Upload failed')
+      }
+      onSaved(res.saved, date)
+    } catch (e: any) { setErr({ message: e.message || 'Upload failed', unmatched: [] }) } finally { setBusy(false) }
+  }
+  return (
+    <div className="modal-overlay" onClick={() => !busy && onClose()}>
+      <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header"><span className="modal-title">Upload daily stock</span><button className="small" onClick={onClose}>✕</button></div>
+        <label onDragOver={e => { e.preventDefault(); setDrag(true) }} onDragLeave={() => setDrag(false)}
+          onDrop={e => { e.preventDefault(); setDrag(false); const f = e.dataTransfer.files?.[0]; if (f) { setFile(f); setErr(null) } }}
+          style={{ border: `1.5px dashed ${drag ? 'var(--text-primary)' : 'var(--border-medium)'}`, borderRadius: 10, padding: 20, display: 'flex', flexDirection: 'column',
+            alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 10, background: drag ? 'var(--bg-secondary)' : 'transparent' }}>
+          <span style={{ fontSize: 13, fontWeight: 600 }}>{file ? file.name : 'Drop the Consumable Trial Balance Report'}</span>
+          <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{file ? 'Click to choose a different file' : 'or click to choose a file · .xlsx .xls .csv'}</span>
+          <input type="file" accept=".xlsx,.xls,.csv" style={{ display: 'none' }} onChange={e => { setFile(e.target.files?.[0] || null); setErr(null) }} />
+        </label>
+        <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 10 }}>B → Name · C → Group · K → Balance Qty (g) · L → Rate (per g). Every name must be in Colour Chemical Master, or nothing is saved. Uploading the same date again corrects it.</div>
+        <div className="form-group" style={{ marginBottom: 12 }}><label>Stock date</label><input type="date" value={date} max={todayYMD()} onChange={e => setDate(e.target.value)} /></div>
+        {err && <div style={{ background: 'var(--danger-light)', color: 'var(--danger)', borderRadius: 8, padding: '8px 12px', fontSize: 12, marginBottom: 10 }}>{err.message}
+          {err.unmatched.length > 0 && <div style={{ marginTop: 6, display: 'flex', gap: 4, flexWrap: 'wrap' }}>{err.unmatched.map((u, i) =>
+            <span key={i} style={{ fontSize: 11, fontWeight: 700, padding: '2px 6px', borderRadius: 4, background: 'var(--danger)', color: '#fff' }}>{u}</span>)}</div>}</div>}
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="primary" onClick={go} disabled={!file || busy}>{busy ? 'Uploading…' : '⬆ Upload'}</button>
+          <button onClick={onClose}>Cancel</button>
         </div>
+      </div>
+    </div>
+  )
+}
 
-        {uploadOpen && (
-          <div style={{ padding: '18px 20px', display: 'flex', gap: 20, alignItems: 'flex-start',
-            flexWrap: 'wrap', borderBottom: '1px solid var(--border-light)', background: 'var(--bg-secondary)' }}>
-            <div style={{ flex: 1, minWidth: 320, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <label
-                onDragOver={e => { e.preventDefault(); setDragOver(true) }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={e => {
-                  e.preventDefault(); setDragOver(false)
-                  const f = e.dataTransfer.files?.[0]
-                  if (f) { setFile(f); setUploadError(null); setUploadResult(null) }
-                }}
-                style={{ border: `1.5px dashed ${dragOver ? 'var(--text-primary)' : 'var(--border-medium)'}`,
-                  borderRadius: 10, padding: 22, display: 'flex', flexDirection: 'column',
-                  alignItems: 'center', gap: 7, cursor: 'pointer',
-                  background: dragOver ? 'var(--bg-primary)' : 'transparent' }}>
-                <span style={{ fontSize: 13, fontWeight: 600 }}>
-                  {file ? file.name : 'Drop the Consumable Trial Balance Report'}
+// ── Order list by supplier: Order today + Below 33% + empty items still in use ─
+function OrderList({ rows, latest, onClose }: { rows: any[]; latest: string | null; onClose: () => void }) {
+  const [copied, setCopied] = useState('')
+  const list = useMemo(() => rows.filter(r => (r.orderToday || r.status === 'crit') && r.reorder != null && r.reorder > 0), [rows])
+  const groups = useMemo(() => {
+    const m = new Map<string, any[]>()
+    for (const r of list) { const s = r.supplier || '— No supplier set —'; if (!m.has(s)) m.set(s, []); m.get(s)!.push(r) }
+    return [...m.entries()].map(([s, items]) => ({ s, items: items.sort((a, b) => a.name.localeCompare(b.name)), total: items.reduce((t, r) => t + (r.rate ? r.reorder * r.rate : 0), 0) }))
+      .sort((a, b) => a.s.startsWith('—') ? 1 : b.s.startsWith('—') ? -1 : b.total - a.total)
+  }, [list])
+  const day = dmy(todayYMD())
+  const textOf = (g: { s: string; items: any[] }) =>
+    `*Order — ${g.s}* (${day})\n` + g.items.map((r, i) => `${i + 1}. ${r.name} — ${nf(Math.ceil(r.reorder), 0)} kg`).join('\n')
+  const copy = async (g: any) => {
+    try { await navigator.clipboard.writeText(textOf(g)); setCopied(g.s); setTimeout(() => setCopied(''), 2000) } catch { alert(textOf(g)) }
+  }
+  const print = (gs: any[]) => {
+    const w = window.open('', '_blank'); if (!w) return
+    const esc = (v: any) => String(v ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' } as any)[c])
+    w.document.write(`<html><head><title>Order list ${day}</title><style>body{font-family:Segoe UI,Arial;font-size:12px;margin:24px}h2{font-size:15px;margin:18px 0 6px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #CBD5E1;padding:5px 8px;text-align:left}td.n,th.n{text-align:right}</style></head><body>
+      <h1 style="font-size:17px">Order list — ${day}${latest ? ` (stock ${dmy(latest)})` : ''}</h1>` +
+      gs.map(g => `<h2>${esc(g.s)}</h2><table><tr><th>#</th><th>Item</th><th class="n">Order kg</th><th class="n">Stock kg</th><th class="n">Rate/kg</th><th class="n">Value</th></tr>` +
+        g.items.map((r: any, i: number) => `<tr><td>${i + 1}</td><td>${esc(r.name)}</td><td class="n">${nf(Math.ceil(r.reorder), 0)}</td><td class="n">${nf(r.stockKg, 1)}</td><td class="n">${r.rate ? nf(r.rate, 2) : ''}</td><td class="n">${r.rate ? rupees(r.reorder * r.rate) : ''}</td></tr>`).join('') +
+        `<tr><td></td><td><b>Total</b></td><td></td><td></td><td></td><td class="n"><b>${rupees(g.total)}</b></td></tr></table>`).join('') + '</body></html>')
+    w.document.close(); w.focus(); w.print()
+  }
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={{ maxWidth: 760, width: '95vw' }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header"><span className="modal-title">Order list by supplier — {list.length} items</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}><button className="small" onClick={() => print(groups)} disabled={!groups.length}>🖨 Print all</button><button className="small" onClick={onClose}>✕</button></span></div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginBottom: 8 }}>Items to order today or below 33% of MAX · Order kg = MAX + Future Req − stock · value = Order kg × rate</div>
+        <div style={{ maxHeight: '65vh', overflow: 'auto' }}>
+          {!groups.length && <div style={{ padding: 30, textAlign: 'center', color: 'var(--text-tertiary)' }}>Nothing to order.</div>}
+          {groups.map(g => (
+            <div key={g.s} style={{ borderBottom: '1px solid var(--border-light)', padding: '10px 4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+                <b style={{ fontSize: 13 }}>{g.s}</b><span className="ord-tiny">{g.items.length} item{g.items.length > 1 ? 's' : ''}{g.total ? ' · ' + rupees(g.total) : ''}</span>
+                <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                  <button style={rgBtn('grey')} onClick={() => print([g])}>🖨 Print</button>
+                  <button style={rgBtn(copied === g.s ? 'green' : 'grey')} onClick={() => copy(g)}>{copied === g.s ? '✓ Copied' : '📋 Copy for WhatsApp'}</button>
                 </span>
-                <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-                  {file ? 'Click to choose a different file' : 'or choose a file · .xlsx .xls .csv'}
-                </span>
-                <input type="file" accept=".xlsx,.xls,.csv" style={{ display: 'none' }}
-                  onChange={e => { setFile(e.target.files?.[0] || null); setUploadError(null); setUploadResult(null) }} />
-              </label>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {['B → Name', 'C → Group', 'K → Balance Qty (g)', 'L → Rate (per g)'].map(c => (
-                  <span key={c} style={{ fontFamily: MONO, fontSize: 11, padding: '3px 8px',
-                    borderRadius: 5, background: 'var(--bg-primary)', color: 'var(--text-secondary)' }}>{c}</span>
-                ))}
               </div>
-              <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-                Every name must exist in the Colour Chemical Master, or nothing is saved.
-              </span>
-            </div>
-            <div style={{ width: 250, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <span style={{ fontFamily: MONO, fontSize: 11, fontWeight: 700,
-                  letterSpacing: '0.06em', color: 'var(--text-tertiary)' }}>STOCK DATE</span>
-                <input type="date" value={uploadDate} onChange={e => setUploadDate(e.target.value)}
-                  style={{ ...CTRL, width: '100%' }} />
-              </label>
-              <button onClick={handleUpload} disabled={!file || uploading}
-                style={{ height: 38, borderRadius: 8, border: 'none', fontSize: 13, fontWeight: 600,
-                  cursor: file && !uploading ? 'pointer' : 'default',
-                  background: file && !uploading ? 'var(--text-primary)' : 'var(--border-medium)',
-                  color: file && !uploading ? 'var(--bg-primary)' : '#fff' }}>
-                {uploading ? 'Uploading…' : 'Upload'}
-              </button>
-              {!file && (
-                <span style={{ fontSize: 11, color: 'var(--text-tertiary)', lineHeight: 1.45 }}>
-                  Disabled until a file is chosen.
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-
-        {uploadError && (
-          <div style={{ padding: '10px 20px', background: 'var(--danger-light)', color: 'var(--danger)',
-            borderBottom: '1px solid var(--border-light)', fontSize: 12 }}>
-            {uploadError.message}
-            {uploadError.unmatched.length > 0 && (
-              <div style={{ marginTop: 6, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                {uploadError.unmatched.map((u, i) => (
-                  <span key={i} style={{ fontFamily: MONO, fontSize: 11, fontWeight: 700,
-                    padding: '2px 6px', borderRadius: 4, background: 'var(--danger)', color: '#fff' }}>{u}</span>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        {uploadResult && (
-          <div style={{ padding: '10px 20px', background: 'var(--success-light)', color: 'var(--success)',
-            borderBottom: '1px solid var(--border-light)', fontSize: 12, fontWeight: 600 }}>
-            ✓ {uploadResult.saved} rows saved for {fmtDate(uploadDate)} — all matched the master.
-          </div>
-        )}
-
-        <div style={{ padding: '12px 20px', display: 'flex', alignItems: 'center', gap: 10,
-          flexWrap: 'wrap', borderBottom: '1px solid var(--border-medium)', background: 'var(--bg-secondary)' }}>
-          <span style={{ display: 'inline-flex', height: 34, border: '1px solid var(--border-medium)',
-            borderRadius: 8, overflow: 'hidden', background: 'var(--bg-primary)' }}>
-            {segment('',     'All',          chemicals.length)}
-            {segment('crit', 'Below 33%',    counts.crit, ACCENT.crit)}
-            {segment('warn', '33–66%',       counts.warn, ACCENT.warn)}
-            {segment('ok',   'Healthy',      counts.ok,   ACCENT.ok)}
-            {segment('none', 'No plan data', counts.none)}
-          </span>
-          <select value={groupFilter} onChange={e => setGroupFilter(e.target.value)} style={SEL}>
-            <option value="">All groups</option>
-            {groupOptions.map(g => <option key={g} value={g}>{g}</option>)}
-          </select>
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search name…"
-            style={SEL} />
-          <select value={`${sortKey}:${sortDir}`}
-            onChange={e => {
-              const [k, d] = e.target.value.split(':')
-              setSortKey(k); setSortDir(Number(d) as 1 | -1)
-            }} style={SEL}>
-            <option value="avg:-1">Avg use — high to low</option>
-            <option value="avg:1">Avg use — low to high</option>
-            <option value="name:1">Name — A to Z</option>
-            <option value="name:-1">Name — Z to A</option>
-            <option value="status:1">Status — critical first</option>
-            <option value="reorder:-1">Order Kg — high to low</option>
-            <option value="future:-1">Future Req — high to low</option>
-            <option value="max:-1">MAX Kg — high to low</option>
-            <option value="stock:-1">Stock — high to low</option>
-            <option value="rate:-1">Rate — high to low</option>
-          </select>
-          <button onClick={resetFilters}
-            style={{ ...CTRL, border: 'none', background: 'transparent',
-              color: 'var(--text-secondary)', cursor: 'pointer', marginLeft: 'auto' }}>Reset</button>
+              {g.items.map(r => (
+                <div key={r.id} style={{ display: 'grid', gridTemplateColumns: '1fr 90px 80px 90px 100px', fontSize: 12, padding: '2px 0 2px 12px' }}>
+                  <span>{r.name}{r.orderToday ? <span style={{ color: '#B91C1C', fontWeight: 700 }}> · today</span> : ''}</span>
+                  <span style={{ textAlign: 'right' }}><b>{nf(Math.ceil(r.reorder), 0)} kg</b></span>
+                  <span style={{ textAlign: 'right' }} className="ord-tiny">stock {nf(r.stockKg, 1)}</span>
+                  <span style={{ textAlign: 'right' }} className="ord-tiny">{r.rate ? `@ ${nf(r.rate, 2)}` : 'no rate'}</span>
+                  <span style={{ textAlign: 'right' }}>{r.rate ? rupees(r.reorder * r.rate) : '—'}</span>
+                </div>))}
+            </div>))}
         </div>
+      </div>
+    </div>
+  )
+}
 
-        {/* table minWidth 0: the global table rule (min-width 100 %) would stretch a few date columns across the screen */}
-        <div style={{ overflow: 'auto', maxHeight: 'calc(100vh - 230px)' }}>
-          {sorted.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-tertiary)', fontSize: 13 }}>
-              {chemicals.length === 0
-                ? 'No items in Colour Chemical Master yet. Add some in Setup → Colour Chemical Master.'
-                : 'No items match these filters.'}
-            </div>
-          ) : (
-            <table style={{ borderCollapse: 'separate', borderSpacing: 0, width: 'max-content', minWidth: 0, tableLayout: 'fixed' }}>
-              <thead>
-                <tr>
-                  <th onClick={() => toggleSort('name')}
-                    style={{ ...TH, textAlign: 'left', left: 0, zIndex: 3, width: 224,
-                      padding: '9px 14px', borderRight: '1px solid var(--border-light)' }}>
-                    ITEM{arrow('name')}
-                  </th>
-                  <th onClick={() => toggleSort('rate')}   style={{ ...TH, width: 92 }}>RATE/KG{arrow('rate')}</th>
-                  <th onClick={() => toggleSort('lead')}   style={{ ...TH, width: 62 }}>LEAD D{arrow('lead')}</th>
-                  <th onClick={() => toggleSort('safety')} style={{ ...TH, width: 66 }}>SAFETY{arrow('safety')}</th>
-                  <th onClick={() => toggleSort('avg')}
-                    style={{ ...TH, width: 70, borderRight: '1px solid var(--border-medium)' }}>AVG KG/D{arrow('avg')}</th>
-                  <th onClick={() => toggleSort('max')} style={{ ...TH, width: 74 }}>MAX KG{arrow('max')}</th>
-                  <th onClick={() => toggleSort('future')} title="Recipe qty (per 1 kg of fabric) × remaining dyeing kg of open orders with that Lab No."
-                    style={{ ...TH, width: 96 }}>FUTURE REQ{arrow('future')}</th>
-                  <th onClick={() => toggleSort('reorder')} title="MAX + Future Req − latest stock"
-                    style={{ ...TH, width: 84, borderRight: '2px solid var(--border-medium)' }}>ORDER KG{arrow('reorder')}</th>
-                  {shownDates.map(d => {
-                    const isLatest = d === latestDate
-                    return (
-                      <th key={d} onClick={() => toggleSort('stock')}
-                        style={{ ...TH, width: 96, minWidth: 96, fontWeight: isLatest ? 800 : 700,
-                          color: isLatest ? 'var(--text-primary)' : 'var(--text-tertiary)' }}>
-                        {shortDate(d)}
-                      </th>
-                    )
-                  })}
-                </tr>
-              </thead>
-              <tbody>
-                {sorted.map(r => {
-                  // planning values are entered on Setup → Colour Chemical Master; shown read-only here
-                  const plan = (current: number | null) => current != null
-                    ? <span style={{ color: 'var(--text-secondary)' }}>{current}</span>
-                    : <a href={`/setup/colour-chemical-master?q=${encodeURIComponent(r.name)}`} title="Not set — click to enter it in Colour Chemical Master"
-                        style={{ color: '#B45309', fontWeight: 700, textDecoration: 'none' }}>—</a>
-                  return (
-                    <tr key={r.id}>
-                      <td style={{ ...TD, textAlign: 'left', padding: '9px 14px', position: 'sticky', left: 0,
-                        zIndex: 1, background: 'var(--bg-primary)', fontFamily: 'inherit', fontSize: 13,
-                        fontWeight: 600, maxWidth: 224, overflow: 'hidden', textOverflow: 'ellipsis',
-                        borderRight: '1px solid var(--border-light)' }}>
-                        {r.name}
-                        {r.group && (
-                          <span style={{ display: 'block', fontSize: 11, fontWeight: 400,
-                            color: 'var(--text-tertiary)' }}>{r.group}</span>
-                        )}
-                      </td>
-                      <td style={{ ...TD, color: 'var(--text-secondary)' }}>
-                        {r.rate != null ? n(r.rate, 2) : '·'}
-                      </td>
-                      <td style={{ ...TD, background: 'var(--bg-secondary)' }}>{plan(r.leadTime)}</td>
-                      <td style={{ ...TD, background: 'var(--bg-secondary)' }}>{plan(r.safety)}</td>
-                      <td style={{ ...TD, background: 'var(--bg-secondary)', borderRight: '1px solid var(--border-medium)' }}>{plan(r.avgCons)}</td>
-                      <td style={{ ...TD, background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}>
-                        {r.maxLevel != null ? n(r.maxLevel, 0) : '·'}
-                      </td>
-                      <td title={r.futureOrders.length ? r.futureOrders.map((o: any) => `${o.order_number} · ${o.lab_no} · ${o.kg} kg`).join('\n') : undefined}
-                        style={{ ...TD, background: r.short != null ? '#FEF3C7' : 'var(--bg-secondary)', fontWeight: 600,
-                          color: r.short != null ? '#92400E' : r.futureKg != null ? 'var(--text-primary)' : 'var(--text-tertiary)' }}>
-                        {r.futureKg != null ? n(r.futureKg, r.futureKg < 1 ? 3 : r.futureKg < 10 ? 2 : 0) : '—'}
-                        {r.short != null && <span style={{ display: 'block', fontSize: 10, fontWeight: 400 }}>short {n(r.short, r.short < 10 ? 2 : 0)}</span>}
-                      </td>
-                      <td style={{ ...TD, background: 'var(--bg-secondary)', fontWeight: 700,
-                        borderRight: '2px solid var(--border-medium)',
-                        color: r.reorder != null
-                          ? (r.band === 'crit' ? ACCENT.crit : 'var(--text-primary)')
-                          : 'var(--text-tertiary)' }}>
-                        {r.reorder != null && r.reorder > 0 ? n(r.reorder, 0) : '—'}
-                      </td>
-                      {shownDates.map(d => {
-                        const g = r.dateValues[d]
-                        if (g == null) {
-                          return <td key={d} style={{ ...TD, color: 'var(--text-tertiary)' }}>·</td>
-                        }
-                        const kg = g / 1000
-                        const b = bandOf(kg, r.maxLevel)
-                        return (
-                          <td key={d} style={{ ...TD, fontWeight: 500,
-                            background: b === 'none' ? 'transparent' : TINT[b],
-                            color: b === 'none' ? 'var(--text-primary)' : TINT_FG[b] }}>
-                            {n(kg)}
-                          </td>
-                        )
-                      })}
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        <div style={{ padding: '12px 20px', background: 'var(--bg-secondary)', display: 'flex',
-          alignItems: 'center', gap: 14, flexWrap: 'wrap', borderTop: '1px solid var(--border-light)' }}>
-          {([['crit', '<33% of MAX'], ['warn', '33–66%'], ['ok', '66–100%']] as [Exclude<Band, 'none'>, string][])
-            .map(([b, label]) => (
-              <span key={b} style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12,
-                color: 'var(--text-secondary)' }}>
-                <span style={{ width: 12, height: 12, borderRadius: 2, background: TINT[b] }} />{label}
-              </span>
-            ))}
-          <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--text-secondary)' }}>
-            <span style={{ fontFamily: MONO, color: 'var(--text-tertiary)' }}>·</span> no upload that day
-          </span>
-          <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            Future Req = recipe qty per kg × dyeing kg still open ({future?.orders ?? 0} order{future?.orders === 1 ? '' : 's'}) · amber = more than the stock
-          </span>
-          {!!future?.unmatchedNames?.length && (
-            <span title={future.unmatchedNames.join(', ')} style={{ fontSize: 12, color: '#92400E' }}>
-              ⚠ {future.unmatchedNames.length} recipe name{future.unmatchedNames.length === 1 ? '' : 's'} not in the Colour Chemical Master: {future.unmatchedNames.slice(0, 3).join(', ')}{future.unmatchedNames.length > 3 ? '…' : ''}
-            </span>
-          )}
-          {!!future?.unparsedQty?.length && (
-            <span title={future.unparsedQty.map((x: any) => `${x.lab_no} · ${x.name}: "${x.qty}"`).join('\n')} style={{ fontSize: 12, color: '#92400E' }}>
-              ⚠ {future.unparsedQty.length} recipe qty not a number (e.g. {future.unparsedQty[0].lab_no} · {future.unparsedQty[0].name}: "{future.unparsedQty[0].qty}")
-            </span>
-          )}
-          <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-tertiary)' }}>
-            Lead / Safety / Avg are set in <a href="/setup/colour-chemical-master" style={{ color: 'var(--accent)' }}>Colour Chemical Master</a> · grey block = computed · item column pins on scroll
-          </span>
+// ── Month in / out from the day-to-day changes of the uploads ──────────────────
+function MonthlyInOut({ rows, allDates, onClose }: { rows: any[]; allDates: string[]; onClose: () => void }) {
+  const months = [...new Set(allDates.map(d => d.slice(0, 7)))].sort().reverse()
+  const [month, setMonth] = useState(months[0] || '')
+  const [q, setQ] = useState('')
+  const name = (m: string) => new Date(m + '-01T00:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
+  const data = useMemo(() => rows.map(r => ({ r, m: month ? monthInOut(r.pts, month) : null })).filter(x => x.m)
+    .filter(x => !q.trim() || `${x.r.name} ${x.r.supplier} ${x.r.group}`.toLowerCase().includes(q.trim().toLowerCase()))
+    .sort((a, b) => b.m!.outward - a.m!.outward), [rows, month, q])
+  const xl = () => {
+    const head = ['Item', 'Group', 'Supplier', 'Opening kg', 'Inward kg', 'Outward kg', 'Balance kg', 'Upload days']
+    const ws = XLSX.utils.aoa_to_sheet([head, ...data.map(({ r, m }) => [r.name, r.group, r.supplier, m!.opening, m!.inward, m!.outward, m!.balance, m!.uploads])])
+    ws['!cols'] = head.map((_, i) => ({ wch: i === 0 ? 40 : 13 }))
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, month); XLSX.writeFile(wb, `Colour_Store_in_out_${month}.xlsx`)
+  }
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={{ maxWidth: 900, width: '95vw' }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header"><span className="modal-title">Monthly in / out</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+            <select className="ord-sel" value={month} onChange={e => setMonth(e.target.value)}>{months.map(m => <option key={m} value={m}>{name(m)}</option>)}</select>
+            <input className="ord-search" value={q} onChange={e => setQ(e.target.value)} placeholder="Search…" style={{ width: 180 }} />
+            <button className="small" onClick={xl} disabled={!data.length}>⬇ Excel</button><button className="small" onClick={onClose}>✕</button></span></div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginBottom: 8 }}>From the daily uploads: a rise = inward, a fall = outward (an inward and outward on the same day can't be seen) · Opening = last upload before the month (or the first of the month) · kg</div>
+        <div style={{ maxHeight: '65vh', overflow: 'auto' }}>
+          <table className="ord-grid mc-grid" style={{ borderCollapse: 'separate', borderSpacing: 0, width: '100%' }}>
+            <thead><tr className="h"><th>Item</th><th>Supplier</th><th className="num">Opening</th><th className="num">Inward</th><th className="num">Outward</th><th className="num">Balance</th><th className="num">Days</th></tr></thead>
+            <tbody>{data.map(({ r, m }, i) => (
+              <tr key={r.id} className={i % 2 ? 'odd' : ''}>
+                <td><b>{r.name}</b><div className="ord-tiny">{r.group}</div></td><td>{r.supplier || <span className="ord-nil">—</span>}</td>
+                <td className="num">{nf(m!.opening, 1)}</td><td className="num" style={{ color: '#15803D' }}>{m!.inward ? '+' + nf(m!.inward, 1) : '0'}</td>
+                <td className="num" style={{ color: '#B91C1C' }}>{m!.outward ? '−' + nf(m!.outward, 1) : '0'}</td><td className="num"><b>{nf(m!.balance, 1)}</b></td><td className="num">{m!.uploads}</td>
+              </tr>))}</tbody>
+          </table>
+          {!data.length && <div style={{ padding: 30, textAlign: 'center', color: 'var(--text-tertiary)' }}>No uploads in this month.</div>}
         </div>
       </div>
     </div>

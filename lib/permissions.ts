@@ -97,6 +97,7 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/lab/report',                  label: 'Lab Report',                              group: 'Lab' },
   { path: '/lab/cost',                    label: 'Lab — see recipe cost',                   group: 'Lab' },
   { path: '/lab/edit-requests',           label: 'Lab — edit / cancel requests (before FMS)', group: 'Lab' },
+  { path: '/inventory/colour-store-ims',  label: 'Colour Store IMS (Edit = upload daily stock)', group: 'Inventory' },
   { path: '/reports',                     label: 'Reports',                 group: 'Reports' },
   { path: '/reports/daily',               label: 'Daily Summary',           group: 'Reports' },
   { path: '/report-agent',                label: 'Report Agent',            group: 'Reports' },

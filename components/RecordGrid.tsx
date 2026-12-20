@@ -13,12 +13,16 @@ export interface RGCol {
   render?: (r: any) => React.ReactNode   // default: the row's value
   text?: (r: any) => string              // for the column filter (default: the row's value)
   noFilter?: boolean                     // no box in the filter row
+  sort?: (r: any) => number | string | null   // click the header to sort by this
+  pin?: boolean                          // stays on the left while scrolling (first columns only)
+  cellStyle?: (r: any) => React.CSSProperties | undefined
+  title?: string                         // header hover text
 }
 interface Prefs { hidden?: string[]; widths?: Record<string, number> }
 
 export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, defaultTab, rows, columns, idOf, prefPage,
   searchFields, processOf, processNames, onRefresh, toast, legend, emptyText,
-  tab: tabProp, onTab, headerRight, searchPlaceholder, noun, codeRound, pickLabel }: {
+  tab: tabProp, onTab, headerRight, searchPlaceholder, noun, codeRound, pickLabel, pickers, barExtra, defaultSort }: {
   code: string; color: string; title: string; subtitle: string
   kpis: { label: string; value: React.ReactNode; color?: string }[]
   // count: a fixed number instead of counting the rows · dot: a red dot (something to do)
@@ -33,7 +37,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   processNames?: Record<string, string>
   onRefresh: () => void
   toast?: string
-  legend?: string
+  legend?: React.ReactNode
   emptyText?: string
   tab?: string; onTab?: (key: string) => void   // the page keeps the tab (optional)
   headerRight?: React.ReactNode
@@ -41,6 +45,9 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   noun?: string                                 // "order" → "12 orders" (default: record)
   codeRound?: boolean
   pickLabel?: string                            // the picker next to Filter (default: Process)
+  pickers?: { key: string; label: string; of: (r: any) => string }[]   // more pickers (Supplier, Type …)
+  barExtra?: React.ReactNode                    // more buttons in the bar
+  defaultSort?: { key: string; dir: 1 | -1 }
 }) {
   const [tabState, setTabState] = useState(defaultTab)
   const tab = tabProp ?? tabState
@@ -49,6 +56,8 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   const [filterRow, setFilterRow] = useState(false)
   const [filters, setFilters] = useState<Record<string, string>>({})
   const [procF, setProcF] = useState('')
+  const [pickF, setPickF] = useState<Record<string, string>>({})
+  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(defaultSort || null)
   const [wrap, setWrap] = useState(true)
   const [colsMenu, setColsMenu] = useState(false)
   const [prefs, setPrefs] = useState<Prefs>({})
@@ -81,6 +90,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   const q = search.trim().toLowerCase()
   const base = rows.filter(r => {
     if (procF && processOf && processOf(r) !== procF) return false
+    for (const pk of pickers || []) if (pickF[pk.key] && pk.of(r) !== pickF[pk.key]) return false
     if (q && !searchFields(r).some(v => String(v ?? '').toLowerCase().includes(q))) return false
     for (const c of columns) {
       const f = String(filters[c.key] || '').trim().toLowerCase()
@@ -89,8 +99,22 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
     return true
   })
   const cur = tabs.find(t => t.key === tab) || tabs[0]
-  const shown = base.filter(cur.match)
+  const sortCol = sort ? columns.find(c => c.key === sort.key && c.sort) : undefined
+  const shown0 = base.filter(cur.match)
+  const shown = !sortCol ? shown0 : [...shown0].sort((a, b) => {
+    const x = sortCol.sort!(a), y = sortCol.sort!(b)
+    if (x == null && y == null) return 0
+    if (x == null) return 1
+    if (y == null) return -1          // blanks last either way
+    return (x < y ? -1 : x > y ? 1 : 0) * sort!.dir
+  })
   const visible = columns.filter(c => !hiddenSet.has(c.key))
+  // pinned columns: left offsets
+  const pinLeft: Record<string, number> = {}
+  { let left = 0; for (const c of visible) { if (!c.pin) break; pinLeft[c.key] = left; left += prefs.widths?.[c.key] || c.width } }
+  const pinStyle = (c: RGCol, head = false): React.CSSProperties | undefined => c.key in pinLeft
+    ? { position: 'sticky', left: pinLeft[c.key], zIndex: head ? 4 : 2, background: head ? undefined : 'var(--bg-primary)', boxShadow: 'inset -1px 0 0 var(--border-light)' } : undefined
+  const clickSort = (c: RGCol) => { if (!c.sort) return; setSort(s => s && s.key === c.key ? { key: c.key, dir: (s.dir === 1 ? -1 : 1) } : { key: c.key, dir: c.num ? -1 : 1 }) }
   const tableW = visible.reduce((t, c) => t + colW(c), 0)
   const procs = processOf ? [...new Set(rows.map(processOf).filter(Boolean))] : []
   const activeFilters = Object.values(filters).filter(v => String(v || '').trim()).length
@@ -124,6 +148,11 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
         <button className={'ord-btn' + (filterRow ? ' on' : '')} onClick={() => setFilterRow(v => !v)}>⏷ Filter{activeFilters ? ' •' : ''}</button>
         {processOf && <select className="ord-sel" value={procF} onChange={e => setProcF(e.target.value)}>
           <option value="">{pickLabel || 'Process'}: All</option>{procs.map(p => <option key={p} value={p}>{processNames?.[p] || p}</option>)}</select>}
+        {(pickers || []).map(pk => {
+          const opts = [...new Set(rows.map(pk.of).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+          return <select key={pk.key} className="ord-sel" value={pickF[pk.key] || ''} onChange={e => setPickF(p => ({ ...p, [pk.key]: e.target.value }))}>
+            <option value="">{pk.label}: All</option>{opts.map(o => <option key={o} value={o}>{o}</option>)}</select>
+        })}
         <button className={'ord-btn' + (wrap ? ' on' : '')} onClick={() => { setWrap(!wrap); save(prefs, !wrap) }}>↵ Wrap text</button>
         <div style={{ position: 'relative' }}>
           <button className={'ord-btn rg-colsbtn' + (colsMenu ? ' on' : '')} onClick={() => setColsMenu(v => !v)}>▦ Columns ({visible.length}/{columns.length})</button>
@@ -136,6 +165,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
             <div className="ord-mhead" style={{ cursor: 'pointer', textTransform: 'none' }} onClick={() => { clearColPrefs(prefPage); setPrefs({}) }}>↺ Reset columns</div>
           </div>}
         </div>
+        {barExtra}
         <span className="ord-meta"><b>{shown.length}</b> {noun ? (shown.length === 1 ? noun : noun.endsWith('ch') ? noun + 'es' : noun + 's') : 'record' + (shown.length === 1 ? '' : 's')}</span>
         <span style={{ marginLeft: 'auto' }}><RefreshStamp /></span>
         <button className="ord-btn" onClick={() => onRefresh()} title="Refresh">⟳</button>
@@ -146,13 +176,14 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
           <thead>
             <tr className="h">
               {visible.map(c => (
-                <th key={c.key} className={(c.key === last ? 'stkR ' : '') + (c.num ? 'num' : '')} title={c.label}>{c.label}
-                  <div className="ord-rz" onMouseDown={e => { e.preventDefault(); e.stopPropagation(); setResizing({ key: c.key, startX: e.pageX, startW: colW(c) }) }} /></th>
+                <th key={c.key} className={(c.key === last ? 'stkR ' : '') + (c.num ? 'num' : '')} title={c.title || c.label}
+                  style={{ ...pinStyle(c, true), cursor: c.sort ? 'pointer' : undefined }} onClick={() => clickSort(c)}>{c.label}{sort?.key === c.key && c.sort ? (sort.dir === 1 ? ' ↑' : ' ↓') : ''}
+                  <div className="ord-rz" onClick={e => e.stopPropagation()} onMouseDown={e => { e.preventDefault(); e.stopPropagation(); setResizing({ key: c.key, startX: e.pageX, startW: colW(c) }) }} /></th>
               ))}
             </tr>
             {(filterRow || activeFilters > 0) && (
               <tr className="f">{visible.map(c => (
-                <th key={'f-' + c.key} className={c.key === last ? 'stkR' : ''}>
+                <th key={'f-' + c.key} className={c.key === last ? 'stkR' : ''} style={pinStyle(c, true)}>
                   {!c.noFilter && <input value={filters[c.key] || ''} placeholder="Filter…" onChange={e => setFilters(p => ({ ...p, [c.key]: e.target.value }))} />}</th>))}</tr>
             )}
           </thead>
@@ -161,13 +192,13 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
               <tr><td colSpan={visible.length} style={{ padding: 48, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>{rows.length === 0 ? (emptyText || 'Nothing here yet.') : 'Nothing here — try another tab or filter.'}</td></tr>
             ) : shown.map((r, i) => (
               <tr key={idOf(r)} className={i % 2 ? 'odd' : ''}>
-                {visible.map(c => <td key={c.key} className={(c.key === last ? 'stkR ' : '') + (c.num ? 'num' : '')}>{c.render ? c.render(r) : (r[c.key] ?? '-')}</td>)}
+                {visible.map(c => <td key={c.key} className={(c.key === last ? 'stkR ' : '') + (c.num ? 'num' : '')} style={{ ...pinStyle(c), ...(c.cellStyle?.(r) || {}) }}>{c.render ? c.render(r) : (r[c.key] ?? '-')}</td>)}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <div className="ord-legend" style={{ flexShrink: 0 }}>{legend ? legend + ' · ' : ''}columns you show or hide are remembered for you on this page · drag a column edge to resize</div>
+      <div className="ord-legend" style={{ flexShrink: 0 }}>{legend ? <>{legend} · </> : ''}columns you show or hide are remembered for you on this page · drag a column edge to resize</div>
     </div>
   )
 }

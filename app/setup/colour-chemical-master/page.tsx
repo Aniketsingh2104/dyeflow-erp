@@ -7,10 +7,12 @@ import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import * as XLSX from 'xlsx'
 import { PlanCell } from '@/components/PlanCell'
 import { usePagination, PaginationBar } from '@/components/Pagination'
+import PartyPicker, { PartyOption } from '@/components/PartyPicker'
 
 interface ChemItem {
   id: string; name: string; created_at: string
   type?: string | null; rate?: number | string | null
+  supplier?: string | null; consumable_type?: string | null      // dyeflow-section51-ims.sql
   lead_time?: number | string | null; safety_factor?: number | string | null; avg_daily_consumption?: number | string | null
 }
 const TYPES = ['Colour', 'Auxiliary']
@@ -85,17 +87,39 @@ export default function ColourChemicalMasterPage() {
     setItems(prev => prev.map(x => x.id === id ? { ...x, type: type || null } : x))
   }
 
+  // Supplier / Consumable type — one box each, typed or picked from the names already used (saved trimmed)
+  const saveText = async (id: string, field: 'supplier' | 'consumableType', v: string) => {
+    const data = await post({ action: 'update_planning', id, [field]: v })
+    if (!data.ok) { alert('Not saved: ' + (data.error || 'Unknown error')); return }
+    const val = v.trim().replace(/\s+/g, ' ') || null
+    setItems(prev => prev.map(x => x.id === id ? { ...x, [field === 'supplier' ? 'supplier' : 'consumable_type']: val } : x))
+  }
+  const optionsOf = (key: 'supplier' | 'consumable_type'): PartyOption[] => {
+    const m = new Map<string, PartyOption>()
+    for (const x of items) {
+      const v = String(x[key] || '').trim(); if (!v) continue
+      const k = v.toLowerCase(), o = m.get(k)
+      if (o) o.uses++; else m.set(k, { name: v, inMaster: true, uses: 1 })
+    }
+    return [...m.values()]
+  }
+  const supplierOpts = useMemo(() => optionsOf('supplier'), [items]) // eslint-disable-line react-hooks/exhaustive-deps
+  const ctypeOpts = useMemo(() => optionsOf('consumable_type'), [items]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // ── Excel import: Name + planning columns (header names, any order) ──────
   const processRows = async (rows: any[][]) => {
     let start = 0, header: string[] = []
     for (let i = 0; i < Math.min(3, rows.length); i++) {
       const h = (rows[i] || []).map((c: any) => String(c ?? '').trim().toLowerCase())
-      if (h.some(c => /name|colour|color|chemical|item/.test(c))) { start = i + 1; header = h; break }
+      if (h.some(c => !/supplier|vendor|consumable/.test(c) && /name|colour|color|chemical|item/.test(c))) { start = i + 1; header = h; break }
     }
     const find = (...keys: string[]) => header.findIndex(h => keys.some(k => h.includes(k)))
-    const nameIdx = header.length ? find('name', 'colour', 'color', 'chemical', 'item') : 0
+    // "Supplier name" / "Consumable type" are their own columns, not Name / Type
+    const findNot = (not: RegExp, ...keys: string[]) => header.findIndex(h => !not.test(h) && keys.some(k => h.includes(k)))
+    const nameIdx = header.length ? findNot(/supplier|vendor|consumable/, 'name', 'colour', 'color', 'chemical', 'item') : 0
     const ltIdx = find('lead'), sfIdx = find('safety'), adIdx = find('avg', 'daily', 'consumption')
-    const tyIdx = find('type', 'group', 'item code'), rtIdx = find('rate')
+    const tyIdx = findNot(/consumable|supplier/, 'type', 'group', 'item code'), rtIdx = find('rate')
+    const spIdx = find('supplier', 'vendor'), ctIdx = find('consumable')
     const byName = new Map(items.map(x => [x.name.toLowerCase(), x]))
     const out: any[] = []
     for (let i = start; i < rows.length; i++) {
@@ -104,7 +128,9 @@ export default function ColourChemicalMasterPage() {
       const ex = byName.get(name.toLowerCase())
       const cell = (idx: number, cur: any) => idx < 0 ? undefined : (String(row[idx] ?? '').trim() === '' ? (cur ?? null) : row[idx])   // blank cell keeps the current value
       const ty = cell(tyIdx, ex?.type)
+      const sp = cell(spIdx, ex?.supplier), ct = cell(ctIdx, ex?.consumable_type)
       out.push({ name, type: ty === undefined ? undefined : (ty == null ? null : String(ty).trim()), rate: cell(rtIdx, ex?.rate),
+        supplier: sp === undefined ? undefined : (sp == null ? null : String(sp).trim()), consumableType: ct === undefined ? undefined : (ct == null ? null : String(ct).trim()),
         leadTime: cell(ltIdx, ex?.lead_time), safetyFactor: cell(sfIdx, ex?.safety_factor), avgDailyConsumption: cell(adIdx, ex?.avg_daily_consumption) })
     }
     if (!out.length) { setImportStatus('❌ No names found in the file.'); setTimeout(() => setImportStatus(''), 5000); return }
@@ -112,8 +138,8 @@ export default function ColourChemicalMasterPage() {
     setImportStatus(`⏳ Saving ${out.length} rows…`)
     const data = await post({ action: 'bulk_upsert_planning', rows: out })
     if (!data.ok) { setImportStatus(`❌ Import failed: ${data.error}`); setTimeout(() => setImportStatus(''), 6000); return }
-    const withValues = ltIdx >= 0 || sfIdx >= 0 || adIdx >= 0 || tyIdx >= 0 || rtIdx >= 0
-    setImportStatus(`✅ ${out.length} rows: ${newNames} new, ${out.length - newNames} updated${withValues ? '' : ' (names only — no Type / Rate / Lead / Safety / Avg columns in the file)'}`)
+    const withValues = ltIdx >= 0 || sfIdx >= 0 || adIdx >= 0 || tyIdx >= 0 || rtIdx >= 0 || spIdx >= 0 || ctIdx >= 0
+    setImportStatus(`✅ ${out.length} rows: ${newNames} new, ${out.length - newNames} updated${withValues ? '' : ' (names only — no Type / Supplier / Rate / Lead / Safety / Avg columns in the file)'}`)
     setTimeout(() => setImportStatus(''), 8000)
     if (fileRef.current) fileRef.current.value = ''
     load(false)
@@ -134,10 +160,10 @@ export default function ColourChemicalMasterPage() {
   }
   const exportExcel = () => {
     const ws = XLSX.utils.aoa_to_sheet([
-      ['Name', 'Type', 'Rate (per kg)', 'Lead Time (days)', 'Safety Factor', 'Avg Daily Consumption (kg/day)', 'MAX Level (kg)'],
-      ...items.map(x => [x.name, x.type || '', num(x.rate), num(x.lead_time), num(x.safety_factor), num(x.avg_daily_consumption), maxLevelOf(x)]),
+      ['Name', 'Type', 'Supplier', 'Consumable Type', 'Rate (per kg)', 'Lead Time (days)', 'Safety Factor', 'Avg Daily Consumption (kg/day)', 'MAX Level (kg)'],
+      ...items.map(x => [x.name, x.type || '', x.supplier || '', x.consumable_type || '', num(x.rate), num(x.lead_time), num(x.safety_factor), num(x.avg_daily_consumption), maxLevelOf(x)]),
     ])
-    ws['!cols'] = [{ wch: 45 }, { wch: 12 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 28 }, { wch: 14 }]
+    ws['!cols'] = [{ wch: 45 }, { wch: 12 }, { wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 28 }, { wch: 14 }]
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Colour Chemical Master')
     XLSX.writeFile(wb, `Colour_Chemical_Master_${new Date().toISOString().slice(0, 10)}.xlsx`)
   }
@@ -146,7 +172,8 @@ export default function ColourChemicalMasterPage() {
   const doneCount = items.filter(complete).length
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return items.filter(x => (!q || x.name.toLowerCase().includes(q) || (x.type || '').toLowerCase() === q) && (filter === 'all' || (filter === 'done') === complete(x)))
+    return items.filter(x => (!q || x.name.toLowerCase().includes(q) || (x.type || '').toLowerCase() === q
+      || (x.supplier || '').toLowerCase().includes(q) || (x.consumable_type || '').toLowerCase().includes(q)) && (filter === 'all' || (filter === 'done') === complete(x)))
   }, [items, search, filter])
   const pg = usePagination(filtered, 'dyeflow_pg_colour_chem')
   useEffect(() => { pg.resetPage() }, [search, filter]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -173,10 +200,10 @@ export default function ColourChemicalMasterPage() {
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search name…"
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search name, supplier, type…"
             style={{ width: 260, padding: '9px 12px', fontSize: 14, border: '1px solid var(--border-medium)', borderRadius: 8, background: 'var(--bg-primary)', color: 'var(--text-primary)' }} />
           <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls" onChange={handleFile} style={{ display: 'none' }} />
-          <button onClick={() => fileRef.current?.click()} title="Columns: Name, Type (Colour/Auxiliary), Rate, Lead Time, Safety Factor, Avg Daily Consumption — existing names are updated, new names created"
+          <button onClick={() => fileRef.current?.click()} title="Columns: Name, Type (Colour/Auxiliary), Supplier, Consumable Type, Rate, Lead Time, Safety Factor, Avg Daily Consumption — existing names are updated, new names created (a blank cell keeps the current value)"
             style={{ padding: '9px 14px', fontSize: 14, fontWeight: 700, border: '1px solid var(--accent)', borderRadius: 8, background: 'var(--accent-light)', color: 'var(--accent-dark)', cursor: 'pointer' }}>
             📥 Import Excel
           </button>
@@ -213,19 +240,19 @@ export default function ColourChemicalMasterPage() {
 
       {/* Table */}
       <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 10, overflow: 'auto', maxHeight: 'calc(100vh - 250px)' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', minWidth: 1300 }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', minWidth: 1720 }}>
           <colgroup>
-            <col style={{ width: 56 }} /><col /><col style={{ width: 130 }} /><col style={{ width: 120 }} /><col style={{ width: 130 }} /><col style={{ width: 140 }} /><col style={{ width: 170 }} />
-            <col style={{ width: 130 }} /><col style={{ width: 110 }} /><col style={{ width: 170 }} />
+            <col style={{ width: 56 }} /><col /><col style={{ width: 120 }} /><col style={{ width: 190 }} /><col style={{ width: 150 }} /><col style={{ width: 120 }} /><col style={{ width: 110 }} /><col style={{ width: 120 }} /><col style={{ width: 150 }} />
+            <col style={{ width: 130 }} /><col style={{ width: 100 }} /><col style={{ width: 160 }} />
           </colgroup>
           <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: 'var(--bg-secondary)' }}>
-            <tr>{th('#')}{th('Name')}{th('Type')}{th('Rate / kg', true)}{th('Lead (days)', true)}{th('Safety factor', true)}{th('Avg use (kg/day)', true)}{th('MAX level (kg)', true)}{th('Added')}{th('Actions')}</tr>
+            <tr>{th('#')}{th('Name')}{th('Type')}{th('Supplier')}{th('Consumable type')}{th('Rate / kg', true)}{th('Lead (days)', true)}{th('Safety factor', true)}{th('Avg use (kg/day)', true)}{th('MAX level (kg)', true)}{th('Added')}{th('Actions')}</tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={10} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</td></tr>
+              <tr><td colSpan={12} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</td></tr>
             ) : pg.rows.length === 0 ? (
-              <tr><td colSpan={10} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>
+              <tr><td colSpan={12} style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>
                 {items.length === 0 ? 'No items yet. Import an Excel file or click "+ Add Name".' : 'No results.'}
               </td></tr>
             ) : pg.rows.map((x, i) => {
@@ -242,6 +269,24 @@ export default function ColourChemicalMasterPage() {
                       {TYPES.map(t => <option key={t} value={t}>{t}</option>)}
                       {x.type && !TYPES.includes(x.type) && <option value={x.type}>{x.type}</option>}
                     </select>
+                  </td>
+                  <td style={{ padding: '6px 10px' }}>
+                    <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <PartyPicker compact value={x.supplier || ''} onChange={v => saveText(x.id, 'supplier', v)} options={supplierOpts} noun="supplier"
+                          usesLabel="items" allLabel="Suppliers" newHint="new supplier name" placeholder="— supplier" />
+                      </div>
+                      {x.supplier && <button className="small" title="Clear" onClick={() => saveText(x.id, 'supplier', '')} style={{ padding: '2px 6px', fontSize: 11 }}>✕</button>}
+                    </div>
+                  </td>
+                  <td style={{ padding: '6px 10px' }}>
+                    <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <PartyPicker compact value={x.consumable_type || ''} onChange={v => saveText(x.id, 'consumableType', v)} options={ctypeOpts} noun="type"
+                          usesLabel="items" allLabel="Consumable types" newHint="new type" placeholder="— type" />
+                      </div>
+                      {x.consumable_type && <button className="small" title="Clear" onClick={() => saveText(x.id, 'consumableType', '')} style={{ padding: '2px 6px', fontSize: 11 }}>✕</button>}
+                    </div>
                   </td>
                   <td style={{ padding: '6px 16px', textAlign: 'right' }}><PlanCell col="rate" value={num(x.rate)} step="0.01" width={100} onSave={v => savePlan(x.id, 'rate', v)} /></td>
                   <td style={{ padding: '6px 16px', textAlign: 'right' }}><PlanCell col="lead" value={num(x.lead_time)} step="1" onSave={v => savePlan(x.id, 'leadTime', v)} /></td>
