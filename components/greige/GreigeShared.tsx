@@ -4,6 +4,7 @@
 // the "step" cell (done / time left / late).
 import React, { useEffect, useState } from 'react'
 import { getOrders } from '@/lib/db'
+import PartyPicker, { PartyOption, partyKeyOf } from '@/components/PartyPicker'
 
 export async function greigeApi(params?: Record<string, string>) {
   const qs = params ? '?' + new URLSearchParams(params).toString() : ''
@@ -47,19 +48,37 @@ export function EntryForm({ entry, inline, onSaved, onClose, hours }: {
 }) {
   const [form, setForm] = useState({ ...BLANK, received_date: todayYMD() })
   const [orders, setOrders] = useState<any[]>([])
-  const [parties, setParties] = useState<string[]>([])
+  const [partyOpts, setPartyOpts] = useState<PartyOption[]>([])
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     if (entry) setForm({ received_date: String(entry.received_date || '').slice(0, 10) || todayYMD(), party: entry.party || '', challan: entry.challan_no || '',
       taka: entry.no_of_taka != null ? String(entry.no_of_taka) : '', kg: entry.kg != null ? String(entry.kg) : '', qty: entry.qty != null ? String(entry.qty) : '',
       article: entry.article || '', blend: entry.blend || '', linkedOrderId: entry.linked_order_id || '', notes: entry.notes || '' })
   }, [entry])
+  // party list: Customer Master + names used on orders (most used = orders in the last 30 days)
   useEffect(() => {
-    getOrders().then((r: any) => {
-      const all = (r?.data || []) as any[]
+    Promise.all([
+      getOrders().catch(() => ({ data: [] })),
+      fetch('/api/customers', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ data: [] })),
+    ]).then(([or, cu]: any[]) => {
+      const all = (or?.data || []) as any[]
       setOrders(all.filter(o => !['done', 'cancelled'].includes(o.status)))
-      setParties([...new Set(all.map(o => String(o.party || '').trim()).filter(Boolean))].sort())
-    }).catch(() => {})
+      const since = Date.now() - 30 * 86400000
+      const uses = new Map<string, number>(), seen = new Map<string, string>()
+      for (const o of all) {
+        const k = partyKeyOf(o.party); if (!k) continue
+        if (!seen.has(k)) seen.set(k, String(o.party).trim().replace(/\s+/g, ' '))
+        if (new Date(o.created_at).getTime() >= since) uses.set(k, (uses.get(k) || 0) + 1)
+      }
+      const opts: PartyOption[] = []
+      const inMaster = new Set<string>()
+      for (const c of (cu?.data || []) as any[]) {
+        const k = partyKeyOf(c.name); if (!k || inMaster.has(k)) continue
+        inMaster.add(k); opts.push({ name: String(c.name).trim(), inMaster: true, uses: uses.get(k) || 0 })
+      }
+      for (const [k, name] of seen) if (!inMaster.has(k)) opts.push({ name, inMaster: false, uses: uses.get(k) || 0 })
+      setPartyOpts(opts)
+    })
   }, [])
   const set = (k: keyof typeof BLANK, v: string) => setForm(p => ({ ...p, [k]: v }))
   const linkOrder = (orderId: string) => {
@@ -86,8 +105,7 @@ export function EntryForm({ entry, inline, onSaved, onClose, hours }: {
           <input type="date" value={form.received_date} max={todayYMD()} onChange={e => set('received_date', e.target.value)} />
           <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>financial year {fy || '-'} — lot numbers start from 1 every April</span></div>
         <div className="form-group"><label>Party Name *</label>
-          <input list="greige-party-list" value={form.party} placeholder="Select or type…" onChange={e => set('party', e.target.value)} />
-          <datalist id="greige-party-list">{parties.map(p => <option key={p} value={p} />)}</datalist></div>
+          <PartyPicker value={form.party} onChange={v => set('party', v)} options={partyOpts} /></div>
         <div className="form-group"><label>Challan No. *</label><input value={form.challan} placeholder="e.g. GRP/0099/12/26" onChange={e => set('challan', e.target.value)} /></div>
         <div className="form-group"><label>No. of Taka *</label><input type="number" min="1" value={form.taka} placeholder="e.g. 30" onChange={e => set('taka', e.target.value)} /></div>
         <div className="form-group"><label>Qty (Kg)</label><input type="number" min="0" step="0.01" value={form.kg} placeholder="e.g. 250" onChange={e => set('kg', e.target.value)} /></div>

@@ -4,7 +4,7 @@ import { useEffect, useState, useRef, useCallback } from 'react'
 import * as XLSX from 'xlsx'
 import { usePageEdit } from '@/components/PageGuard'
 
-// Party names typed on Lab Indents that are not in this Master (/api/party-suggestions)
+// Party names used on Lab Indents, Greige entries and orders that are not in this Master (/api/party-suggestions)
 function PartySuggestions({ onAdded }: { onAdded: () => void }) {
   const { canEdit } = usePageEdit()
   const [list, setList] = useState<any[]>([])
@@ -27,13 +27,14 @@ function PartySuggestions({ onAdded }: { onAdded: () => void }) {
   }
   return (
     <div style={{ background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: 10, padding: '12px 16px', marginBottom: 14 }}>
-      <div style={{ fontSize: 14, fontWeight: 700, color: '#92400E', marginBottom: 4 }}>💡 Parties used in Lab Indents but not in Master ({list.length})</div>
+      <div style={{ fontSize: 14, fontWeight: 700, color: '#92400E', marginBottom: 4 }}>💡 Parties not in Master ({list.length}) — used on Lab Indents, Greige entries or orders</div>
       <div style={{ fontSize: 12, color: '#78350F', marginBottom: 8 }}>Add them here, or Ignore a name that is a typo / one-off.</div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 220, overflowY: 'auto' }}>
         {list.map(p => (
           <div key={p.key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, background: '#fff', borderRadius: 6, padding: '5px 10px' }}>
             <strong style={{ flex: 1 }}>{p.name}</strong>
-            <span style={{ fontSize: 11, color: '#92400E' }}>{p.count} indent{p.count === 1 ? '' : 's'}</span>
+            <span style={{ fontSize: 11, color: '#92400E' }}>{[p.uses?.orders ? `Orders · ${p.uses.orders}` : '', p.uses?.greige ? `Greige · ${p.uses.greige}` : '', (p.uses?.lab ?? (p.uses ? 0 : p.count)) ? `Lab Indent · ${p.uses?.lab ?? p.count}` : ''].filter(Boolean).join(' · ')}</span>
+            <span style={{ fontSize: 11, color: '#B45309', width: 84, textAlign: 'right' }}>{p.last_used ? new Date(p.last_used).toLocaleDateString('en-GB') : ''}</span>
             {canEdit && <>
               <button className="xs primary" disabled={!!busy} onClick={() => act('add', p.name)}>{busy === p.name ? '…' : '+ Add'}</button>
               <button className="xs" disabled={!!busy} onClick={() => act('ignore', p.name)}>Ignore</button>

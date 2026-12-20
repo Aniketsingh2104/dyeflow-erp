@@ -1,9 +1,10 @@
 /**
- * /api/party-suggestions — party names typed on Lab Indents that are not in
- * Customer Master (matched ignoring case / spaces / symbols — lib/labMasters).
+ * /api/party-suggestions — party names used on Lab Indents, Greige entries and
+ * orders that are not in Customer Master (matched ignoring case / spaces /
+ * symbols — lib/labMasters).
  * Shown as a box on Setup → Customer Master.
  *
- * GET  → { data: [{ name, key, count, last_used }] }
+ * GET  → { data: [{ name, key, count, last_used, uses: { lab, greige, orders } }] }
  * POST { action: 'add' | 'ignore', name }   admin, or Edit on Customer Master
  */
 import { NextRequest, NextResponse } from 'next/server'
@@ -14,22 +15,30 @@ import { partyKey, cleanName, noLabMasterTable } from '@/lib/labMasters'
 const bad = (error: string, status = 400) => NextResponse.json({ ok: false, error }, { status })
 
 async function suggestions() {
-  const [ind, cust, ign] = await Promise.all([
+  const [ind, cust, ign, gre, ord] = await Promise.all([
     dbSelectAll<any>('lab_indents', {}, 'party_name,created_at'),
     dbSelectAll<any>('customers', {}, 'name'),
     dbSelectAll<any>('party_suggestion_ignores', {}, 'name_key'),
+    dbSelectAll<any>('greige_entries', {}, 'party,created_at'),
+    dbSelectAll<any>('orders', { status: 'neq.cancelled' }, 'party,created_at'),
   ])
   const error = ind.error || cust.error || ign.error
   if (error) return { error: noLabMasterTable(error), data: [] as any[] }
   const known = new Set<string>([...(cust.data || []).map((c: any) => partyKey(c.name)), ...(ign.data || []).map((x: any) => x.name_key)])
-  const map = new Map<string, { name: string; key: string; count: number; last_used: string }>()
-  for (const r of ind.data || []) {
-    const key = partyKey(r.party_name)
-    if (!key || known.has(key)) continue
-    const cur = map.get(key)
-    if (!cur) map.set(key, { name: cleanName(r.party_name), key, count: 1, last_used: r.created_at })
-    else { cur.count++; if (r.created_at > cur.last_used) { cur.last_used = r.created_at; cur.name = cleanName(r.party_name) } }
+  type Row = { name: string; key: string; count: number; last_used: string; uses: { lab: number; greige: number; orders: number } }
+  const map = new Map<string, Row>()
+  const add = (raw: any, at: string, src: 'lab' | 'greige' | 'orders') => {
+    const key = partyKey(raw)
+    if (!key || known.has(key)) return
+    let cur = map.get(key)
+    if (!cur) { cur = { name: cleanName(raw), key, count: 0, last_used: at || '', uses: { lab: 0, greige: 0, orders: 0 } }; map.set(key, cur) }
+    cur.count++; cur.uses[src]++
+    if ((at || '') > cur.last_used) { cur.last_used = at; cur.name = cleanName(raw) }
   }
+  for (const r of ind.data || []) add(r.party_name, r.created_at, 'lab')
+  // Greige / orders: a table not there yet is skipped (the Lab list still shows)
+  if (!gre.error) for (const r of gre.data || []) add(r.party, r.created_at, 'greige')
+  if (!ord.error) for (const r of ord.data || []) add(r.party, r.created_at, 'orders')
   return { error: null, data: [...map.values()].sort((a, b) => b.last_used.localeCompare(a.last_used)) }
 }
 
@@ -56,7 +65,7 @@ export async function POST(req: NextRequest) {
     }
     const { error } = await dbInsert('customers', { name, is_active: true })
     if (error) return bad(error, 500)
-    await auditLog({ action: 'create', entity_type: 'customer', entity_id: name, new_value: name, note: 'added from Lab Indent suggestion' })
+    await auditLog({ action: 'create', entity_type: 'customer', entity_id: name, new_value: name, note: 'added from Parties not in Master' })
     return NextResponse.json({ ok: true, name })
   }
 

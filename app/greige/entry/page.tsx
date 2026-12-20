@@ -13,6 +13,7 @@ export default function GreigeEntryPage() {
   const [hours, setHours] = useState({ lot: 6, erp: 24, sikka: 24 })
   const [setup, setSetup] = useState('')
   const [toast, setToast] = useState('')
+  const [showForm, setShowForm] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60000); return () => clearInterval(t) }, [])
   const load = useCallback(async () => {
@@ -30,11 +31,12 @@ export default function GreigeEntryPage() {
         <div style={{ width: 42, height: 42, borderRadius: 10, background: '#7C5C2E', color: '#fff', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>G</div>
         <div><div style={{ fontSize: 19, fontWeight: 800 }}>Greige Entry</div>
           <div className="ord-tiny" style={{ fontSize: 12 }}>Lot no. within <b>{hours.lot} h</b> · ERP entry {hours.erp} h · Sikka {hours.sikka} h — Sundays and holidays not counted</div></div>
-        <Link href="/greige/register" style={{ marginLeft: 'auto' }}><button className="ord-btn">Greige Register →</button></Link>
+        {canEdit && <button className={'edit-only ' + (showForm ? '' : 'primary')} style={{ marginLeft: 'auto' }} onClick={() => setShowForm(v => !v)}>{showForm ? '✕ Close' : '+ Add new entry'}</button>}
+        <Link href="/greige/register" style={canEdit ? undefined : { marginLeft: 'auto' }}><button className="ord-btn">Greige Register →</button></Link>
       </div>
       {setup && <div style={{ background: '#FEF3C7', border: '1px solid #F59E0B', color: '#92400E', borderRadius: 8, padding: '8px 12px', fontSize: 12, fontWeight: 600, marginBottom: 10 }}>{setup}</div>}
       {toast && <div style={{ background: 'var(--success-light)', color: 'var(--success)', border: '1px solid var(--success)', borderRadius: 8, padding: '8px 14px', marginBottom: 10, fontSize: 13, fontWeight: 600 }}>{toast}</div>}
-      {canEdit && <EntryForm inline hours={hours} onSaved={() => { setToast(`✓ Entry saved — add its lot no. within ${hours.lot} h on Greige Register`); setTimeout(() => setToast(''), 4000); load() }} />}
+      {canEdit && showForm && <EntryForm inline hours={hours} onSaved={() => { setToast(`✓ Entry saved — add its lot no. within ${hours.lot} h on Greige Register`); setTimeout(() => setToast(''), 4000); load() }} />}
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, margin: '4px 0 6px' }}>
         <div style={{ fontSize: 13, fontWeight: 700 }}>Today's entries ({todays.length})</div>
         <span style={{ marginLeft: 'auto' }}><RefreshStamp /></span>

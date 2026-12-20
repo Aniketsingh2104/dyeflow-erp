@@ -56,6 +56,7 @@ test('party must match; part letter is the same lot', () => {
   const m = matchOrder(O('7', '12597', 'FWW', '2026-12-18'), idx)
   assert.equal(m.reason, 'party_differs'); assert.match(m.detail, /is CKU · order is FWW/)
   assert.equal(matchOrder(O('8', '12597', ' cku ', '2026-12-18'), idx).lot?.id, 'c')
+  assert.equal(matchOrder(O('8b', '12597', 'C.K.U', '2026-12-18'), idx).lot?.id, 'c')      // symbols ignored too
   const c = matchOrder(O('9', '12597 C', 'CKU', '2026-12-18'), idx)
   assert.equal(c.lot?.id, 'c'); assert.equal(c.part, 'C')
   assert.equal(matchOrder(O('10', '', 'CKU', '2026-12-18'), idx).reason, 'no_lot')

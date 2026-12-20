@@ -5,7 +5,7 @@
  * the order). An order uses a Greige lot only when ALL of these match:
  *   1. lot number — the number part ('SN2627/13365' = '13365' = ' 13365 ');
  *      a letter after it is a part of the same lot ('10766 C' → lot 10766, part C)
- *   2. party — Greige entry party = order party (case / spaces ignored)
+ *   2. party — Greige entry party = order party (letters + digits only: case, spaces, symbols ignored)
  *   3. financial year — lot numbers start again from 1 every 1 April:
  *      · the year in the order's lot text ('SN2627/…' → 26-27), else
  *      · the year picked by hand on the report (two years with this number), else
@@ -60,7 +60,8 @@ export function finYearOf(v: any): string {
   const two = (n: number) => String(((n % 100) + 100) % 100).padStart(2, '0')
   return `${two(a)}-${two(a + 1)}`
 }
-export const normParty = (v: any) => String(v ?? '').trim().replace(/\s+/g, ' ').toUpperCase()
+/** party compared on letters + digits only ('K.K. Tex' = 'KK TEX' = 'kk tex') — same as the party picker */
+export const normParty = (v: any) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
 const ddmmyyyy = (ymd: string) => ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${ymd.slice(0, 4)}` : '-'
 
 /** the lot's number part — same as SQL df_lot_key */
