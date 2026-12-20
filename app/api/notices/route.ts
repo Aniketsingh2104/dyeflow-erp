@@ -9,6 +9,7 @@ import { todayIST } from '@/lib/istDate'
 import { canonicalCode } from '@/lib/processCodes'
 import { buildHolidaySet, sundayOffFrom, cleaningPlanFrom, latestCleaningDue } from '@/lib/workdays'
 import { labVisible } from '@/lib/scope'
+import { loadGreigeMatch, reportRows } from '@/lib/greigeServer'
 const addDaysTxt = (ymd: string, n: number) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10)
 
 interface Notice { id: string; type: string; title: string; body: string; link: string; urgent: boolean }
@@ -226,6 +227,18 @@ export async function GET(req: NextRequest) {
   // reply, Lab's answers, and approve / reject of the last 3 days
   if (me?.scope && !me.isParty) {
     try { notes.push(...await unitLabNotices(me.scope, list)) } catch { /* the bell must still open */ }
+  }
+
+  // Greige → Orders without Greige lot (section50): open rows, for logins that have the page
+  if (me && factory && hasPage(me, ['/greige/no-lot'], 'view')) {
+    try {
+      const w = await loadGreigeMatch(null)
+      if (w.ok) {
+        const open = reportRows(w.orders, w.byOrder, w.notes, w.settings.checkFrom).filter(r => r.tab === 'open')
+        if (open.length) notes.push({ id: `greige-nolot-${open.length}-${open[0].order_id}`, type: 'inbox', urgent: false,
+          title: `${open.length} order${open.length > 1 ? 's' : ''} without Greige lot`, body: list(open.map(r => `${r.order_number} (${r.lot_no || 'no lot'})`)), link: '/greige/no-lot' })
+      }
+    } catch { /* section50 not run yet */ }
   }
 
   // Greige Open: batches past their planned date (logins that have the page)

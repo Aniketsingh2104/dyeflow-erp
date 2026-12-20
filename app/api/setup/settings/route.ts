@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { guard } from '@/lib/access'
 import { dbUpsert, dbSelect, auditLog } from '@/lib/supabase'
+import { greigeSettingsFrom } from '@/lib/greigeServer'
 
 export async function GET(req: NextRequest) {
   { const g = await guard(req, 'settings', 'GET'); if (g.deny) return g.deny }
@@ -25,6 +26,7 @@ export async function POST(req: NextRequest) {
   const stored = key === 'firstProcessGate'
     ? { block: value?.block !== false, by: g.user?.username || null, at: new Date().toISOString() }
     : key === 'greigeOpen' ? { days: Math.min(60, Math.max(0, parseInt(value?.days, 10) || 0)) }
+    : key === 'greige' ? greigeSettingsFrom(value)
     : value
   if (key === 'firstProcessGate') await auditLog({ action: 'edit', entity_type: 'setting', field: 'firstProcessGate',
     new_value: stored.block ? 'Block (planned date needed)' : 'Unblock (no date needed)' })

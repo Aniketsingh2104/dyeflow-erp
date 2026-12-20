@@ -111,6 +111,24 @@ export default function FactorySettingsPage() {
     setGoDays(String(n)); setGoSaved(true); setTimeout(() => setGoSaved(false), 2500)
   }
 
+  // Greige — hours of the three steps + the date "Orders without Greige lot" starts from (own settings key)
+  const [gr, setGr] = useState({ lotHours: '6', erpHours: '24', sikkaHours: '24', checkFrom: '' })
+  const [grSaved, setGrSaved] = useState(false)
+  useEffect(() => {
+    fetch('/api/setup/settings?key=greige', { cache: 'no-store' }).then(r => r.json())
+      .then(d => { const v = d?.value; if (d.ok && v) setGr({ lotHours: String(v.lotHours ?? 6), erpHours: String(v.erpHours ?? 24), sikkaHours: String(v.sikkaHours ?? 24), checkFrom: v.checkFrom || '' }) }).catch(() => {})
+  }, [])
+  const saveGr = async () => {
+    for (const [k, l] of [['lotHours', 'Lot no.'], ['erpHours', 'ERP entry'], ['sikkaHours', 'Sikka']] as const) {
+      const n = parseFloat(gr[k]); if (!isFinite(n) || n <= 0 || n > 720) { alert(`${l} hours must be between 1 and 720.`); return }
+    }
+    const d = await fetch('/api/setup/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'greige', value: { lotHours: +gr.lotHours, erpHours: +gr.erpHours, sikkaHours: +gr.sikkaHours, checkFrom: gr.checkFrom } }) })
+      .then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
+    if (!d.ok) { alert('Save failed: ' + d.error); return }
+    setGrSaved(true); setTimeout(() => setGrSaved(false), 2500)
+  }
+
   const handleChange = (field: keyof FactorySettings, value: string | boolean | number) => {
     setForm(prev => ({ ...prev, [field]: value }))
   }
@@ -198,6 +216,29 @@ export default function FactorySettingsPage() {
           <button className="primary" style={{ marginLeft: 'auto' }} onClick={saveGoDays}>Save</button>
         </div>
         <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 8 }}>Admin only · batches already on the page keep their planned date</div>
+      </div>
+
+      {/* Greige — step hours + report start date */}
+      <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
+        borderRadius: 12, padding: '20px 24px', marginBottom: 16 }}>
+        <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>Greige — step hours</div>
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 12 }}>
+          Each step on the Greige Register is due this many hours after the entry. Nights count (the factory runs shifts); Sundays and Holiday Master dates don't.
+        </div>
+        <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          {([['lotHours', 'Lot no. allocation'], ['erpHours', 'ERP entry'], ['sikkaHours', 'Sikka on greige']] as const).map(([k, l]) => (
+            <label key={k} style={{ fontSize: 12, fontWeight: 600 }}>{l}<br />
+              <input type="number" min={1} max={720} value={gr[k]} onChange={e => setGr(p => ({ ...p, [k]: e.target.value }))}
+                style={{ width: 90, padding: '8px 12px', fontSize: 14, border: '1px solid var(--border-medium)', borderRadius: 6, background: 'var(--bg-primary)', color: 'var(--text-primary)', marginTop: 4 }} /> h
+            </label>))}
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Orders without Greige lot — check orders from<br />
+            <input type="date" value={gr.checkFrom} onChange={e => setGr(p => ({ ...p, checkFrom: e.target.value }))}
+              style={{ padding: '7px 10px', fontSize: 14, border: '1px solid var(--border-medium)', borderRadius: 6, background: 'var(--bg-primary)', color: 'var(--text-primary)', marginTop: 4 }} />
+          </label>
+          {grSaved && <span style={{ fontSize: 12, color: 'var(--success)', fontWeight: 600 }}>✓ Saved</span>}
+          <button className="primary" style={{ marginLeft: 'auto' }} onClick={saveGr}>Save</button>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 8 }}>Admin only · orders received before the date are not listed on the report (they still take from a lot that matches)</div>
       </div>
 
       {/* Order Number Format */}

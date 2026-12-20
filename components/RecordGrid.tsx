@@ -18,7 +18,7 @@ interface Prefs { hidden?: string[]; widths?: Record<string, number> }
 
 export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, defaultTab, rows, columns, idOf, prefPage,
   searchFields, processOf, processNames, onRefresh, toast, legend, emptyText,
-  tab: tabProp, onTab, headerRight, searchPlaceholder, noun, codeRound }: {
+  tab: tabProp, onTab, headerRight, searchPlaceholder, noun, codeRound, pickLabel }: {
   code: string; color: string; title: string; subtitle: string
   kpis: { label: string; value: React.ReactNode; color?: string }[]
   // count: a fixed number instead of counting the rows · dot: a red dot (something to do)
@@ -40,6 +40,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   searchPlaceholder?: string
   noun?: string                                 // "order" → "12 orders" (default: record)
   codeRound?: boolean
+  pickLabel?: string                            // the picker next to Filter (default: Process)
 }) {
   const [tabState, setTabState] = useState(defaultTab)
   const tab = tabProp ?? tabState
@@ -122,7 +123,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
         {search && <button className="ord-btn" onClick={() => setSearch('')}>✕</button>}
         <button className={'ord-btn' + (filterRow ? ' on' : '')} onClick={() => setFilterRow(v => !v)}>⏷ Filter{activeFilters ? ' •' : ''}</button>
         {processOf && <select className="ord-sel" value={procF} onChange={e => setProcF(e.target.value)}>
-          <option value="">Process: All</option>{procs.map(p => <option key={p} value={p}>{processNames?.[p] || p}</option>)}</select>}
+          <option value="">{pickLabel || 'Process'}: All</option>{procs.map(p => <option key={p} value={p}>{processNames?.[p] || p}</option>)}</select>}
         <button className={'ord-btn' + (wrap ? ' on' : '')} onClick={() => { setWrap(!wrap); save(prefs, !wrap) }}>↵ Wrap text</button>
         <div style={{ position: 'relative' }}>
           <button className={'ord-btn rg-colsbtn' + (colsMenu ? ' on' : '')} onClick={() => setColsMenu(v => !v)}>▦ Columns ({visible.length}/{columns.length})</button>

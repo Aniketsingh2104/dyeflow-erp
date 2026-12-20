@@ -1,203 +1,121 @@
 'use client'
-// Greige Lot Details — flat, read-only register of every individual lot
-// (not grouped by entry). Lot entry itself now happens on the Register
-// page's Lot No. form (with automatic Kg/Meter calculation from taka share);
-// this page is purely for viewing/searching every lot's full detail.
+// Greige → Lot Details. One row per lot: what orders took from it and what is
+// left. An order takes from a lot only when lot no. + party + financial year
+// match (lib/greigeMatch.ts); the rest are on Orders without Greige lot.
+import React, { useCallback, useEffect, useState } from 'react'
+import RecordGrid, { RGCol, rgBtn } from '@/components/RecordGrid'
+import { useAutoRefresh } from '@/components/useAutoRefresh'
+import { usePageEdit } from '@/components/PageGuard'
+import { greigeApi, greigePost, RemarkModal, fmtD } from '@/components/greige/GreigeShared'
 
-import { useEffect, useState, useCallback, useMemo } from 'react'
-
-async function greigeApi(params?: Record<string, string>) {
-  const qs = params ? '?' + new URLSearchParams(params).toString() : ''
-  const res = await fetch(`/api/greige${qs}`, { cache: 'no-store' })
-  return res.json()
-}
-
-async function ordersApi(params?: Record<string, string>) {
-  const qs = params ? '?' + new URLSearchParams(params).toString() : ''
-  const res = await fetch(`/api/orders${qs}`, { cache: 'no-store' })
-  return res.json()
-}
-
-function fmtDateTime(d: any) {
-  if (!d) return '-'
-  try { return new Date(d).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) }
-  catch { return '-' }
+const STATE: Record<string, [string, string]> = {
+  unused: ['Not used yet', 'grey'], inuse: ['In use', 'run'], usedup: ['Used up', 'ok'], over: ['Over-used', 'bad'], recheck: ['Recheck', 'wait'],
 }
 
 export default function GreigeLotsPage() {
-  const [entries, setEntries] = useState<any[]>([])
-  const [lots,    setLots]    = useState<any[]>([])
-  const [orders,  setOrders]  = useState<any[]>([])
-  const [loading, setLoading] = useState(true)
-  const [search,  setSearch]  = useState('')
-
+  const { canEdit } = usePageEdit()
+  const [rows, setRows] = useState<any[]>([])
+  const [setup, setSetup] = useState('')
+  const [toast, setToast] = useState('')
+  const [recheck, setRecheck] = useState<any>(null)
+  const [pick, setPick] = useState<{ lot: any; order: any } | null>(null)
+  const say = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
   const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const [entriesRes, lotsRes, ordersRes] = await Promise.all([
-        greigeApi(),
-        greigeApi({ type: 'lots' }),
-        ordersApi({ limit: '3000' }),
-      ])
-      if (entriesRes.ok) setEntries(entriesRes.data || [])
-      if (lotsRes.ok)    setLots(lotsRes.data    || [])
-      if (ordersRes.ok)  setOrders(ordersRes.data || [])
-    } finally { setLoading(false) }
+    const r = await greigeApi({ type: 'stock' })
+    if (r.ok) { setRows(r.data || []); setSetup(r.setup || '') }
   }, [])
-
   useEffect(() => { load() }, [load])
+  useAutoRefresh(() => load())
 
-  const entryById = useMemo(() => {
-    const m: Record<string, any> = {}
-    for (const e of entries) m[e.id] = e
-    return m
-  }, [entries])
-
-  // Consumption per lot number, summed across every order whose lot_no
-  // matches (trimmed + case-insensitive, since orders.lot_no is free-typed
-  // text and real data has inconsistent spacing/casing — e.g. "591 B").
-  const consumedByLot = useMemo(() => {
-    const m: Record<string, { kg: number; qty: number; taka: number }> = {}
-    for (const o of orders) {
-      const key = String(o.lot_no || '').trim().toUpperCase()
-      if (!key) continue
-      if (!m[key]) m[key] = { kg: 0, qty: 0, taka: 0 }
-      m[key].kg   += parseFloat(o.qty_kg)    || 0
-      m[key].qty  += parseFloat(o.qty_mtr)   || 0
-      m[key].taka += parseInt(o.no_of_taka)  || 0
-    }
-    return m
-  }, [orders])
-
-  // One row per lot, joined back to its parent entry for party/challan/article,
-  // and to matching orders for consumed → pending Kg/Meter/Taka.
-  const rows = useMemo(() => {
-    return lots.map((l: any) => {
-      const e = entryById[l.entry_id] || {}
-      const key = String(l.lot_number || '').trim().toUpperCase()
-      const consumed = consumedByLot[key] || { kg: 0, qty: 0, taka: 0 }
-      const pendingKg   = l.kg   != null ? Math.round((parseFloat(l.kg)  - consumed.kg)  * 100) / 100 : null
-      const pendingQty  = l.qty  != null ? Math.round((parseFloat(l.qty) - consumed.qty) * 100) / 100 : null
-      const pendingTaka = l.taka != null ? (parseInt(l.taka) - consumed.taka) : null
-      return {
-        ...l,
-        party:        e.party        || '-',
-        challan_no:   e.challan_no   || '-',
-        article:      e.article      || '-',
-        blend:        e.blend        || '-',
-        entry_taka:   e.no_of_taka,
-        entry_kg:     e.kg,
-        entry_qty:    e.qty,
-        entry_created: e.created_at,
-        consumedKg:   consumed.kg,
-        consumedQty:  consumed.qty,
-        consumedTaka: consumed.taka,
-        pendingKg, pendingQty, pendingTaka,
-      }
-    })
-  }, [lots, entryById, consumedByLot])
-
-  const filtered = search.trim()
-    ? rows.filter(r => [r.lot_number, r.party, r.challan_no, r.article]
-        .some(v => String(v ?? '').toLowerCase().includes(search.toLowerCase())))
-    : rows
-
-  // Sorted most recent first.
-  const sorted = [...filtered].sort((a, b) =>
-    new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-  )
-
-  const totals = {
-    lots: sorted.length,
-    kg:   sorted.reduce((s, r) => s + (parseFloat(r.kg)  || 0), 0),
-    qty:  sorted.reduce((s, r) => s + (parseFloat(r.qty) || 0), 0),
-    taka: sorted.reduce((s, r) => s + (parseInt(r.taka)  || 0), 0),
+  const post = async (body: any, ok: string) => {
+    const res = await greigePost(body)
+    if (!res.ok) { alert('Not saved: ' + (res.error || 'unknown error')); return false }
+    say(ok); load(); return true
   }
+  const kgCol = (v: any) => v == null ? '#64748B' : v < -0.5 ? '#DC2626' : Math.abs(v) <= 0.5 ? '#047857' : '#B45309'
 
-  // Only blank the page on the true first load.
-  if (loading && entries.length === 0) return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
-      height: '60vh', color: 'var(--text-tertiary)', fontSize: 14 }}>Loading…</div>
-  )
-
+  const cols: RGCol[] = [
+    { key: 'lot_number', label: 'Lot no.', width: 110, render: l => <b>{l.lot_number}</b> },
+    { key: 'fin_year', label: 'Fin. year', width: 74 },
+    { key: 'party', label: 'Party', width: 100 },
+    { key: 'challan_no', label: 'Challan', width: 140 },
+    { key: 'received_date', label: 'Received', width: 92, hidden: true, text: l => fmtD(l.received_date), render: l => fmtD(l.received_date) },
+    { key: 'article', label: 'Article', width: 150, hidden: true },
+    { key: 'blend', label: 'Blend', width: 110, hidden: true },
+    { key: 'taka', label: 'Taka', width: 60, num: true },
+    { key: 'kg', label: 'Kg', width: 78, num: true, render: l => l.kg ?? <span className="ord-nil">—</span> },
+    { key: 'qty', label: 'Mtr', width: 78, num: true, hidden: true, render: l => l.qty ?? <span className="ord-nil">—</span> },
+    { key: 'used', label: 'Used by orders', width: 300, text: l => (l.used_orders || []).map((o: any) => o.order_number).join(' '),
+      render: l => !(l.used_orders || []).length ? <span className="ord-nil">—</span> : <div>
+        <span>{l.used_taka} taka · {l.used_kg} kg</span>
+        <div className="ord-tiny" style={{ whiteSpace: 'normal' }}>{(l.used_orders as any[]).map((o, i) => <span key={o.id}>{i ? ' · ' : ''}{o.order_number} ({o.kg}){o.part ? ` part ${o.part}` : ''}
+          {o.choices?.length > 1 && <a style={{ color: o.picked ? '#047857' : '#B45309', fontWeight: 700, cursor: 'pointer', marginLeft: 3 }}
+            title={o.picked ? 'Year picked by hand — click to change' : `${o.choices.length} years have lot ${l.lot_key || l.lot_number} — the newest is used. Click to pick.`}
+            onClick={() => setPick({ lot: l, order: o })}>{o.picked ? '✓ picked' : `⚠ ${o.choices.length} lots`}</a>}</span>)}</div>
+      </div> },
+    { key: 'pending', label: 'Pending', width: 120, text: l => String(l.pending_kg ?? l.pending_taka ?? ''),
+      render: l => <div><b style={{ color: kgCol(l.pending_kg ?? l.pending_taka) }}>{l.pending_kg != null ? `${l.pending_kg} kg` : '—'}</b>
+        {l.pending_taka != null && <div className="ord-tiny">{l.pending_taka} taka{l.pending_mtr != null ? ` · ${l.pending_mtr} m` : ''}</div>}</div> },
+    { key: 'state', label: 'Status', width: 140, text: l => STATE[l.state]?.[0] || '',
+      render: l => <div><span className={'spl-stg ' + (STATE[l.state]?.[1] || 'grey')}>{STATE[l.state]?.[0] || l.state}</span>
+        {l.state === 'recheck' && l.notes && <div className="ord-tiny">{l.notes}</div>}</div> },
+    { key: 'act', label: '', width: 110, noFilter: true, text: () => '',
+      render: l => !canEdit ? null : l.state === 'recheck'
+        ? <button className="edit-only" style={rgBtn('green')} onClick={() => confirm(`Lot ${l.lot_number}: recheck resolved?`) && post({ action: 'update_lot', id: l.id, status: 'active', notes: 'Recheck resolved' }, `Lot ${l.lot_number} back in use`)}>✓ Resolved</button>
+        : <button className="edit-only" style={rgBtn('red')} onClick={() => setRecheck(l)}>Recheck</button> },
+  ]
+  const years = [...new Set(rows.map(r => r.fin_year).filter(Boolean))].sort().reverse()
+  const n = (s: string) => rows.filter(r => r.state === s).length
   return (
-    <div className="content" style={{ padding: '16px 20px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-        <div>
-          <div style={{ fontSize: 15, fontWeight: 700 }}>Lot Details</div>
-          <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
-            {totals.lots} lot{totals.lots !== 1 ? 's' : ''} · {totals.kg.toFixed(1)} Kg total · {totals.qty.toFixed(1)} Meter total · {totals.taka} Taka total
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <input value={search} onChange={e => setSearch(e.target.value)}
-            placeholder="Search lot no. / party / challan / article…"
-            style={{ width: 260, padding: '6px 10px', fontSize: 12,
-              border: '1px solid var(--border-medium)', borderRadius: 5,
-              background: 'var(--bg-primary)', color: 'var(--text-primary)' }} />
-          {search && <button className="xs" onClick={() => setSearch('')}>✕</button>}
-          <button className="small" onClick={load}>⟳</button>
-        </div>
-      </div>
-
-      {sorted.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: 60, color: 'var(--text-tertiary)', fontSize: 14 }}>
-          {rows.length === 0
-            ? 'No lots entered yet. Add lots from the Greige Register page.'
-            : 'No lots match your search.'}
-        </div>
-      ) : (
-        <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
-          borderRadius: 10, overflow: 'auto' }}>
-          <table style={{ borderCollapse: 'collapse', minWidth: 900, width: '100%', fontSize: 12 }}>
-            <thead style={{ background: 'var(--bg-secondary)' }}>
-              <tr>
-                {['Lot No.', 'Qty (Kg)', 'Qty (Meter)', 'Taka', 'Pending Kg', 'Pending Meter', 'Pending Taka', 'Party', 'Challan No.', 'Article', 'Blend', 'Entry Date', 'Status'].map(h => (
-                  <th key={h} style={{ padding: '8px 12px', textAlign: 'left', fontSize: 10,
-                    fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
-                    letterSpacing: '0.05em', borderBottom: '1px solid var(--border-light)',
-                    whiteSpace: 'nowrap' }}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {sorted.map((r, i) => (
-                <tr key={r.id} style={{
-                  background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
-                  borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={{ ...td, fontWeight: 700, color: 'var(--accent)' }}>{r.lot_number}</td>
-                  <td style={td}>{r.kg != null ? r.kg : '-'}</td>
-                  <td style={td}>{r.qty != null ? r.qty : '-'}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{r.taka != null ? r.taka : '-'}</td>
-                  <td style={{ ...td, fontWeight: 700, color: r.pendingKg != null && r.pendingKg < 0 ? 'var(--danger)' : r.pendingKg === 0 ? 'var(--text-tertiary)' : 'var(--warning)' }}>
-                    {r.pendingKg != null ? r.pendingKg : '-'}
-                  </td>
-                  <td style={{ ...td, fontWeight: 700, color: r.pendingQty != null && r.pendingQty < 0 ? 'var(--danger)' : r.pendingQty === 0 ? 'var(--text-tertiary)' : 'var(--warning)' }}>
-                    {r.pendingQty != null ? r.pendingQty : '-'}
-                  </td>
-                  <td style={{ ...td, fontWeight: 700, color: r.pendingTaka != null && r.pendingTaka < 0 ? 'var(--danger)' : r.pendingTaka === 0 ? 'var(--text-tertiary)' : 'var(--warning)' }}>
-                    {r.pendingTaka != null ? r.pendingTaka : '-'}
-                  </td>
-                  <td style={{ ...td, fontWeight: 600 }}>{r.party}</td>
-                  <td style={td}>{r.challan_no}</td>
-                  <td style={td}>{r.article}</td>
-                  <td style={td}>{r.blend}</td>
-                  <td style={{ ...td, fontSize: 11, color: 'var(--text-tertiary)' }}>{fmtDateTime(r.created_at)}</td>
-                  <td style={td}>
-                    <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 10,
-                      background: r.status === 'done' ? 'var(--success-light)' : 'var(--accent-light)',
-                      color: r.status === 'done' ? 'var(--success)' : 'var(--accent)' }}>
-                      {r.status || 'active'}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
+    <>
+      {setup && <div style={{ margin: '10px 20px 0', background: '#FEF3C7', border: '1px solid #F59E0B', color: '#92400E', borderRadius: 8, padding: '8px 12px', fontSize: 12, fontWeight: 600 }}>{setup}</div>}
+      <RecordGrid code="L" color="#7C5C2E" title="Lot Details"
+        subtitle="Stock left on each Greige lot — an order takes from a lot only when lot no. + party + financial year match"
+        kpis={[{ label: 'Lots', value: rows.length }, { label: 'In use', value: n('inuse') + n('unused') }, { label: 'Used up', value: n('usedup') },
+          { label: 'Over-used', value: n('over'), color: n('over') ? '#B91C1C' : undefined }, { label: 'Recheck', value: n('recheck'), color: n('recheck') ? '#B45309' : undefined }]}
+        tabs={[
+          { key: 'inuse', label: 'In use', match: l => l.state === 'inuse' || l.state === 'unused' },
+          { key: 'usedup', label: 'Used up', match: l => l.state === 'usedup' },
+          { key: 'over', label: 'Over-used', match: l => l.state === 'over', dot: n('over') > 0 },
+          { key: 'recheck', label: 'Recheck', match: l => l.state === 'recheck' },
+          { key: 'all', label: 'All', match: () => true },
+        ]}
+        defaultTab="inuse" rows={rows} columns={cols} idOf={l => l.id} prefPage="greige-lots" noun="lot"
+        processOf={l => l.fin_year || ''} processNames={Object.fromEntries(years.map(y => [y, y]))} pickLabel="Year"
+        searchPlaceholder="Search lot, party, challan, order…"
+        searchFields={l => [l.lot_number, l.party, l.challan_no, l.article, ...(l.used_orders || []).map((o: any) => o.order_number)]}
+        onRefresh={load} toast={toast} emptyText="No Greige lots yet — they are added on the Greige Register."
+        legend="Pending = lot kg − kg of matching orders (a cancelled order takes nothing) · ⚠ 2 lots = two financial years have this lot no.; the newest is used until you pick"
+      />
+      {recheck && <RemarkModal title={`Recheck lot ${recheck.lot_number}`} info={`${recheck.party} · ${recheck.challan_no} · ${recheck.fin_year}`}
+        label="What needs checking?" okText="Mark for recheck" note="The lot shows on Greige → Greige Recheck until it is resolved."
+        onClose={() => setRecheck(null)} onSave={r => post({ action: 'update_lot', id: recheck.id, status: 'recheck', notes: r }, `Lot ${recheck.lot_number} marked for recheck`)} />}
+      {pick && <PickYear lot={pick.lot} order={pick.order} onClose={() => setPick(null)}
+        onSave={y => post({ action: 'pick_year', order_id: pick.order.id, year: y }, `${pick.order.order_number}: lot year ${y || 'newest'}`)} />}
+    </>
   )
 }
 
-const td: React.CSSProperties = { padding: '8px 12px', fontSize: 12, color: 'var(--text-primary)', whiteSpace: 'nowrap' }
+function PickYear({ lot, order, onSave, onClose }: { lot: any; order: any; onSave: (year: string | null) => Promise<boolean>; onClose: () => void }) {
+  const [year, setYear] = useState<string>(order.picked ? lot.fin_year : '')
+  const [saving, setSaving] = useState(false)
+  return (
+    <div className="modal-overlay" onClick={() => !saving && onClose()}>
+      <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header"><span className="modal-title">Which lot {lot.lot_key || lot.lot_number} did {order.order_number} use?</span><button className="small" onClick={onClose}>✕</button></div>
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>Lot numbers start again every April, so more than one year has this number for this party.</div>
+        <label style={{ display: 'flex', gap: 8, padding: '6px 0', cursor: 'pointer' }}><input type="radio" checked={year === ''} onChange={() => setYear('')} />Newest received on or before the order (automatic)</label>
+        {(order.choices || []).map((c: any) => (
+          <label key={c.fin_year} style={{ display: 'flex', gap: 8, padding: '6px 0', cursor: 'pointer' }}>
+            <input type="radio" checked={year === c.fin_year} onChange={() => setYear(c.fin_year)} />
+            <span><b>{c.fin_year}</b> · challan {c.challan_no || '-'} · received {fmtD(c.received_date)}</span>
+          </label>
+        ))}
+        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+          <button className="primary" disabled={saving} onClick={async () => { setSaving(true); try { if (await onSave(year || null)) onClose() } finally { setSaving(false) } }}>{saving ? 'Saving…' : 'Save'}</button>
+          <button onClick={onClose}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  )
+}
