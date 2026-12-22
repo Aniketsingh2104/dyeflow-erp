@@ -103,7 +103,7 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/report-agent',                label: 'Report Agent',            group: 'Reports' },
   { path: '/audit-log',                   label: 'Audit Log',               group: 'Reports' },
   { path: '/ai-assistant',                label: 'AI Assistant',            group: 'AI' },
-  { path: '/supervisor',                  label: 'Supervisors Overview',    group: 'Supervisors' },
+  { path: '/supervisor',                  label: 'All supervisor sheets',   group: 'Supervisors' },   // every /supervisor/<id> page (the old Supervisors Overview page is gone)
   { path: '/setup',                       label: 'Setup Overview',          group: 'Setup' },
   { path: '/setup/factory-settings',      label: 'Factory Settings',        group: 'Setup' },
   { path: '/setup/supervisor-master',     label: 'Supervisor Master',       group: 'Setup' },

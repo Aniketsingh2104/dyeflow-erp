@@ -181,7 +181,7 @@ export async function GET(req: NextRequest) {
           const bad = r.status === 'fail'
           notes.push({ id: `recheck-ans-${r.id}-${r.status}`, type: bad ? 'hold' : 'inbox', urgent: bad,
             title: `${r.kind === 'lab' ? 'Lab recheck done' : bad ? 'Greige recheck FAILED' : 'Greige recheck OK'} — ${o.order_number}`,
-            body: [o.supervisors?.name, r.result].filter(Boolean).join(' · '), link: o.supervisor_id ? `/supervisor/${o.supervisor_id}` : '/supervisor' })
+            body: [o.supervisors?.name, r.result].filter(Boolean).join(' · '), link: o.supervisor_id ? `/supervisor/${o.supervisor_id}` : '/orders' })
         }
       }
     } catch { /* table not made yet (section49) */ }

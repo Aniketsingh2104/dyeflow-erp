@@ -196,7 +196,6 @@ export default function Navigation() {
         { name: 'Pending Approvals', path: '/pending-approvals', adminOnly: true },
         { name: 'Splitted Orders', path: '/splitted-orders' },
         { name: 'Date Calculator', path: '/date-calculator' },
-        { name: 'Supervisors Overview', path: '/supervisor' },
         { name: 'Batch Tracking', path: '/batches' },
         { name: '🔍 Batch Trace', path: '/batches/search' },
         { name: '🚚 Delivery Tracker', path: '/delivery' },

@@ -690,7 +690,7 @@ export default function SupervisorDetailPage({ params }: { params: Promise<{ nam
           { label: 'On hold', value: nHold },
           { label: 'Repairs to assign', value: repairsToAssign, color: repairsToAssign ? '#B91C1C' : undefined },
         ]}
-        headerRight={<button className="ord-btn" onClick={() => router.push('/supervisor')}>← All supervisors</button>}
+        headerRight={<button className="ord-btn" onClick={() => router.push('/orders')}>← Orders</button>}
         tabs={tabs} defaultTab="all" tab={tab} onTab={setTab}
         rows={isRepair ? repairRows : inboxOrders}
         columns={isRepair ? repairCols : orderCols}
