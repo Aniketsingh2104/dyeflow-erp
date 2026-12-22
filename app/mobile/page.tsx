@@ -131,7 +131,7 @@ export default function MobileHome() {
             { href: '/mobile/fms',        icon: '⚙', label: 'FMS Processes',  color: '#185FA5', sub: 'Mark batches done' },
             { href: '/mobile/batches',    icon: '📦', label: 'Batch Tracker',  color: '#7C3AED', sub: 'Find any batch'   },
             { href: '/mobile/orders',     icon: '📋', label: 'Orders',         color: '#059669', sub: 'View all orders'  },
-            { href: '/delivery',          icon: '🚚', label: 'Delivery',       color: '#D97706', sub: 'Dispatch dates & late orders' },
+            { href: '/splitted-orders?dispatch=overdue',          icon: '🚚', label: 'Delivery',       color: '#D97706', sub: 'Dispatch dates & late orders' },
           ].map(a => (
             <Link key={a.href} href={a.href} style={{ textDecoration: 'none' }}>
               <div style={{ background: '#fff', borderRadius: 14, padding: '16px 14px', boxShadow: '0 1px 3px rgba(0,0,0,0.06)', borderLeft: `4px solid ${a.color}` }}>

@@ -10,6 +10,7 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react'
 import { machineLines } from '@/lib/machineMap'
 import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
 import { isBatchFinished } from '@/lib/batchStatus'
+import { todayIST, addDaysYMD } from '@/lib/istDate'
 import { collabBlockMessage } from '@/lib/collab'
 import { usePermission } from '@/lib/permissions'
 import { SubProdEdit } from '@/components/SubProd'
@@ -111,6 +112,9 @@ export default function SplittedOrdersPage() {
   const [search,     setSearch]     = useState('')
   const [supFilter,  setSupFilter]  = useState('all')
   const [machFilter, setMachFilter] = useState('all')
+  // Dispatch (open batches only): overdue · due in 7 days · no date — the order's Final Dispatch (DELIVERY column); ?dispatch=overdue opens it set
+  const [dispFilter, setDispFilter] = useState('all')
+  useEffect(() => { try { const d = new URLSearchParams(window.location.search).get('dispatch'); if (d && ['overdue', 'week', 'nodate'].includes(d)) setDispFilter(d) } catch {} }, [])
   const [colFilters, setColFilters] = useState<Record<string,string>>({})
   const [colsMenu,   setColsMenu]   = useState(false)
   const [resizing,   setResizing]   = useState<{id:string;startX:number;startW:number}|null>(null)
@@ -368,13 +372,21 @@ export default function SplittedOrdersPage() {
     }
     if (supFilter !== 'all') list = list.filter(r => r.supervisor === supFilter)
     if (machFilter !== 'all') list = list.filter(r => (r.machine_lines || []).some((l: any) => l.names.includes(machFilter)))
+    if (dispFilter !== 'all') {
+      const today = todayIST(), week = addDaysYMD(today, 7)
+      list = list.filter(r => {
+        if (isBatchFinished(r) || r.order_status === 'cancelled') return false
+        const d = r.delivery ? String(r.delivery).slice(0, 10) : ''
+        return dispFilter === 'nodate' ? !d : dispFilter === 'overdue' ? !!d && d < today : !!d && d >= today && d <= week
+      })
+    }
     Object.entries(colFilters).forEach(([id, val]) => {
       if (!val.trim()) return
       const q = val.toLowerCase()
       list = list.filter(r => textOf(r, id).toLowerCase().includes(q))
     })
     return list
-  }, [rows, search, supFilter, machFilter, colFilters, textOf])
+  }, [rows, search, supFilter, machFilter, dispFilter, colFilters, textOf])
   const tabCounts = useMemo(() => Object.fromEntries(TABS.map(t => [t.key, base.filter(r => inTab(r, t.key)).length])), [base, inTab])
   const filtered = useMemo(() => {
     const list = base.filter(r => inTab(r, tab))
@@ -603,6 +615,13 @@ export default function SplittedOrdersPage() {
         <select value={machFilter} onChange={e => setMachFilter(e.target.value)} className="ord-sel">
           <option value="all">Machine: All</option>
           {machinesList.map(m => <option key={m} value={m}>{m}</option>)}
+        </select>
+        <select value={dispFilter} onChange={e => setDispFilter(e.target.value)} className="ord-sel" title="By the order's dispatch date (DELIVERY column) — batches not finished yet"
+          style={dispFilter !== 'all' ? { borderColor: 'var(--accent)', background: 'var(--accent-light)' } : undefined}>
+          <option value="all">Dispatch: All</option>
+          <option value="overdue">Dispatch: Overdue</option>
+          <option value="week">Dispatch: Due in 7 days</option>
+          <option value="nodate">Dispatch: No date</option>
         </select>
         <button className={'ord-btn' + (group ? ' on' : '')} title="Put the batches of one order together"
           onClick={() => setGroup(v => { try { localStorage.setItem(GROUP_KEY, v ? '0' : '1') } catch {} return !v })}>▤ Group by order</button>

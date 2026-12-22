@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
   })
   if (overdue.length) notes.push({ id: 'overdue', type: 'overdue', urgent: true,
     title: `${overdue.length} Overdue Order${overdue.length > 1 ? 's' : ''}`,
-    body: list(overdue.map((o: any) => o.order_number)), link: '/delivery' })
+    body: list(overdue.map((o: any) => o.order_number)), link: '/splitted-orders?dispatch=overdue' })
 
   // ② machines at ≥ 80 % of capacity (unfinished batches on them)
   const load: Record<string, number> = {}
