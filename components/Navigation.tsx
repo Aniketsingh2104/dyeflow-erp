@@ -207,7 +207,6 @@ export default function Navigation() {
     {
       label: 'Others',
       items: [
-        { name: 'Machine Sheets', path: '/machines' },
         { name: '📌 Production Kanban', path: '/production' },
         { name: '📅 Order Timeline', path: '/timeline' },
         { name: '⏰ Shift Management', path: '/shifts' },
@@ -272,6 +271,7 @@ export default function Navigation() {
       items: [
         { name: 'Reports', path: '/reports' },
         { name: '📋 Daily Summary', path: '/reports/daily' },
+        { name: '🏭 Machine Board', path: '/machines' },
         { name: '📊 Report Agent', path: '/report-agent' },
         { name: 'Audit Log', path: '/audit-log' },
       ]
