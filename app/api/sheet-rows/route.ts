@@ -293,8 +293,16 @@ function dbValue(f: string, v: any) {
 }
 
 /** Save one row. Existing rows are patched by id; rows without an id are inserted. */
+/** Order Sheets → Close: a closed sheet takes no new rows and sends nothing new (unit logins). */
+const CLOSED_MSG = 'This sheet is closed — new rows can\'t be added or sent. Ask the office to reopen it.'
+async function sheetClosed(sheetId: string): Promise<boolean> {
+  const { data } = await dbSelect<any>('order_sheets', { id: `eq.${sheetId}`, limit: '1' }, 'status')
+  return data?.[0]?.status === 'Closed'
+}
+
 async function saveOne(sheetId: string, row: any, fromSheet: boolean, who?: string | null) {
   const dbRow: Record<string, any> = toDB(row, sheetId)
+  const closed = fromSheet ? await sheetClosed(sheetId) : false
   delete dbRow.sheet_id
   delete dbRow.row_index
 
@@ -326,6 +334,7 @@ async function saveOne(sheetId: string, row: any, fromSheet: boolean, who?: stri
           dbRow.edit_requested_by = who || null         // who asked (Order Changes)
         }
         if (now === 'pending' && was !== 'pending') {
+          if (closed) return { status: 400, error: CLOSED_MSG }    // 400: the sheet puts the row back to draft
           const miss = missingForSend(dbRow)
           if (miss.length) return { status: 400, error: `Fill in ${miss.join(', ')} before sending.` }
         }
@@ -387,6 +396,7 @@ async function saveOne(sheetId: string, row: any, fromSheet: boolean, who?: stri
     }
     // The row was deleted elsewhere — fall through and add it back as a new row
   }
+  if (closed) return { status: 409, error: CLOSED_MSG }
   delete dbRow.order_number   // a new row is never an order yet
   if (dbRow.approval_status === 'approved' || dbRow.approval_status === 'approving') dbRow.approval_status = 'draft'
   if (fromSheet) {
@@ -560,6 +570,7 @@ export async function POST(req: NextRequest) {
     const { sheet_id } = body
     if (!sheet_id) return NextResponse.json({ ok: false, error: 'sheet_id required' }, { status: 400 })
     if (!canUseSheet(user, sheet_id)) return noSheet()
+    if (fromSheet && await sheetClosed(sheet_id)) return NextResponse.json({ ok: false, error: CLOSED_MSG }, { status: 409 })
     const ins = await insertRow(sheet_id, { approval_status: 'draft', updated_at: new Date().toISOString() })
     if (ins.error) return NextResponse.json({ ok: false, error: ins.error }, { status: 500 })
     return NextResponse.json({ ok: true, id: ins.id, row_index: ins.row_index })

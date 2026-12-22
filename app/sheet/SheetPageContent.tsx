@@ -770,6 +770,12 @@ export default function SheetPageContent() {
         </div>
       </div>
 
+      {sheet.status === 'Closed' && (
+        <div style={{ background: '#F1F5F9', border: '1px solid #CBD5E1', color: '#334155', borderRadius: 8, padding: '8px 12px', marginBottom: 10, fontSize: 12.5 }}>
+          🔒 <b>This sheet is closed.</b> New rows can&apos;t be added or sent for approval. Edit requests on its orders still go. Ask the office to reopen it.
+        </div>
+      )}
+
       {/* toolbar */}
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
         <input id="sheet-search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search customer, article, colour, lot, challan, order no…"
