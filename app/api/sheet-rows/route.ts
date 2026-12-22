@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { dbSelect, dbSelectAll, dbUpdate, dbDelete, sb, auditLog } from '@/lib/supabase'
-import { guard, canUseSheet, isSheetOffice } from '@/lib/access'
+import { guard, canUseSheet, isSheetOffice, hasPage } from '@/lib/access'
 import { createOrder, nextOrderNumber, lookupSupervisor } from '@/lib/orderCreate'
 import { logOrderChanges, normVal, SHEET_FIELDS } from '@/lib/orderChanges'
+import { lotKey, normParty } from '@/lib/greigeMatch'
+import { labNoKey } from '@/lib/labNo'
+import { labNumberIndex } from '@/lib/lab/server'
+import { loadSupervisorMap, supervisorNameFor } from '@/lib/supervisorAssign'
+import { loadGreigeSettings } from '@/lib/greigeServer'
 
 const NO_SHEET = "You don't have access to this sheet."
 
@@ -91,6 +96,12 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const sheet_id        = searchParams.get('sheet_id')
   const approval_status = searchParams.get('approval_status')
+
+  // ?approvals=1 → Pending Approvals: every sheet's waiting rows with their checks (one call)
+  if (searchParams.get('approvals') === '1') {
+    if (!hasPage(g.user!, ['/pending-approvals'], 'view')) return NextResponse.json({ ok: false, error: "You don't have Pending Approvals." }, { status: 403 })
+    return approvalsList()
+  }
 
   if (!sheet_id) return NextResponse.json({ ok: false, error: 'sheet_id required' }, { status: 400 })
   if (!canUseSheet(g.user!, sheet_id)) return NextResponse.json({ ok: false, error: NO_SHEET }, { status: 403 })
@@ -396,6 +407,85 @@ async function orderExists(orderNumber: string): Promise<boolean> {
   return !!data?.length
 }
 
+/**
+ * Pending Approvals list: rows waiting (new / edit request), rows sent back in the
+ * last 30 days and rows approved in the last 7, from every sheet, with the checks
+ * the office sees before approving (warnings only):
+ *   dup      orders (not cancelled) with the same challan + lot (lot = its number part)
+ *   lab      'ok' = the Lab No is the approved one in Lab · 'not' = it is in Lab but not approved · null = not in Lab
+ *   sup      the article's supervisor (Article → Supervisor Map) or null
+ *   inMaster the party is in Customer Master
+ *   greige   lots with this lot no. + party in Greige (only for rows sent from the Greige "check from" date; else null)
+ */
+async function approvalsList() {
+  const since30 = new Date(Date.now() - 30 * 86400000).toISOString()
+  const since7 = new Date(Date.now() - 7 * 86400000).toISOString()
+  const COLS = 'id,sheet_id,row_index,party,sub_party,sales_person,article,blend,width,gsm,color,lab_no,lot_no,challan_no,qty_kg,qty_mtr,no_of_taka,' +
+    'type_of_finish,type_of_packing,remarks,hold_reason,order_number,process,delivery_date,current_stage,approval_status,rejection_reason,' +
+    'submitted_on,received_at,submit_for_approval,request_edit,edit_history,edit_requested_on,edit_requested_by,is_batch_row,updated_at'
+  const [sheetsR, openR, rejR, apR] = await Promise.all([
+    dbSelectAll<any>('order_sheets', {}, 'id,title'),
+    dbSelectAll<any>('order_sheet_rows', { approval_status: 'in.(pending,approving,edit-request)', is_batch_row: 'not.is.true' }, COLS),
+    dbSelectAll<any>('order_sheet_rows', { approval_status: 'eq.rejected', received_at: `gte.${since30}`, is_batch_row: 'not.is.true' }, COLS),
+    dbSelectAll<any>('order_sheet_rows', { approval_status: 'in.(approved,edit-accepted)', received_at: `gte.${since7}`, is_batch_row: 'not.is.true' }, COLS),
+  ])
+  const err = sheetsR.error || openR.error || rejR.error || apR.error
+  if (err) return NextResponse.json({ ok: false, error: err }, { status: 500 })
+  const title = new Map((sheetsR.data || []).map((s: any) => [s.id, s.title]))
+  const raw = [...(openR.data || []), ...(rejR.data || []), ...(apR.data || [])]
+
+  const [ordR, custR, labIdx, supMap, lotsR, entR, gs] = await Promise.all([
+    dbSelectAll<any>('orders', { status: 'neq.cancelled' }, 'id,order_number,status,challan_no,lot_no,color'),
+    dbSelectAll<any>('customers', {}, 'name'),
+    labNumberIndex().catch(() => ({ rows: [] as any[], error: null })),
+    loadSupervisorMap().catch(() => ({ exact: new Map<string, string>(), loose: new Map<string, string>() })),
+    dbSelectAll<any>('greige_lots', {}, 'entry_id,lot_no'),
+    dbSelectAll<any>('greige_entries', {}, 'id,party'),
+    loadGreigeSettings().catch(() => null),
+  ])
+  const orders = ordR.data || []
+  const byChLot = new Map<string, any[]>()
+  const chKey = (ch: any, lot: any) => { const c = String(ch ?? '').trim().toLowerCase(), l = lotKey(lot); return c && l ? `${c}|${l}` : '' }
+  for (const o of orders) { const k = chKey(o.challan_no, o.lot_no); if (k) byChLot.set(k, [...(byChLot.get(k) || []), o]) }
+  const custs = new Set((custR.data || []).map((c: any) => String(c.name || '').trim().toLowerCase()))
+  const lab = new Map<string, 'ok' | 'not'>()
+  for (const x of labIdx.rows || []) lab.set(x.key, x.approved || lab.get(x.key) === 'ok' ? 'ok' : 'not')
+  const partyOf = new Map((entR.data || []).map((e: any) => [e.id, normParty(e.party)]))
+  const greigeLots = new Map<string, string[]>()
+  for (const l of lotsR.data || []) { const k = lotKey(l.lot_no); if (k) greigeLots.set(k, [...(greigeLots.get(k) || []), partyOf.get(l.entry_id) || '']) }
+  const greigeFrom = gs?.checkFrom || ''
+
+  // where an order is now (edit requests, approved): status + batches + the processes they are at
+  const nos = [...new Set(raw.map((r: any) => r.order_number).filter(Boolean))]
+  const ordByNo = new Map(orders.filter((o: any) => nos.includes(o.order_number)).map((o: any) => [o.order_number, o]))
+  const ids = [...ordByNo.values()].map((o: any) => o.id)
+  const { data: bs } = ids.length ? await dbSelectAll<any>('batches', { order_id: `in.(${ids.join(',')})` }, 'order_id,status,current_process') : { data: [] as any[] }
+  const bOf = new Map<string, { n: number; at: Set<string> }>()
+  for (const b of bs || []) { const x = bOf.get(b.order_id) || { n: 0, at: new Set<string>() }; x.n++; if (b.status !== 'done' && b.current_process) x.at.add(b.current_process); bOf.set(b.order_id, x) }
+
+  const rows = raw.map((r: any) => {
+    const k = chKey(r.challan_no, r.lot_no)
+    const lk = lotKey(r.lot_no)
+    const sent = String(r.submitted_on || '').slice(0, 10)
+    const o = r.order_number ? ordByNo.get(r.order_number) : null
+    const b = o ? bOf.get(o.id) : null
+    return {
+      ...toClient(r), sheetId: r.sheet_id, sheet: title.get(r.sheet_id) || 'Order Sheet',
+      status: r.approval_status === 'approving' ? 'pending' : r.approval_status,
+      noOfTaka: r.no_of_taka ?? '', editRequestedBy: r.edit_requested_by || '',
+      order: o ? { status: o.status, batches: b?.n || 0, stage: b ? [...b.at].join(', ') : '' } : null,
+      checks: {
+        dup: (k ? byChLot.get(k) || [] : []).filter((x: any) => x.order_number !== r.order_number).map((x: any) => ({ no: x.order_number, color: x.color || '' })),
+        lab: lab.get(labNoKey(r.lab_no)) || null,
+        sup: supervisorNameFor(r.article, supMap),
+        inMaster: !r.party || custs.has(String(r.party).trim().toLowerCase()),
+        greige: greigeFrom && sent && sent >= greigeFrom && lk ? (greigeLots.get(lk) || []).filter(p => p === normParty(r.party)).length : null,
+      },
+    }
+  }).sort((a: any, b: any) => String(a.sheet).localeCompare(String(b.sheet)) || a.rowIndex - b.rowIndex)
+  return NextResponse.json({ ok: true, rows })
+}
+
 /** Mark an approving row approved with its order number (one retry). */
 async function finishRow(id: string, orderNumber: string) {
   const done = { approval_status: 'approved', order_number: orderNumber, submit_for_approval: false,
@@ -532,6 +622,56 @@ export async function POST(req: NextRequest) {
       auditLog({ action: 'sheet_accept_edit', entity_type: 'order', entity_id: order.order_number, note: Object.keys(patch).join(', ') }).catch(() => {}),
     ])
     return NextResponse.json({ ok: true, changed: Object.keys(patch).length, order_number: order.order_number })
+  }
+
+  // ── Pending Approvals → Reject a new row: back to the unit with the reason ──
+  if (action === 'reject_row') {
+    const { id } = body
+    const reason = String(body.reason ?? '').trim()
+    if (!id || !reason) return NextResponse.json({ ok: false, error: 'id and reason required' }, { status: 400 })
+    const { data: cur } = await dbSelect<any>('order_sheet_rows', { id: `eq.${id}`, limit: '1' }, 'id,sheet_id,row_index,approval_status,order_number')
+    const row = cur?.[0]
+    if (!row) return NextResponse.json({ ok: false, error: 'This row no longer exists.' }, { status: 404 })
+    if (!canUseSheet(user, row.sheet_id)) return noSheet()
+    if (row.approval_status !== 'pending' || row.order_number)
+      return NextResponse.json({ ok: false, stale: true, error: `This row is now "${row.approval_status}" — refresh the page.` }, { status: 409 })
+    const now = new Date().toISOString()
+    const { data: upd, error } = await sb<any[]>('/order_sheet_rows', {
+      method: 'PATCH', params: { id: `eq.${id}`, approval_status: 'eq.pending', order_number: 'is.null' },
+      body: JSON.stringify({ approval_status: 'rejected', submit_for_approval: false, rejection_reason: reason.slice(0, 500), received_at: now, updated_at: now }),
+    })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    if (!Array.isArray(upd) || !upd.length) return NextResponse.json({ ok: false, stale: true, error: 'The row changed meanwhile — refresh the page.' }, { status: 409 })
+    await auditLog({ action: 'sheet_reject', entity_type: 'order_sheet_row', entity_id: id, note: `row ${row.row_index + 1}: ${reason}` }).catch(() => {})
+    return NextResponse.json({ ok: true })
+  }
+
+  // ── Pending Approvals → Reject an edit request: the original values go back
+  //    on the row (from the server's edit history), the order is not touched ──
+  if (action === 'reject_edit') {
+    const { id } = body
+    const reason = String(body.reason ?? '').trim()
+    if (!id || !reason) return NextResponse.json({ ok: false, error: 'id and reason required' }, { status: 400 })
+    const { data: cur } = await dbSelect<any>('order_sheet_rows', { id: `eq.${id}`, limit: '1' }, '*')
+    const row = cur?.[0]
+    if (!row) return NextResponse.json({ ok: false, error: 'This row no longer exists.' }, { status: 404 })
+    if (!canUseSheet(user, row.sheet_id)) return noSheet()
+    if (row.approval_status !== 'edit-request' || !row.order_number)
+      return NextResponse.json({ ok: false, stale: true, error: `This row is now "${row.approval_status}" — refresh the page.` }, { status: 409 })
+    const hist: Record<string, any> = row.edit_history && typeof row.edit_history === 'object' ? row.edit_history : {}
+    const restore: Record<string, any> = {}
+    CONTENT_FIELDS.forEach((f, i) => { const k = String(i + 2); if (k in hist) restore[f] = dbValue(f, hist[k]) })
+    const now = new Date().toISOString()
+    const { data: upd, error } = await sb<any[]>('/order_sheet_rows', {
+      method: 'PATCH', params: { id: `eq.${id}`, approval_status: 'eq.edit-request' },
+      body: JSON.stringify({ ...restore, approval_status: 'approved', request_edit: false, submit_for_approval: false, edit_history: {},
+        edit_requested_on: null, rejection_reason: reason.slice(0, 500), received_at: now, updated_at: now }),
+    })
+    if (error) return NextResponse.json({ ok: false, error }, { status: 500 })
+    if (!Array.isArray(upd) || !upd.length) return NextResponse.json({ ok: false, stale: true, error: 'The row changed meanwhile — refresh the page.' }, { status: 409 })
+    await auditLog({ action: 'sheet_reject_edit', entity_type: 'order', entity_id: row.order_number,
+      note: `${Object.keys(restore).join(', ') || 'no field'} kept: ${reason}` }).catch(() => {})
+    return NextResponse.json({ ok: true })
   }
 
   // ── Approve a row → create its order (office only) ────────────────────────

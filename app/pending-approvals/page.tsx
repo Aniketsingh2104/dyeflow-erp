@@ -1,506 +1,272 @@
 'use client'
+// Pending Approvals — rows the units send from their Order Sheets.
+//   New orders     → Approve makes the order on the server (approve_row: the row is
+//                     claimed first, so a double click can never make two orders)
+//   Edit requests  → Accept puts the new values on the order (accept_edit);
+//                     Reject puts the original values back (reject_edit)
+//   Rejected       → rows sent back to the unit in the last 30 days, not sent again yet
+//   Approved       → orders made from the sheets in the last 7 days
+// Checks (warnings only — approving is still allowed): challan + lot already on an
+// order or on another row here, Lab No not the approved one in Lab, party not in
+// Customer Master, article without supervisor, lot not in Greige (from the Greige
+// "check from" date). Everything comes from one call: GET /api/sheet-rows?approvals=1
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import RecordGrid, { RGCol, rgBtn } from '@/components/RecordGrid'
+import { useAutoRefresh } from '@/components/useAutoRefresh'
+import { usePageEdit } from '@/components/PageGuard'
 
-import { useEffect, useState, useCallback } from 'react'
-
-const api = (path: string, body?: any) =>
-  fetch(path, body
-    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-    : { cache: 'no-store' }
-  ).then(r => r.json())
-
-// Order numbers are assigned by the server (database counter) — see /api/sheet-rows 'approve_row'.
-
-const fmtDate = (d?: string) => {
-  if (!d) return '-'
-  try { return new Date(d).toLocaleString('en-GB', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }) }
-  catch { return d }
+// edit_history keys (sheet column index) → field
+const COLS: Record<number, { label: string; key: string }> = {
+  2: { label: 'Party', key: 'party' }, 3: { label: 'Sub Party', key: 'subParty' }, 4: { label: 'Sales Person', key: 'salesPerson' },
+  5: { label: 'Article', key: 'article' }, 6: { label: 'Blend', key: 'blend' }, 7: { label: 'Width', key: 'width' }, 8: { label: 'GSM', key: 'gsm' },
+  9: { label: 'Color', key: 'color' }, 10: { label: 'Lab No', key: 'labNo' }, 11: { label: 'Lot No', key: 'lotNo' }, 12: { label: 'Challan No', key: 'challanNo' },
+  13: { label: 'Qty (KG)', key: 'qtyKg' }, 14: { label: 'Qty (MTR)', key: 'qtyMtr' }, 15: { label: 'No. of Taka', key: 'noOfTaka' },
+  16: { label: 'Type of Finish', key: 'typeOfFinish' }, 17: { label: 'Type of Packing', key: 'typeOfPacking' }, 18: { label: 'Remarks', key: 'remarks' },
 }
-const v = (x: any) => (x == null || x === '') ? '-' : String(x)
-// how long a row has been waiting with the office ("2 h", "3 days")
-const waiting = (d?: string) => {
-  if (!d) return ''
-  const ms = Date.now() - new Date(d).getTime(); if (isNaN(ms) || ms < 0) return ''
-  const h = Math.floor(ms / 3600000)
-  return h < 1 ? `${Math.max(1, Math.floor(ms / 60000))} min` : h < 24 ? `${h} h` : `${Math.floor(h / 24)} day${h >= 48 ? 's' : ''}`
+const p2 = (n: number) => String(n).padStart(2, '0')
+const dmy = (s?: string | null) => { if (!s) return ''; const d = new Date(s); return isNaN(+d) ? String(s) : `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()}` }
+const dmyhm = (s?: string | null) => { if (!s) return ''; const d = new Date(s); return isNaN(+d) ? String(s) : `${p2(d.getDate())}/${p2(d.getMonth() + 1)} ${p2(d.getHours())}:${p2(d.getMinutes())}` }
+const ageMs = (s?: string | null) => { if (!s) return 0; const ms = Date.now() - new Date(s).getTime(); return isNaN(ms) || ms < 0 ? 0 : ms }
+const age = (s?: string | null) => { const ms = ageMs(s); if (!ms) return ''; const h = Math.floor(ms / 3600000)
+  return h < 1 ? `${Math.max(1, Math.floor(ms / 60000))} min` : h < 24 ? `${h} h` : `${Math.floor(h / 24)} day${h >= 48 ? 's' : ''}` }
+const txt = (v: any) => v == null || v === '' ? '' : String(v)
+const nf = (v: any) => { const n = Number(v); return v == null || v === '' || !isFinite(n) ? txt(v) : n.toLocaleString('en-IN', { maximumFractionDigits: 1 }) }
+const lotKey = (v: any) => String(v ?? '').toUpperCase().replace(/^.*\//, '').replace(/[^0-9A-Z]/g, '')
+const keyOf = (r: any) => `${String(r.challanNo || '').trim().toLowerCase()}|${lotKey(r.lotNo)}`
+const NOT_LAB = /^(pending|rfd|na|n\/a|-|)$/i
+
+type Check = { level: 'red' | 'amber' | 'grey'; text: string }
+const CHK: Record<Check['level'], React.CSSProperties> = {
+  red: { background: '#FEE2E2', color: '#B91C1C' }, amber: { background: '#FEF3C7', color: '#92400E' }, grey: { background: '#F1F5F9', color: '#475569' },
 }
-
-// col index → {label, orderField} — mirrors SHEET_ALL_KEYS positions 2-18
-const COL_KEY_MAP: Record<number, { label: string; orderField: string; camelKey: string }> = {
-  2:  { label: 'Party',           orderField: 'party',           camelKey: 'party'         },
-  3:  { label: 'Sub Party',       orderField: 'sub_party',       camelKey: 'subParty'      },
-  4:  { label: 'Sales Person',    orderField: 'sales_person',    camelKey: 'salesPerson'   },
-  5:  { label: 'Article',         orderField: 'article',         camelKey: 'article'       },
-  6:  { label: 'Blend',           orderField: 'blend',           camelKey: 'blend'         },
-  7:  { label: 'Width',           orderField: 'width',           camelKey: 'width'         },
-  8:  { label: 'GSM',             orderField: 'gsm',             camelKey: 'gsm'           },
-  9:  { label: 'Color',           orderField: 'color',           camelKey: 'color'         },
-  10: { label: 'Lab No.',         orderField: 'lab_no',          camelKey: 'labNo'         },
-  11: { label: 'Lot No.',         orderField: 'lot_no',          camelKey: 'lotNo'         },
-  12: { label: 'Challan No.',     orderField: 'challan_no',      camelKey: 'challanNo'     },
-  13: { label: 'Qty (KG)',        orderField: 'qty_kg',          camelKey: 'qtyKg'         },
-  14: { label: 'Qty (MTR)',       orderField: 'qty_mtr',         camelKey: 'qtyMtr'        },
-  15: { label: 'No. of Taka',     orderField: 'no_of_taka',      camelKey: 'noOfTa'        },
-  16: { label: 'Type of Finish',  orderField: 'type_of_finish',  camelKey: 'typeOfFinish'  },
-  17: { label: 'Type of Packing', orderField: 'type_of_packing', camelKey: 'typeOfPacking' },
-  18: { label: 'Remarks',         orderField: 'remarks',         camelKey: 'remarks'       },
-}
-
-const ORDER_COLS = Object.values(COL_KEY_MAP)
-
-function buildDiff(row: any) {
-  const history: Record<string, any> = row.editHistory || {}
-  return Object.entries(history).map(([ci, oldVal]) => {
-    const meta = COL_KEY_MAP[parseInt(ci)]
-    if (!meta) return null
-    return { ...meta, colIdx: parseInt(ci), oldVal: String(oldVal ?? ''), newVal: String(row[meta.camelKey] ?? '') }
-  }).filter(Boolean) as Array<{ label: string; orderField: string; camelKey: string; colIdx: number; oldVal: string; newVal: string }>
-}
-
-interface SheetItem { sheet: any; row: any; rowIndex: number }
 
 export default function PendingApprovalsPage() {
-  const [tab,         setTab]         = useState<'new'|'edits'>('new')
-  const [newItems,    setNewItems]    = useState<SheetItem[]>([])
-  const [editItems,   setEditItems]   = useState<SheetItem[]>([])
-  const [loading,     setLoading]     = useState(true)
-  // Per-card saving state — key is row.id
-  const [cardSaving,  setCardSaving]  = useState<Record<string, boolean>>({})
-  const [selected,    setSelected]    = useState<Set<number>>(new Set())
-  const [progress,    setProgress]    = useState<{done:number;total:number}|null>(null)
-  const [rejectModal, setRejectModal] = useState<any>(null)
-  const [rejectReason,setRejectReason]= useState('')
-  const [filterSheet, setFilterSheet] = useState('all')
-  const [toast,       setToast]       = useState('')
+  const { canEdit } = usePageEdit()
+  const [rows, setRows] = useState<any[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [tab, setTab] = useState('new')
+  const [sel, setSel] = useState<Set<string>>(new Set())
+  const [busy, setBusy] = useState<Record<string, boolean>>({})
+  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null)
+  const [reject, setReject] = useState<any>(null)
+  const [toast, setToast] = useState('')
+  const say = (m: string) => { setToast(m); setTimeout(() => setToast(''), 4000) }
 
-  const showToast = (msg: string, err=false) => { setToast(msg); setTimeout(()=>setToast(''), err?5000:3500) }
-  const setSaving = (id: string, v: boolean) => setCardSaving(p => ({ ...p, [id]: v }))
-  const isSaving  = (id: string) => !!cardSaving[id]
-  const anySaving = Object.values(cardSaving).some(Boolean)
-
-  // ── Load ──────────────────────────────────────────────────────────────────
   const load = useCallback(async () => {
-    setLoading(true); setSelected(new Set())
-    try {
-      const sheetsRes = await api('/api/order-sheets')
-      if (!sheetsRes.ok) return
-      const pending: SheetItem[] = [], edits: SheetItem[] = []
-      await Promise.all((sheetsRes.data || []).map(async (sheet: any) => {
-        const [pRes, eRes] = await Promise.all([
-          api(`/api/sheet-rows?sheet_id=${sheet.id}&approval_status=pending`),
-          api(`/api/sheet-rows?sheet_id=${sheet.id}&approval_status=edit-request`),
-        ])
-        ;(pRes.data||[]).forEach((row:any)=>{ if(!row.isBatchRow) pending.push({sheet,row,rowIndex:row.rowIndex}) })
-        ;(eRes.data||[]).forEach((row:any)=>{ if(!row.isBatchRow) edits.push({sheet,row,rowIndex:row.rowIndex}) })
-      }))
-      pending.sort((a,b)=>a.sheet.title.localeCompare(b.sheet.title)||a.rowIndex-b.rowIndex)
-      edits.sort(  (a,b)=>a.sheet.title.localeCompare(b.sheet.title)||a.rowIndex-b.rowIndex)
-      setNewItems(pending); setEditItems(edits)
-    } finally { setLoading(false) }
+    const res = await fetch('/api/sheet-rows?approvals=1', { cache: 'no-store' }).then(r => r.json()).catch(() => null)
+    if (res?.ok) { setRows(res.rows || []); setLoaded(true) }
   }, [])
+  useEffect(() => { load() }, [load])
+  useAutoRefresh(() => load())
 
-  useEffect(()=>{ load() },[load])
+  const post = (body: any) => fetch('/api/sheet-rows', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then(r => r.json()).catch(() => ({ ok: false, error: 'Network error' }))
+  const mark = (id: string, v: boolean) => setBusy(p => ({ ...p, [id]: v }))
 
-  // ── Helpers ───────────────────────────────────────────────────────────────
-  const items     = tab==='new' ? newItems : editItems
-  const filtered  = filterSheet==='all' ? items : items.filter(it=>it.sheet.title===filterSheet)
-  const allSheets = [...new Set(items.map(it=>it.sheet.title))]
-  const allSel    = filtered.length>0 && filtered.every(it=>selected.has(items.indexOf(it)))
-  const someSel   = selected.size>0
-
-  const toggleOne = (i:number) => setSelected(p=>{ const n=new Set(p); n.has(i)?n.delete(i):n.add(i); return n })
-  const toggleAll = () => {
-    if(allSel) setSelected(p=>{ const n=new Set(p); filtered.forEach(it=>n.delete(items.indexOf(it))); return n })
-    else       setSelected(p=>{ const n=new Set(p); filtered.forEach(it=>n.add(items.indexOf(it)));    return n })
-  }
-
-  // BUG FIX: use item.sheet.id not row.sheet_id (which doesn't exist on client rows)
-  const updateSheetRow = async (item: SheetItem, patch: Record<string,any>) => {
-    const res = await api('/api/sheet-rows', {
-      action:   'upsert_row',
-      sheet_id: item.sheet.id,      // ← always from item.sheet, not row
-      row:      { ...item.row, ...patch },
-    })
-    if (!res.ok) throw new Error(res.error || 'Save failed')
-  }
-
-  // Approving a row creates its order on the server from the row as saved in
-  // the database (action 'approve_row'). The row is claimed first, so a double
-  // click or two people approving at once can never create two orders.
-  const approveRow = (item: SheetItem) => api('/api/sheet-rows', { action: 'approve_row', id: item.row.id })
-
-  // ── New Orders: approve selected ──────────────────────────────────────────
-  const approveSelected = async () => {
-    const toApprove = newItems.filter((_,i)=>selected.has(i))
-    if (!toApprove.length) return
-    if (!confirm(`Approve ${toApprove.length} row(s) and create orders?`)) return
-    setSaving('__bulk__', true); setProgress({done:0,total:toApprove.length})
-    try {
-      let done=0; const errors:string[]=[]
-      for (const item of toApprove) {
-        const result = await approveRow(item).catch(() => ({ ok: false, error: 'Network error' }))
-        if (!result.ok) errors.push(`Row ${item.rowIndex+1}: ${result.error}`)
-        done++; setProgress({done,total:toApprove.length})
+  // checks: the server's facts + challan / lot twice in this list
+  const list = useMemo(() => {
+    const open = rows.filter(r => r.status === 'pending' || r.status === 'edit-request')
+    const byKey = new Map<string, any[]>()
+    for (const r of open) { const k = keyOf(r); if (k !== '|') byKey.set(k, [...(byKey.get(k) || []), r]) }
+    return rows.map(r => {
+      const c = r.checks || {}, out: Check[] = []
+      const dup = (c.dup || []) as { no: string; color?: string }[]
+      if (dup.length) out.push({ level: 'red', text: `Challan + lot already on ${dup.map(d => d.no + (d.color ? ` (${d.color})` : '')).join(', ')}` })
+      if (r.status === 'pending') {
+        const twin = (byKey.get(keyOf(r)) || []).filter(x => x.id !== r.id)
+        if (twin.length) out.push({ level: 'amber', text: `Same challan + lot as row ${twin.map(x => x.rowIndex + 1).join(', ')} here` })
       }
-      if (errors.length) alert(errors.join('\n'))
-      showToast(errors.length ? `✓ ${toApprove.length-errors.length} approved · ${errors.length} failed` : `✓ ${toApprove.length} order(s) created`, !!errors.length)
-      setSelected(new Set()); await load()
-    } finally { setSaving('__bulk__',false); setProgress(null) }
+      if (c.lab === 'not') out.push({ level: 'amber', text: 'Lab No is in Lab but not the approved one' })
+      else if (NOT_LAB.test(String(r.labNo || '').trim())) out.push({ level: 'grey', text: `Lab No ${txt(r.labNo) || 'blank'}` })
+      if (c.inMaster === false) out.push({ level: 'amber', text: 'Party not in Customer Master' })
+      if (c.greige === 0) out.push({ level: 'amber', text: 'Lot not in Greige for this party' })
+      if (!c.sup) out.push({ level: 'grey', text: 'No supervisor for this article' })
+      return { ...r, checkList: out, waitFrom: r.status === 'edit-request' ? (r.editRequestedOn || r.submittedOn) : r.submittedOn }
+    })
+  }, [rows])
+
+  const newRows = list.filter(r => r.status === 'pending')
+  const editRows = list.filter(r => r.status === 'edit-request')
+  const oldest = [...newRows, ...editRows].sort((a, b) => ageMs(b.waitFrom) - ageMs(a.waitFrom))[0]
+  const rejected = list.filter(r => r.status === 'rejected').length
+
+  // ── actions ──
+  const approveOne = async (r: any) => {
+    mark(r.id, true)
+    const res = await post({ action: 'approve_row', id: r.id })
+    mark(r.id, false)
+    if (!res.ok) { alert('Not approved: ' + (res.error || 'unknown error')); load(); return }
+    say(`✓ Order ${res.order_number} made — ${r.subParty || r.party} · ${r.article} · ${r.color}`); load()
+  }
+  const approveSelected = async () => {
+    const todo = newRows.filter(r => sel.has(r.id))
+    if (!todo.length || !confirm(`Approve ${todo.length} row${todo.length > 1 ? 's' : ''} and make ${todo.length > 1 ? 'the orders' : 'the order'}?`)) return
+    setBulk({ done: 0, total: todo.length })
+    const errs: string[] = []
+    for (let i = 0; i < todo.length; i++) {
+      const res = await post({ action: 'approve_row', id: todo[i].id })
+      if (!res.ok) errs.push(`Row ${todo[i].rowIndex + 1}: ${res.error}`)
+      setBulk({ done: i + 1, total: todo.length })
+    }
+    setBulk(null); setSel(new Set())
+    if (errs.length) alert(errs.join('\n'))
+    say(errs.length ? `✓ ${todo.length - errs.length} approved · ${errs.length} not approved` : `✓ ${todo.length} order${todo.length > 1 ? 's' : ''} made`); load()
+  }
+  const acceptEdit = async (r: any) => {
+    if (!confirm(`Accept the change${r.changes.length > 1 ? 's' : ''} on ${r.orderNumber}?\n\n${r.changes.map((c: any) => `${c.label}: ${c.from || '—'} → ${c.to || '—'}`).join('\n')}`)) return
+    mark(r.id, true)
+    const res = await post({ action: 'accept_edit', id: r.id })
+    mark(r.id, false)
+    if (!res.ok) { alert('Not accepted: ' + (res.error || 'unknown error')); load(); return }
+    say(`✓ ${r.orderNumber} updated`); load()
+  }
+  const sendReject = async (reason: string) => {
+    const r = reject; if (!r) return
+    mark(r.id, true)
+    const res = await post({ action: r.status === 'edit-request' ? 'reject_edit' : 'reject_row', id: r.id, reason })
+    mark(r.id, false)
+    if (!res.ok) { alert('Not rejected: ' + (res.error || 'unknown error')); load(); return }
+    setReject(null)
+    say(r.status === 'edit-request' ? `Change not accepted — ${r.orderNumber} keeps its values` : `Row ${r.rowIndex + 1} sent back to ${r.sheet}`); load()
   }
 
-  // ── New Orders: approve single ─────────────────────────────────────────────
-  const approveSingle = async (item: SheetItem) => {
-    setSaving(item.row.id, true)
-    try {
-      const result = await approveRow(item)
-      if (!result.ok) { alert('Error: '+result.error); if (result.stale) await load(); return }
-      showToast(`✓ Order ${result.order_number} created`)
-      await load()
-    } catch(e:any) { alert(e.message) }
-    finally { setSaving(item.row.id, false) }
+  // ── cells ──
+  const nil = <span className="ord-nil">—</span>
+  const sheetCell = (r: any, showAge = true) => <div><b>{r.sheet}</b>
+    <div className="ord-tiny">row {r.rowIndex + 1}{showAge && r.waitFrom ? <> · <span style={ageMs(r.waitFrom) > 86400000 ? { color: '#B91C1C', fontWeight: 700 } : undefined} title={dmyhm(r.waitFrom)}>waiting {age(r.waitFrom)}</span></> : ''}</div></div>
+  const partyCell = (r: any) => <div><b>{r.subParty || r.party}</b><div className="ord-tiny">{[r.subParty ? r.party : '', r.salesPerson].filter(Boolean).join(' · ')}</div></div>
+  const articleCell = (r: any) => <div><b>{txt(r.article) || nil}</b><div className="ord-tiny">{[r.blend, r.width ? `${r.width}"` : '', r.gsm ? `${r.gsm} GSM` : ''].filter(Boolean).join(' · ')}</div></div>
+  const colourCell = (r: any) => <div><b>{txt(r.color) || nil}</b><div className="ord-tiny">Lab {txt(r.labNo) || '—'}</div></div>
+  const lotCell = (r: any) => <div><b>{txt(r.lotNo) || nil}</b><div className="ord-tiny">{txt(r.challanNo)}</div></div>
+  const qtyCell = (r: any) => <div><b>{nf(r.qtyKg) || nil}</b><div className="ord-tiny">{[r.noOfTaka ? `${r.noOfTaka} taka` : '', r.qtyMtr ? `${nf(r.qtyMtr)} m` : ''].filter(Boolean).join(' · ')}</div></div>
+  const checksCell = (r: any) => !r.checkList.length ? <span className="ord-tiny" style={{ color: '#15803D', fontWeight: 600 }}>✓ no warnings</span>
+    : <div style={{ display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' }}>{r.checkList.map((c: Check, i: number) =>
+        <span key={i} style={{ ...CHK[c.level], fontSize: 11, fontWeight: 600, padding: '1px 7px', borderRadius: 8, lineHeight: 1.45 }}>{c.text}</span>)}</div>
+  const orderNow = (r: any) => {
+    const o = r.order; if (!o?.status) return nil
+    const split = (o.batches || 0) > 0 && !['new', 'assigned', 'splitting'].includes(o.status)
+    const tone = o.status === 'hold' ? '#B45309' : split ? '#B91C1C' : '#475569'
+    return <div><b style={{ color: tone }}>{o.status === 'hold' ? 'On hold' : split ? 'In production' : o.status === 'splitting' ? 'Being split' : 'Not split yet'}</b>
+      <div className="ord-tiny">{split ? `${o.batches} batch${o.batches > 1 ? 'es' : ''}${o.stage ? ' · at ' + o.stage : ''}` : o.status}</div></div>
   }
 
-  // ── New Orders: reject single ──────────────────────────────────────────────
-  const rejectNew = async () => {
-    if (!rejectReason.trim() || !rejectModal) return
-    setSaving(rejectModal.row.id, true)
-    try {
-      await updateSheetRow(rejectModal, { approvalStatus:'rejected', submitForApproval:false, rejectionReason:rejectReason, receivedAt:new Date().toISOString() })
-      setRejectModal(null); setRejectReason('')
-      showToast('Row rejected.')
-      await load()
-    } catch(e:any) { alert(e.message) }
-    finally { setSaving(rejectModal.row.id, false) }
-  }
+  const newCols: RGCol[] = [
+    { key: 'sheet', label: 'Sheet · row', width: 130, pin: true, sort: r => -ageMs(r.waitFrom), text: r => `${r.sheet} ${r.rowIndex + 1}`, render: r => sheetCell(r) },
+    { key: 'party', label: 'Party', width: 190, sort: r => String(r.subParty || r.party || '').toLowerCase(), text: r => `${r.subParty} ${r.party} ${r.salesPerson}`, render: partyCell },
+    { key: 'article', label: 'Article', width: 150, sort: r => String(r.article || '').toLowerCase(), text: r => `${r.article} ${r.blend}`, render: articleCell },
+    { key: 'colour', label: 'Colour · Lab No', width: 140, sort: r => String(r.color || '').toLowerCase(), text: r => `${r.color} ${r.labNo}`, render: colourCell },
+    { key: 'lot', label: 'Lot · Challan', width: 130, sort: r => String(r.lotNo || ''), text: r => `${r.lotNo} ${r.challanNo}`, render: lotCell },
+    { key: 'qty', label: 'Qty kg', width: 80, num: true, sort: r => Number(r.qtyKg) || 0, text: r => String(r.qtyKg ?? ''), render: qtyCell },
+    { key: 'finish', label: 'Finish · Packing', width: 130, text: r => `${r.typeOfFinish} ${r.typeOfPacking}`,
+      render: r => <div>{txt(r.typeOfFinish) || nil}<div className="ord-tiny">{txt(r.typeOfPacking)}</div></div> },
+    { key: 'delivery', label: 'Delivery', width: 80, sort: r => r.deliveryDate || null, render: r => r.deliveryDate ? dmy(r.deliveryDate) : nil },
+    { key: 'remarks', label: 'Remarks', width: 100, render: r => txt(r.remarks) || nil },
+    { key: 'checks', label: 'Checks', width: 220, sort: r => -r.checkList.filter((c: Check) => c.level !== 'grey').length, text: r => r.checkList.map((c: Check) => c.text).join(' '), render: checksCell },
+    { key: 'act', label: '', width: 152, noFilter: true, render: r => canEdit ? <div style={{ display: 'flex', gap: 5 }}>
+        <button style={rgBtn('green')} disabled={busy[r.id] || !!bulk} onClick={() => approveOne(r)}>{busy[r.id] ? '…' : '✓ Approve'}</button>
+        <button style={rgBtn('red')} disabled={busy[r.id] || !!bulk} onClick={() => setReject(r)}>Reject</button></div> : null },
+  ]
+  const editCols: RGCol[] = [
+    { key: 'sheet', label: 'Sheet · row', width: 150, pin: true, sort: r => -ageMs(r.waitFrom), text: r => `${r.sheet} ${r.rowIndex + 1}`, render: r => sheetCell(r) },
+    { key: 'order', label: 'Order', width: 130, sort: r => r.orderNumber, text: r => r.orderNumber,
+      render: r => <div><b style={{ color: '#185FA5' }}>{r.orderNumber}</b><div className="ord-tiny">{r.editRequestedBy ? `asked by ${r.editRequestedBy}` : ''}</div></div> },
+    { key: 'item', label: 'Item', width: 230, text: r => `${r.subParty} ${r.article} ${r.color}`,
+      render: r => <div><b>{r.subParty || r.party}</b><div className="ord-tiny">{[r.article, r.color, r.lotNo, r.qtyKg ? `${nf(r.qtyKg)} kg` : ''].filter(Boolean).join(' · ')}</div></div> },
+    { key: 'changes', label: 'Change asked', width: 280, text: r => r.changes.map((c: any) => `${c.label} ${c.from} ${c.to}`).join(' '),
+      render: r => !r.changes.length ? <span className="ord-tiny">no change found — the unit may have taken it back</span>
+        : <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>{r.changes.map((c: any) => <div key={c.label} style={{ fontSize: 12 }}>
+            <span className="ord-tiny" style={{ display: 'inline-block', minWidth: 74 }}>{c.label}</span>{' '}
+            <span style={{ background: '#FEE2E2', color: '#991B1B', textDecoration: 'line-through', padding: '0 4px', borderRadius: 3 }}>{c.from || '—'}</span> →{' '}
+            <b style={{ background: '#DCFCE7', color: '#166534', padding: '0 4px', borderRadius: 3 }}>{c.to || '—'}</b></div>)}</div> },
+    { key: 'now', label: 'Order now', width: 150, text: r => r.order?.status || '', render: orderNow },
+    { key: 'checks', label: 'Checks', width: 220, text: r => r.checkList.map((c: Check) => c.text).join(' '), render: checksCell },
+    { key: 'act', label: '', width: 170, noFilter: true, render: r => canEdit ? <div style={{ display: 'flex', gap: 5 }}>
+        <button style={rgBtn('green')} disabled={busy[r.id] || !r.changes.length} onClick={() => acceptEdit(r)}>{busy[r.id] ? '…' : '✓ Accept'}</button>
+        <button style={rgBtn('red')} disabled={busy[r.id]} onClick={() => setReject(r)}>Reject</button></div> : null },
+  ]
+  const rejCols: RGCol[] = [
+    { key: 'sheet', label: 'Sheet · row', width: 150, pin: true, text: r => `${r.sheet} ${r.rowIndex + 1}`, render: r => sheetCell(r, false) },
+    { key: 'item', label: 'Item', width: 260, text: r => `${r.subParty} ${r.article} ${r.color}`,
+      render: r => <div><b>{r.subParty || r.party}</b><div className="ord-tiny">{[r.article, r.color, r.labNo ? 'Lab ' + r.labNo : ''].filter(Boolean).join(' · ')}</div></div> },
+    { key: 'lot', label: 'Lot · Challan', width: 140, render: lotCell },
+    { key: 'qty', label: 'Qty kg', width: 84, num: true, render: qtyCell },
+    { key: 'reason', label: 'Reason sent back', width: 300, render: r => <span style={{ color: '#991B1B' }}>{txt(r.rejectionReason) || nil}</span> },
+    { key: 'when', label: 'Sent back', width: 110, sort: r => r.receivedAt || null, render: r => <div>{dmyhm(r.receivedAt)}<div className="ord-tiny">{r.receivedAt ? age(r.receivedAt) + ' ago' : ''}</div></div> },
+    { key: 'state', label: 'Now', width: 150, render: () => <span className="ord-tiny" style={{ color: '#B45309', fontWeight: 600 }}>waiting for the unit to fix and send again</span> },
+  ]
+  const apCols: RGCol[] = [
+    { key: 'sheet', label: 'Sheet · row', width: 150, pin: true, text: r => `${r.sheet} ${r.rowIndex + 1}`, render: r => sheetCell(r, false) },
+    { key: 'order', label: 'Order', width: 120, sort: r => r.orderNumber, text: r => r.orderNumber,
+      render: r => <a href={`/orders?q=${encodeURIComponent(r.orderNumber)}`} style={{ color: '#185FA5', fontWeight: 700 }}>{r.orderNumber}</a> },
+    { key: 'item', label: 'Item', width: 280, text: r => `${r.subParty} ${r.article} ${r.color}`,
+      render: r => <div><b>{r.subParty || r.party}</b><div className="ord-tiny">{[r.article, r.color, r.labNo ? 'Lab ' + r.labNo : ''].filter(Boolean).join(' · ')}</div></div> },
+    { key: 'lot', label: 'Lot · Challan', width: 140, render: lotCell },
+    { key: 'qty', label: 'Qty kg', width: 84, num: true, sort: r => Number(r.qtyKg) || 0, render: qtyCell },
+    { key: 'when', label: 'Approved', width: 110, sort: r => r.receivedAt || null, render: r => dmyhm(r.receivedAt) || nil },
+    { key: 'now', label: 'Order now', width: 150, render: orderNow },
+  ]
 
-  // ── Edit Requests: accept ─────────────────────────────────────────────────
-  // Sets approvalStatus → 'edit-accepted' (shows green in sheet)
-  // Patches only changed fields on the existing orders record
-  const acceptEdit = async (item: SheetItem) => {
-    const diff = buildDiff(item.row)
-    if (!diff.length) { alert('No changes found in edit history.'); return }
-    if (!confirm(`Accept ${diff.length} change(s) to ${item.row.orderNumber}?`)) return
-    setSaving(item.row.id, true)
-    try {
-      // one step on the server: the order gets the new values, each change is
-      // recorded in Order Changes as the unit's change (accepted by you), and
-      // the row becomes "change accepted" on the sheet
-      const result = await api('/api/sheet-rows', { action: 'accept_edit', id: item.row.id })
-      if (!result.ok) { alert('Error: ' + result.error); if (result.stale) await load(); return }
-      showToast(`✓ ${item.row.orderNumber} updated — ${diff.length} field(s) accepted`)
-      await load()
-    } catch(e:any) { alert(e.message) }
-    finally { setSaving(item.row.id, false) }
-  }
-
-  // ── Edit Requests: reject ─────────────────────────────────────────────────
-  // Restores original values from editHistory, sets status back to 'approved'
-  const rejectEdit = async (item: SheetItem, reason: string) => {
-    setSaving(item.row.id, true)
-    try {
-      // Restore each original value from edit_history
-      const restored: Record<string,any> = {}
-      Object.entries(item.row.editHistory||{}).forEach(([ci, oldVal]) => {
-        const meta = COL_KEY_MAP[parseInt(ci)]
-        if (meta) restored[meta.camelKey] = oldVal
-      })
-
-      // BUG FIX: set back to 'approved' (not edit-accepted) — row locked, original values restored
-      await updateSheetRow(item, {
-        ...restored,
-        approvalStatus:    'approved',
-        requestEdit:       false,
-        submitForApproval: false,
-        editHistory:       {},
-        editRequestedOn:   '',
-        rejectionReason:   reason,
-        receivedAt:        new Date().toISOString(),
-      })
-
-      setRejectModal(null); setRejectReason('')
-      showToast(`Edit rejected — original values restored on ${item.row.orderNumber}`)
-      await load()  // removes from Edit Requests tab
-    } catch(e:any) { alert(e.message) }
-    finally { setSaving(item.row.id, false) }
-  }
-
-  // ── Render: New Orders tab ────────────────────────────────────────────────
-  const renderNewTab = () => (
-    <>
-      {someSel && (
-        <div style={{display:'flex',alignItems:'center',gap:10,padding:'10px 16px',marginBottom:12,background:'#EFF6FF',border:'2px solid #BFDBFE',borderRadius:10}}>
-          <span style={{fontSize:13,fontWeight:700,color:'#1E40AF'}}>{selected.size} row{selected.size>1?'s':''} selected</span>
-          <button onClick={()=>setSelected(new Set())} style={{fontSize:12,color:'#6B7280',background:'none',border:'none',cursor:'pointer',textDecoration:'underline',padding:0}}>Clear</button>
-          <div style={{flex:1}}/>
-          {progress && (
-            <div style={{display:'flex',alignItems:'center',gap:8,flex:1}}>
-              <div style={{flex:1,height:6,background:'#DBEAFE',borderRadius:3,overflow:'hidden'}}>
-                <div style={{height:'100%',background:'#059669',borderRadius:3,width:`${Math.round((progress.done/progress.total)*100)}%`,transition:'width 0.2s'}}/>
-              </div>
-              <span style={{fontSize:12,color:'#065F46',fontWeight:600}}>{progress.done}/{progress.total}</span>
-            </div>
-          )}
-          <button onClick={approveSelected} disabled={isSaving('__bulk__')}
-            style={{padding:'8px 20px',fontSize:13,fontWeight:700,border:'none',borderRadius:8,background:isSaving('__bulk__')?'#9CA3AF':'#059669',color:'#fff',cursor:isSaving('__bulk__')?'not-allowed':'pointer'}}>
-            {isSaving('__bulk__') ? `Creating… (${progress?.done||0}/${progress?.total||0})` : `✓ Approve ${selected.size} selected`}
-          </button>
-        </div>
-      )}
-
-      {filtered.length === 0 ? (
-        <div style={{textAlign:'center',padding:60}}>
-          <div style={{fontSize:36,marginBottom:10}}>✅</div>
-          <div style={{fontSize:15,fontWeight:600,color:'#059669'}}>No new orders pending.</div>
-        </div>
-      ) : (
-        <div style={{background:'var(--bg-primary)',border:'1px solid var(--border-light)',borderRadius:12,overflow:'hidden'}}>
-          <div style={{overflowX:'auto',maxHeight:'calc(100vh - 260px)',overflowY:'auto'}}>
-            <table style={{width:'100%',borderCollapse:'collapse',fontSize:12}}>
-              <thead style={{position:'sticky',top:0,zIndex:10,background:'var(--bg-secondary)'}}>
-                <tr>
-                  <th style={{...TH,width:40,textAlign:'center',position:'sticky',left:0,zIndex:12,background:'var(--bg-secondary)'}}>
-                    <input type="checkbox" checked={allSel} ref={el=>{if(el)el.indeterminate=someSel&&!allSel}} onChange={toggleAll} style={{accentColor:'#185FA5'}}/>
-                  </th>
-                  <th style={{...TH,position:'sticky',left:40,zIndex:12,background:'var(--bg-secondary)'}}>SHEET</th>
-                  <th style={TH}>ROW</th>
-                  <th style={TH}>SUBMITTED</th>
-                  {ORDER_COLS.map(c=><th key={c.camelKey} style={{...TH,minWidth:90}}>{c.label.toUpperCase()}</th>)}
-                  <th style={{...TH,position:'sticky',right:0,zIndex:12,background:'var(--bg-secondary)',boxShadow:'-2px 0 6px rgba(0,0,0,.08)'}}>ACTIONS</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map(item=>{
-                  const gi  = items.indexOf(item)
-                  const sel = selected.has(gi)
-                  const bg  = sel ? '#EFF6FF' : '#FFFBEB'
-                  const sav = isSaving(item.row.id)
-                  return (
-                    <tr key={item.row.id} onClick={()=>toggleOne(gi)} style={{borderBottom:'1px solid var(--border-light)',background:bg,cursor:'pointer'}}>
-                      <td style={{...TD,width:40,textAlign:'center',position:'sticky',left:0,zIndex:2,background:bg}} onClick={e=>e.stopPropagation()}>
-                        <input type="checkbox" checked={sel} onChange={()=>toggleOne(gi)} style={{accentColor:'#185FA5'}}/>
-                      </td>
-                      <td style={{...TD,position:'sticky',left:40,zIndex:2,background:bg,fontWeight:700,color:'var(--accent)',whiteSpace:'nowrap',boxShadow:'2px 0 4px rgba(0,0,0,.04)'}} onClick={e=>e.stopPropagation()}>{item.sheet.title}</td>
-                      <td style={{...TD,textAlign:'center',color:'var(--text-tertiary)',fontWeight:600}}>{item.rowIndex+1}</td>
-                      <td style={{...TD,fontSize:11,color:'var(--text-secondary)',whiteSpace:'nowrap'}}>{fmtDate(item.row.submittedOn)}
-                        {waiting(item.row.submittedOn) && <div style={{fontWeight:700,color:(Date.now()-new Date(item.row.submittedOn).getTime())>86400000?'#B91C1C':'#92400E'}}>waiting {waiting(item.row.submittedOn)}</div>}</td>
-                      {ORDER_COLS.map(c=>(
-                        <td key={c.camelKey} style={{...TD,whiteSpace:'nowrap'}}>{v(item.row[c.camelKey])}</td>
-                      ))}
-                      <td style={{...TD,whiteSpace:'nowrap',position:'sticky',right:0,zIndex:2,background:bg,boxShadow:'-2px 0 6px rgba(0,0,0,.08)'}} onClick={e=>e.stopPropagation()}>
-                        <button style={{...BTN_G,marginRight:5,opacity:sav?.5:1}} disabled={sav} onClick={()=>approveSingle(item)}>
-                          {sav ? '…' : 'Approve'}
-                        </button>
-                        <button style={{...BTN_R,opacity:sav?.5:1}} disabled={sav} onClick={()=>{setRejectModal(item);setRejectReason('')}}>Reject</button>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-          <div style={{padding:'7px 14px',borderTop:'1px solid var(--border-light)',fontSize:11,color:'var(--text-tertiary)',display:'flex',justifyContent:'space-between'}}>
-            <span>{filtered.length} pending{someSel?` · ${selected.size} selected`:''} · click row to select</span>
-            <span>Approve → new order in Supabase</span>
-          </div>
-        </div>
-      )}
-    </>
-  )
-
-  // ── Render: Edit Requests tab ─────────────────────────────────────────────
-  const renderEditsTab = () => (
-    <>
-      {filtered.length === 0 ? (
-        <div style={{textAlign:'center',padding:60}}>
-          <div style={{fontSize:36,marginBottom:10}}>✏️</div>
-          <div style={{fontSize:15,fontWeight:600,color:'var(--text-secondary)'}}>No edit requests pending.</div>
-          <div style={{fontSize:13,color:'var(--text-tertiary)',marginTop:6}}>All edit requests have been processed.</div>
-        </div>
-      ) : (
-        <div style={{display:'flex',flexDirection:'column',gap:12}}>
-          {filtered.map((item,i)=>{
-            const diff = buildDiff(item.row)
-            const sav  = isSaving(item.row.id)
-            return (
-              <div key={item.row.id||i} style={{background:'var(--bg-primary)',border:'2px solid #FDE68A',borderRadius:12,overflow:'hidden',opacity:sav?.7:1,transition:'opacity 0.2s'}}>
-
-                {/* Card header */}
-                <div style={{display:'flex',alignItems:'center',gap:10,padding:'10px 16px',background:'#FFFBEB',borderBottom:'1px solid #FDE68A',flexWrap:'wrap'}}>
-                  <span style={{fontSize:11,fontWeight:700,padding:'2px 10px',borderRadius:20,background:'#FEF3C7',color:'#92400E'}}>✏️ Edit Request</span>
-                  <span style={{fontWeight:700,fontSize:13}}>{item.sheet.title} · Row {item.rowIndex+1}</span>
-                  <span style={{fontSize:12,color:'var(--text-secondary)'}}>
-                    Order: <strong style={{color:'#185FA5'}}>{item.row.orderNumber||'—'}</strong>
-                  </span>
-                  <span style={{fontSize:11,color:'var(--text-tertiary)'}}>Submitted: {fmtDate(item.row.submittedOn)}{waiting(item.row.submittedOn) ? ` · waiting ${waiting(item.row.submittedOn)}` : ''}</span>
-                  <div style={{flex:1}}/>
-                  {/* Per-card Accept / Reject — independent for each card */}
-                  <button
-                    style={{...BTN_G,fontSize:12,opacity:sav?.5:1,display:'flex',alignItems:'center',gap:5}}
-                    disabled={sav}
-                    onClick={()=>acceptEdit(item)}>
-                    {sav ? '⏳ Saving…' : '✓ Accept Changes'}
-                  </button>
-                  <button
-                    style={{...BTN_R,fontSize:12,opacity:sav?.5:1}}
-                    disabled={sav}
-                    onClick={()=>{setRejectModal({...item,isEdit:true});setRejectReason('')}}>
-                    ✕ Reject Edit
-                  </button>
-                </div>
-
-                {/* Diff table */}
-                <div style={{padding:'12px 16px'}}>
-                  {diff.length === 0 ? (
-                    <div style={{fontSize:12,color:'var(--text-tertiary)',padding:'8px 0'}}>⚠ No tracked changes in edit history — party may have unticked Request Edit before submitting.</div>
-                  ) : (
-                    <table style={{borderCollapse:'collapse',width:'auto',minWidth:400,fontSize:12,marginBottom:10}}>
-                      <thead>
-                        <tr style={{background:'var(--bg-secondary)'}}>
-                          <th style={{...TH,width:160,borderRadius:'6px 0 0 0'}}>FIELD</th>
-                          <th style={{...TH,minWidth:140,color:'#991B1B'}}>ORIGINAL VALUE</th>
-                          <th style={{...TH,width:40,textAlign:'center'}}></th>
-                          <th style={{...TH,minWidth:140,color:'#065F46',borderRadius:'0 6px 0 0'}}>NEW VALUE</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {diff.map(ch=>(
-                          <tr key={ch.colIdx} style={{borderBottom:'1px solid var(--border-light)'}}>
-                            <td style={{...TD,fontWeight:700,color:'var(--text-primary)'}}>{ch.label}</td>
-                            <td style={{...TD,background:'#FEE2E2',color:'#991B1B',fontFamily:'monospace',textDecoration:'line-through',fontSize:13}}>{ch.oldVal||'—'}</td>
-                            <td style={{...TD,textAlign:'center',color:'var(--text-tertiary)',fontSize:18,padding:'4px 8px'}}>→</td>
-                            <td style={{...TD,background:'#D1FAE5',color:'#065F46',fontFamily:'monospace',fontWeight:800,fontSize:13}}>{ch.newVal||'—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-
-                  {/* Unchanged fields summary */}
-                  <div style={{fontSize:11,color:'var(--text-tertiary)',display:'flex',flexWrap:'wrap',gap:'3px 14px',paddingTop:4,borderTop:'1px solid var(--border-light)'}}>
-                    <span style={{fontWeight:600,color:'var(--text-secondary)'}}>Unchanged:</span>
-                    {ORDER_COLS.filter(c=>!diff.some(d=>d.label===c.label)).map(c=>(
-                      <span key={c.camelKey}><strong>{c.label}:</strong> {v(item.row[c.camelKey])}</span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </>
-  )
+  const isNew = tab === 'new'
+  const tabs = [
+    { key: 'new', label: 'New orders', match: (r: any) => r.status === 'pending', dot: newRows.length > 0 },
+    { key: 'edit', label: 'Edit requests', match: (r: any) => r.status === 'edit-request', dot: editRows.length > 0 },
+    { key: 'rejected', label: 'Rejected · 30 d', match: (r: any) => r.status === 'rejected' },
+    { key: 'approved', label: 'Approved · 7 d', match: (r: any) => r.status === 'approved' || r.status === 'edit-accepted' },
+  ]
+  const shown = list.map(r => ({ ...r, changes: Object.entries(r.editHistory || {}).map(([ci, old]) => {
+    const m = COLS[parseInt(ci)]; return m ? { label: m.label, from: txt(old), to: txt(r[m.key]) } : null }).filter(Boolean) }))
+  const nSel = newRows.filter(r => sel.has(r.id)).length
+  const barExtra = isNew && canEdit ? <>
+    {bulk ? <span style={{ fontSize: 12, fontWeight: 700, color: '#065F46' }}>Making orders… {bulk.done}/{bulk.total}</span>
+      : <button className="ord-btn" disabled={!nSel} onClick={approveSelected}
+          style={nSel ? { background: '#059669', borderColor: '#059669', color: '#fff', fontWeight: 700 } : undefined}>✓ Approve {nSel || ''} selected</button>}
+    {nSel > 0 && !bulk && <button className="ord-btn" onClick={() => setSel(new Set())}>Clear</button>}
+  </> : null
 
   return (
-    <div className="content" style={{padding:'16px 20px'}}>
+    <>
+      <RecordGrid code="PA" color="#185FA5" title="Pending Approvals"
+        subtitle="Rows the units send from their Order Sheets — approve to make the order"
+        kpis={[{ label: 'New waiting', value: newRows.length, color: newRows.length ? '#185FA5' : undefined },
+          { label: 'Oldest waiting', value: oldest ? age(oldest.waitFrom) : '—', color: oldest && ageMs(oldest.waitFrom) > 86400000 ? '#B91C1C' : undefined },
+          { label: 'Edit requests', value: editRows.length, color: editRows.length ? '#B45309' : undefined },
+          { label: 'Rejected · unit to fix', value: rejected }]}
+        tabs={tabs} defaultTab="new" tab={tab} onTab={t => { setTab(t); setSel(new Set()) }}
+        rows={shown} columns={tab === 'edit' ? editCols : tab === 'rejected' ? rejCols : tab === 'approved' ? apCols : newCols}
+        idOf={r => r.id} prefPage={`pending-approvals-${tab}`} noun="row"
+        pickers={[{ key: 'sheet', label: 'Sheet', of: r => r.sheet }]}
+        select={isNew && canEdit ? { ids: sel, onChange: setSel } : undefined}
+        barExtra={barExtra} defaultSort={{ key: 'sheet', dir: 1 }}
+        searchPlaceholder="Search party, article, colour, lot, challan, order…"
+        searchFields={r => [r.sheet, r.party, r.subParty, r.salesPerson, r.article, r.color, r.labNo, r.lotNo, r.challanNo, r.orderNumber]}
+        onRefresh={load} toast={toast}
+        legend={<>Checks are warnings only — you can still approve · red = this challan + lot is already an order · Approve makes the order with the next order number · Reject sends the row back to the unit with your reason (they see it on their sheet) · Reject on an edit request keeps the order&apos;s values</>}
+        emptyText={loaded ? 'Nothing waiting.' : 'Loading…'} />
+      {reject && <RejectModal row={reject} busy={!!busy[reject.id]} onClose={() => setReject(null)} onSend={sendReject} />}
+    </>
+  )
+}
 
-      {/* Toast */}
-      {toast && (
-        <div style={{position:'fixed',top:16,right:20,zIndex:9999,
-          background:toast.includes('failed')||toast.includes('rejected')?'#FEE2E2':'#D1FAE5',
-          border:`1px solid ${toast.includes('failed')||toast.includes('rejected')?'#FCA5A5':'#6EE7B7'}`,
-          borderRadius:8,padding:'10px 18px',fontSize:13,fontWeight:600,
-          color:toast.includes('failed')||toast.includes('rejected')?'#991B1B':'#065F46',
-          boxShadow:'0 4px 12px rgba(0,0,0,.12)',maxWidth:360}}>
-          {toast}
+function RejectModal({ row, busy, onClose, onSend }: { row: any; busy: boolean; onClose: () => void; onSend: (reason: string) => void }) {
+  const [reason, setReason] = useState('')
+  const isEdit = row.status === 'edit-request'
+  return (
+    <div className="modal-overlay" onClick={() => !busy && onClose()}>
+      <div className="modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header"><span className="modal-title">{isEdit ? 'Reject change' : 'Reject row'}</span><button className="small" onClick={onClose}>✕</button></div>
+        <div style={{ background: 'var(--bg-secondary)', borderRadius: 8, padding: '10px 12px', marginBottom: 12, fontSize: 12.5, lineHeight: 1.55 }}>
+          <b>{row.sheet}</b> · row {row.rowIndex + 1}{isEdit ? <> · order <b>{row.orderNumber}</b></> : ''}<br />
+          {[row.subParty || row.party, row.article, row.color, row.lotNo].filter(Boolean).join(' · ')}
+          {isEdit && row.changes?.length > 0 && <div style={{ marginTop: 6, color: '#92400E' }}>The order keeps {row.changes.map((c: any) => `${c.label} ${c.from || '—'}`).join(', ')} — the sheet row goes back to it.</div>}
         </div>
-      )}
-
-      {/* Header */}
-      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}}>
-        <div style={{fontSize:20,fontWeight:800}}>Pending Approvals</div>
-        <button className="small" onClick={load} disabled={loading}>{loading?'…':'↻ Refresh'}</button>
+        <div className="form-group" style={{ marginBottom: 12 }}><label>Reason * <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}>(the unit sees this on its sheet)</span></label>
+          <textarea rows={3} autoFocus value={reason} onChange={e => setReason(e.target.value)}
+            placeholder={isEdit ? 'e.g. Batch already dyed — width can’t change now' : 'e.g. Lab No is wrong — use the approved one'} /></div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="danger" disabled={!reason.trim() || busy} onClick={() => onSend(reason.trim())} style={{ flex: 1 }}>{busy ? 'Saving…' : isEdit ? 'Reject change' : 'Reject row'}</button>
+          <button onClick={onClose} style={{ flex: 1 }}>Cancel</button>
+        </div>
       </div>
-
-      {/* Tabs */}
-      <div style={{display:'flex',gap:0,marginBottom:16,background:'var(--bg-secondary)',borderRadius:10,padding:4,width:'fit-content'}}>
-        {(['new','edits'] as const).map(t=>{
-          const label = t==='new' ? '🆕 New Orders' : '✏️ Edit Requests'
-          const count = t==='new' ? newItems.length : editItems.length
-          const active = tab===t
-          return (
-            <button key={t} onClick={()=>{setTab(t);setSelected(new Set());setFilterSheet('all')}}
-              style={{padding:'8px 20px',fontSize:13,fontWeight:700,border:'none',borderRadius:8,cursor:'pointer',
-                background:active?'var(--bg-primary)':'transparent',
-                color:active?'var(--text-primary)':'var(--text-tertiary)',
-                boxShadow:active?'0 1px 4px rgba(0,0,0,.1)':'none',
-                display:'flex',alignItems:'center',gap:8}}>
-              {label}
-              {count>0 && (
-                <span style={{fontSize:11,fontWeight:800,padding:'1px 8px',borderRadius:20,
-                  background:active?(t==='edits'?'#FEF3C7':'#D1FAE5'):'var(--bg-secondary)',
-                  color:active?(t==='edits'?'#92400E':'#065F46'):'var(--text-tertiary)'}}>
-                  {count}
-                </span>
-              )}
-            </button>
-          )
-        })}
-      </div>
-
-      {/* Sheet filter chips */}
-      {allSheets.length>1 && (
-        <div style={{display:'flex',gap:6,marginBottom:12,flexWrap:'wrap'}}>
-          {['all',...allSheets].map(s=>(
-            <button key={s} onClick={()=>{setFilterSheet(s);setSelected(new Set())}}
-              style={{padding:'4px 12px',fontSize:12,fontWeight:600,
-                border:`2px solid ${filterSheet===s?'#185FA5':'var(--border-light)'}`,
-                borderRadius:20,background:filterSheet===s?'#185FA5':'var(--bg-primary)',
-                color:filterSheet===s?'#fff':'var(--text-secondary)',cursor:'pointer'}}>
-              {s==='all'?`All (${items.length})`:`${s} (${items.filter(it=>it.sheet.title===s).length})`}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Only blank the whole tab on the true first load; approveSingle/
-          approveSelected/rejectNew/acceptEdit/rejectEdit all call load() again
-          afterward, which would otherwise wipe every card mid-action even
-          though per-card isSaving() already shows a proper inline state. */}
-      {loading && newItems.length === 0 && editItems.length === 0 ? (
-        <div style={{textAlign:'center',padding:60,color:'var(--text-tertiary)'}}>Loading…</div>
-      ) : tab==='new' ? renderNewTab() : renderEditsTab()}
-
-      {/* Reject modal */}
-      {rejectModal && (
-        <div className="modal-overlay" onClick={()=>setRejectModal(null)}>
-          <div className="modal" style={{maxWidth:480}} onClick={e=>e.stopPropagation()}>
-            <div className="modal-header">
-              <span className="modal-title">{rejectModal.isEdit?'Reject Edit Request':'Reject Order Row'}</span>
-              <button className="small" onClick={()=>setRejectModal(null)}>✕</button>
-            </div>
-            <div style={{background:'var(--bg-secondary)',borderRadius:8,padding:'10px 12px',marginBottom:14,fontSize:12}}>
-              <div><strong>Sheet:</strong> {rejectModal.sheet.title} · Row {rejectModal.rowIndex+1}</div>
-              {rejectModal.isEdit && <div style={{marginTop:4}}><strong>Order:</strong> {rejectModal.row.orderNumber}</div>}
-              <div style={{marginTop:4}}>
-                <strong>Sub Party:</strong> {rejectModal.row.subParty || rejectModal.row.party} · <strong>Article:</strong> {rejectModal.row.article} · <strong>Color:</strong> {rejectModal.row.color}
-              </div>
-              {rejectModal.isEdit && (
-                <div style={{marginTop:8,padding:'8px',background:'#FEF3C7',borderRadius:6,fontSize:11}}>
-                  ⚠️ Rejecting will <strong>restore the original values</strong> and lock the row back to Approved.
-                </div>
-              )}
-            </div>
-            <div className="form-group" style={{marginBottom:14}}>
-              <label>{rejectModal.isEdit?'Reason for rejecting edit *':'Rejection reason *'}</label>
-              <textarea value={rejectReason} rows={4} autoFocus onChange={e=>setRejectReason(e.target.value)}
-                placeholder={rejectModal.isEdit?'e.g. Width change not authorised by production':'e.g. Lab No is wrong — use the approved one. The unit sees this on its sheet.'}/>
-            </div>
-            <div style={{display:'flex',gap:8}}>
-              <button style={{background:'#DC2626',color:'#fff',border:'none',padding:'9px 18px',borderRadius:6,fontWeight:700,cursor:'pointer',flex:1}}
-                disabled={!rejectReason.trim()||isSaving(rejectModal.row.id)}
-                onClick={()=>rejectModal.isEdit ? rejectEdit(rejectModal,rejectReason) : rejectNew()}>
-                {isSaving(rejectModal.row.id) ? 'Processing…' : rejectModal.isEdit ? 'Reject & Restore Original' : 'Reject Row'}
-              </button>
-              <button onClick={()=>setRejectModal(null)} style={{flex:1}}>Cancel</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
-
-const TH: React.CSSProperties = {padding:'9px 12px',textAlign:'left',fontSize:10,fontWeight:700,color:'var(--text-tertiary)',textTransform:'uppercase',letterSpacing:'0.05em',borderBottom:'2px solid var(--border-light)',whiteSpace:'nowrap'}
-const TD: React.CSSProperties = {padding:'9px 12px',fontSize:12,color:'var(--text-primary)'}
-const BTN_G: React.CSSProperties = {padding:'5px 14px',fontSize:11,fontWeight:700,border:'none',borderRadius:6,background:'#059669',color:'#fff',cursor:'pointer'}
-const BTN_R: React.CSSProperties = {padding:'5px 10px',fontSize:11,fontWeight:700,border:'1px solid #FCA5A5',borderRadius:6,background:'#FEF2F2',color:'#DC2626',cursor:'pointer'}

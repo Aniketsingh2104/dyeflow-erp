@@ -22,7 +22,7 @@ interface Prefs { hidden?: string[]; widths?: Record<string, number> }
 
 export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, defaultTab, rows, columns, idOf, prefPage,
   searchFields, processOf, processNames, onRefresh, toast, legend, emptyText,
-  tab: tabProp, onTab, headerRight, searchPlaceholder, noun, codeRound, pickLabel, pickers, barExtra, defaultSort }: {
+  tab: tabProp, onTab, headerRight, searchPlaceholder, noun, codeRound, pickLabel, pickers, barExtra, defaultSort, select }: {
   code: string; color: string; title: string; subtitle: string
   kpis: { label: string; value: React.ReactNode; color?: string }[]
   // count: a fixed number instead of counting the rows · dot: a red dot (something to do)
@@ -48,6 +48,8 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   pickers?: { key: string; label: string; of: (r: any) => string }[]   // more pickers (Supplier, Type …)
   barExtra?: React.ReactNode                    // more buttons in the bar
   defaultSort?: { key: string; dir: 1 | -1 }
+  // tick boxes in front of the rows (the page keeps the ticked ids); the header box ticks every row shown
+  select?: { ids: Set<string>; onChange: (ids: Set<string>) => void; can?: (r: any) => boolean }
 }) {
   const [tabState, setTabState] = useState(defaultTab)
   const tab = tabProp ?? tabState
@@ -108,7 +110,14 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
     if (y == null) return -1          // blanks last either way
     return (x < y ? -1 : x > y ? 1 : 0) * sort!.dir
   })
-  const visible = columns.filter(c => !hiddenSet.has(c.key))
+  const SEL: RGCol = { key: '__sel', label: '', width: 36, pin: true, noFilter: true }
+  const visible = [...(select ? [SEL] : []), ...columns.filter(c => !hiddenSet.has(c.key))]
+  const canSel = (r: any) => !select?.can || select.can(r)
+  const shownSel = select ? shown.filter(canSel) : []
+  const allSel = !!select && shownSel.length > 0 && shownSel.every(r => select.ids.has(idOf(r)))
+  const someSel = !!select && shownSel.some(r => select.ids.has(idOf(r)))
+  const tickAll = () => { if (!select) return; const n = new Set(select.ids); for (const r of shownSel) { if (allSel) n.delete(idOf(r)); else n.add(idOf(r)) } select.onChange(n) }
+  const tickOne = (r: any) => { if (!select) return; const n = new Set(select.ids); const id = idOf(r); if (n.has(id)) n.delete(id); else n.add(id); select.onChange(n) }
   // pinned columns: left offsets
   const pinLeft: Record<string, number> = {}
   { let left = 0; for (const c of visible) { if (!c.pin) break; pinLeft[c.key] = left; left += prefs.widths?.[c.key] || c.width } }
@@ -155,7 +164,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
         })}
         <button className={'ord-btn' + (wrap ? ' on' : '')} onClick={() => { setWrap(!wrap); save(prefs, !wrap) }}>↵ Wrap text</button>
         <div style={{ position: 'relative' }}>
-          <button className={'ord-btn rg-colsbtn' + (colsMenu ? ' on' : '')} onClick={() => setColsMenu(v => !v)}>▦ Columns ({visible.length}/{columns.length})</button>
+          <button className={'ord-btn rg-colsbtn' + (colsMenu ? ' on' : '')} onClick={() => setColsMenu(v => !v)}>▦ Columns ({visible.length - (select ? 1 : 0)}/{columns.length})</button>
           {colsMenu && <div className="ord-colsmenu" style={{ left: 0, right: 'auto', maxHeight: '60vh', overflow: 'auto' }}>
             <div className="ord-mhead">Show columns — only for you, on this page</div>
             {columns.map(c => (
@@ -175,7 +184,10 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
           <colgroup>{visible.map(c => <col key={c.key} style={{ width: colW(c) }} />)}</colgroup>
           <thead>
             <tr className="h">
-              {visible.map(c => (
+              {visible.map(c => c.key === '__sel' ? (
+                <th key={c.key} style={{ ...pinStyle(c, true), textAlign: 'center' }} title="Tick every row shown">
+                  <input type="checkbox" checked={allSel} ref={el => { if (el) el.indeterminate = someSel && !allSel }} onChange={tickAll} disabled={!shownSel.length} style={{ width: 'auto' }} /></th>
+              ) : (
                 <th key={c.key} className={(c.key === last ? 'stkR ' : '') + (c.num ? 'num' : '')} title={c.title || c.label}
                   style={{ ...pinStyle(c, true), cursor: c.sort ? 'pointer' : undefined }} onClick={() => clickSort(c)}>{c.label}{sort?.key === c.key && c.sort ? (sort.dir === 1 ? ' ↑' : ' ↓') : ''}
                   <div className="ord-rz" onClick={e => e.stopPropagation()} onMouseDown={e => { e.preventDefault(); e.stopPropagation(); setResizing({ key: c.key, startX: e.pageX, startW: colW(c) }) }} /></th>
@@ -190,11 +202,16 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
           <tbody>
             {shown.length === 0 ? (
               <tr><td colSpan={visible.length} style={{ padding: 48, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 14 }}>{rows.length === 0 ? (emptyText || 'Nothing here yet.') : 'Nothing here — try another tab or filter.'}</td></tr>
-            ) : shown.map((r, i) => (
+            ) : shown.map((r, i) => {
+              const on = !!select && select.ids.has(idOf(r))
+              return (
               <tr key={idOf(r)} className={i % 2 ? 'odd' : ''}>
-                {visible.map(c => <td key={c.key} className={(c.key === last ? 'stkR ' : '') + (c.num ? 'num' : '')} style={{ ...pinStyle(c), ...(c.cellStyle?.(r) || {}) }}>{c.render ? c.render(r) : (r[c.key] ?? '-')}</td>)}
+                {visible.map(c => c.key === '__sel'
+                  ? <td key={c.key} style={{ ...pinStyle(c), textAlign: 'center', ...(on ? { background: '#EFF6FF' } : {}) }}>
+                      {canSel(r) && <input type="checkbox" checked={on} onChange={() => tickOne(r)} style={{ width: 'auto' }} />}</td>
+                  : <td key={c.key} className={(c.key === last ? 'stkR ' : '') + (c.num ? 'num' : '')} style={{ ...pinStyle(c), ...(c.cellStyle?.(r) || {}), ...(on ? { background: '#EFF6FF' } : {}) }}>{c.render ? c.render(r) : (r[c.key] ?? '-')}</td>)}
               </tr>
-            ))}
+            ) })}
           </tbody>
         </table>
       </div>
