@@ -60,7 +60,7 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/pending-approvals',            label: 'Pending Approvals',       group: 'Operations' },
   { path: '/splitted-orders',             label: 'Splitted Orders',         group: 'Operations' },
   { path: '/date-calculator',             label: 'Date Calculator',         group: 'Operations' },
-  { path: '/batches',                     label: 'Batch Tracking',          group: 'Operations' },
+  { path: '/batches',                     label: 'Batches — detail page · Edit = mark steps at any process', group: 'Operations' },   // the Batch Tracking list page is gone
   { path: '/batches/search',              label: 'Batch Trace',             group: 'Operations' },
   { path: '/delivery',                    label: 'Delivery Tracker',        group: 'Operations' },
   { path: '/import',                      label: 'Import Orders (Excel)',   group: 'Operations' },

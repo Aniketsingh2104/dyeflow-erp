@@ -468,7 +468,7 @@ export default function DashboardPage() {
       <div className="card">
         <div className="card-header">
           <span className="card-title">Active Batches</span>
-          <Link href="/batches"><button className="small">All Batches →</button></Link>
+          <Link href="/splitted-orders"><button className="small">All Batches →</button></Link>
         </div>
         {batches.filter(b => b.status === 'in-process').length === 0 ? (
           <div className="empty-state">No active batches at this time.</div>

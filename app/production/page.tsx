@@ -188,7 +188,7 @@ export default function ProductionPage() {
             ))}
           </div>
           <button className="small" onClick={load} disabled={loading}>{loading ? '…' : '↻ Refresh'}</button>
-          <Link href="/batches"><button className="small">All Batches →</button></Link>
+          <Link href="/splitted-orders"><button className="small">All Batches →</button></Link>
         </div>
       </div>
 
