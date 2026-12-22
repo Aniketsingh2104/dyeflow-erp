@@ -3,21 +3,18 @@
 // left. An order takes from a lot only when lot no. + party + financial year
 // match (lib/greigeMatch.ts); the rest are on Orders without Greige lot.
 import React, { useCallback, useEffect, useState } from 'react'
-import RecordGrid, { RGCol, rgBtn } from '@/components/RecordGrid'
+import RecordGrid, { RGCol } from '@/components/RecordGrid'
 import { useAutoRefresh } from '@/components/useAutoRefresh'
-import { usePageEdit } from '@/components/PageGuard'
-import { greigeApi, greigePost, RemarkModal, fmtD } from '@/components/greige/GreigeShared'
+import { greigeApi, greigePost, fmtD } from '@/components/greige/GreigeShared'
 
 const STATE: Record<string, [string, string]> = {
   unused: ['Not used yet', 'grey'], inuse: ['In use', 'run'], usedup: ['Used up', 'ok'], over: ['Over-used', 'bad'], recheck: ['Recheck', 'wait'],
 }
 
 export default function GreigeLotsPage() {
-  const { canEdit } = usePageEdit()
   const [rows, setRows] = useState<any[]>([])
   const [setup, setSetup] = useState('')
   const [toast, setToast] = useState('')
-  const [recheck, setRecheck] = useState<any>(null)
   const [pick, setPick] = useState<{ lot: any; order: any } | null>(null)
   const say = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000) }
   const load = useCallback(async () => {
@@ -56,13 +53,11 @@ export default function GreigeLotsPage() {
     { key: 'pending', label: 'Pending', width: 120, text: l => String(l.pending_kg ?? l.pending_taka ?? ''),
       render: l => <div><b style={{ color: kgCol(l.pending_kg ?? l.pending_taka) }}>{l.pending_kg != null ? `${l.pending_kg} kg` : '—'}</b>
         {l.pending_taka != null && <div className="ord-tiny">{l.pending_taka} taka{l.pending_mtr != null ? ` · ${l.pending_mtr} m` : ''}</div>}</div> },
-    { key: 'state', label: 'Status', width: 140, text: l => STATE[l.state]?.[0] || '',
+    { key: 'state', label: 'Status', width: 220, text: l => [STATE[l.state]?.[0] || '', ...(l.rechecks || []).map((r: any) => r.order_number)].join(' '),
       render: l => <div><span className={'spl-stg ' + (STATE[l.state]?.[1] || 'grey')}>{STATE[l.state]?.[0] || l.state}</span>
-        {l.state === 'recheck' && l.notes && <div className="ord-tiny">{l.notes}</div>}</div> },
-    { key: 'act', label: '', width: 110, noFilter: true, text: () => '',
-      render: l => !canEdit ? null : l.state === 'recheck'
-        ? <button className="edit-only" style={rgBtn('green')} onClick={() => confirm(`Lot ${l.lot_number}: recheck resolved?`) && post({ action: 'update_lot', id: l.id, status: 'active', notes: 'Recheck resolved' }, `Lot ${l.lot_number} back in use`)}>✓ Resolved</button>
-        : <button className="edit-only" style={rgBtn('red')} onClick={() => setRecheck(l)}>Recheck</button> },
+        {(l.rechecks || []).map((r: any) => <div key={r.order_number} className="ord-tiny" style={{ whiteSpace: 'normal' }}>
+          <a href={`/greige/recheck?q=${encodeURIComponent(r.order_number)}`} style={{ color: r.status === 'fail' ? '#B91C1C' : '#B45309', fontWeight: 700, textDecoration: 'none' }}
+            title="Open on Greige Recheck">{r.order_number} {r.status === 'fail' ? 'failed' : 'waiting'}</a>{(r.status === 'fail' ? r.result : r.reason) ? ' — ' + (r.status === 'fail' ? r.result : r.reason) : ''}</div>)}</div> },
   ]
   const years = [...new Set(rows.map(r => r.fin_year).filter(Boolean))].sort().reverse()
   const n = (s: string) => rows.filter(r => r.state === s).length
@@ -85,11 +80,8 @@ export default function GreigeLotsPage() {
         searchPlaceholder="Search lot, party, challan, order…"
         searchFields={l => [l.lot_number, l.party, l.challan_no, l.article, ...(l.used_orders || []).map((o: any) => o.order_number)]}
         onRefresh={load} toast={toast} emptyText="No Greige lots yet — they are added on the Greige Register."
-        legend="Pending = lot kg − kg of matching orders (a cancelled order takes nothing) · ⚠ 2 lots = two financial years have this lot no.; the newest is used until you pick"
+        legend="Pending = lot kg − kg of matching orders (a cancelled order takes nothing) · ⚠ 2 lots = two financial years have this lot no.; the newest is used until you pick · Recheck = a supervisor asked for a Greige recheck on an order using this lot (answer it on Greige Recheck)"
       />
-      {recheck && <RemarkModal title={`Recheck lot ${recheck.lot_number}`} info={`${recheck.party} · ${recheck.challan_no} · ${recheck.fin_year}`}
-        label="What needs checking?" okText="Mark for recheck" note="The lot shows on Greige → Greige Recheck until it is resolved."
-        onClose={() => setRecheck(null)} onSave={r => post({ action: 'update_lot', id: recheck.id, status: 'recheck', notes: r }, `Lot ${recheck.lot_number} marked for recheck`)} />}
       {pick && <PickYear lot={pick.lot} order={pick.order} onClose={() => setPick(null)}
         onSave={y => post({ action: 'pick_year', order_id: pick.order.id, year: y }, `${pick.order.order_number}: lot year ${y || 'newest'}`)} />}
     </>

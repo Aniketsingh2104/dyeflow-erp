@@ -52,15 +52,19 @@ export async function loadGreigeMatch(visible: Set<string> | null = null) {
 }
 
 /** one row per lot: what orders took and what is left */
-export function stockRows(lots: GLot[], use: Map<string, any>, byOrder: Map<string, Match>) {
+export function stockRows(lots: GLot[], use: Map<string, any>, byOrder: Map<string, Match>, rechecks: Map<string, { status: string; reason: string | null; result: string | null }> = new Map()) {
   return lots.map(l => {
-    const b = lotBalance(l, use.get(l.id))
+    // Recheck comes only from a supervisor's Greige recheck on an order that uses this lot
+    // (waiting or failed) — a lot is no longer marked by hand, so its own status is not read.
+    const b = lotBalance({ ...l, status: 'active' } as GLot, use.get(l.id))
+    const asked = b.used.orders.filter(u => rechecks.has(u.id)).map(u => ({ order_number: u.order_number, ...rechecks.get(u.id)! }))
+    if (asked.length) b.state = 'recheck'
     const orders = b.used.orders.map(u => {
       const m = byOrder.get(u.id)
       return { ...u, choices: (m?.choices || []).map(c => ({ fin_year: c.fin_year, challan_no: c.challan_no, received_date: c.received_date })), picked: !!m?.picked }
     })
     return { ...l, pending_kg: b.kg, pending_mtr: b.mtr, pending_taka: b.taka, state: b.state,
-      used_kg: Math.round(b.used.kg * 100) / 100, used_mtr: Math.round(b.used.mtr * 100) / 100, used_taka: Math.round(b.used.taka * 100) / 100, used_orders: orders }
+      used_kg: Math.round(b.used.kg * 100) / 100, used_mtr: Math.round(b.used.mtr * 100) / 100, used_taka: Math.round(b.used.taka * 100) / 100, used_orders: orders, rechecks: asked }
   })
 }
 

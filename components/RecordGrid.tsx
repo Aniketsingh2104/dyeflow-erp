@@ -55,6 +55,8 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   const tab = tabProp ?? tabState
   const setTab = (k: string) => { setTabState(k); onTab?.(k) }
   const [search, setSearch] = useState('')
+  // a link can open the page already searched: ?q=13505 (shown on the All tab when the page has one)
+  useEffect(() => { try { const q = new URLSearchParams(window.location.search).get('q'); if (q) { setSearch(q); if (tabs.some(t => t.key === 'all')) { setTabState('all'); onTab?.('all') } } } catch {} }, [])   // eslint-disable-line react-hooks/exhaustive-deps
   const [filterRow, setFilterRow] = useState(false)
   const [filters, setFilters] = useState<Record<string, string>>({})
   const [procF, setProcF] = useState('')

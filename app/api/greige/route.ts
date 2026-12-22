@@ -37,7 +37,12 @@ export async function GET(req: NextRequest) {
     const visible = await visibleOrderIds(g.user?.scope || null)
     const w = await loadGreigeMatch(visible)
     if (!w.ok) return w.setup ? NextResponse.json({ ok: true, data: [], setup: w.error }) : fail(w.error, 500)
-    if (type === 'stock') return NextResponse.json({ ok: true, data: stockRows(w.lots, w.use, w.byOrder) })
+    if (type === 'stock') {
+      // waiting / failed Greige rechecks asked by a supervisor → the lot of that order shows Recheck
+      const { data: rc } = await dbSelect<any>('order_rechecks', { kind: 'eq.greige', status: 'in.(open,fail)', limit: '3000' }, 'order_id,status,reason,result')
+      const rechecks = new Map((rc || []).map((r: any) => [String(r.order_id), { status: r.status, reason: r.reason, result: r.result }]))
+      return NextResponse.json({ ok: true, data: stockRows(w.lots, w.use, w.byOrder, rechecks) })
+    }
     return NextResponse.json({ ok: true, data: reportRows(w.orders, w.byOrder, w.notes, w.settings.checkFrom), checkFrom: w.settings.checkFrom })
   }
 
