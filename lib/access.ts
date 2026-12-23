@@ -66,7 +66,7 @@ export const POLICY: Record<string, Record<string, Rule>> = {
   'party-suggestions': { GET: 'staff', POST: { edit: ['/setup/customer-master'] } },
   orders: {
     GET: 'staff',
-    create: { edit: ['/orders', '/pending-approvals', '/import'] },
+    create: { edit: ['/orders', '/pending-approvals'] },
     update: { edit: ORDER_EDIT },
     update_planned_dates: { edit: ['/date-calculator', '/orders'] },
     assign_supervisor: { edit: ['/orders', '/supervisor', '/ai-assistant'] },

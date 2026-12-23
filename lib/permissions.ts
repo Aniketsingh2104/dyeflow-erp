@@ -62,7 +62,6 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/date-calculator',             label: 'Date Calculator',         group: 'Operations' },
   { path: '/batches',                     label: 'Batches — detail page · Edit = mark steps at any process', group: 'Operations' },   // the Batch Tracking list page is gone
   { path: '/batches/search',              label: 'Batch Trace',             group: 'Operations' },
-  { path: '/import',                      label: 'Import Orders (Excel)',   group: 'Operations' },
   { path: '/repairing-order',             label: 'Repairing Order',         group: 'Operations' },
   { path: '/machines',                    label: 'Machine Board + all machine sheets', group: 'Reports' },
   { path: '/production',                  label: 'Production Kanban',       group: 'Others' },

@@ -197,7 +197,6 @@ export default function Navigation() {
         { name: 'Splitted Orders', path: '/splitted-orders' },
         { name: 'Date Calculator', path: '/date-calculator' },
         { name: '🔍 Batch Trace', path: '/batches/search' },
-        { name: 'Import Orders (Excel)', path: '/import' },
         { name: 'Repairing Order', path: '/repairing-order' },
         { name: '🏖 Leave Requests', path: '/leave' },
       ]

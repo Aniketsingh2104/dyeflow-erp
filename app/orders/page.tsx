@@ -944,7 +944,6 @@ export default function OrdersPage() {
           ))}
         </div>
         <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
-          <button className="edit-only ord-btn" onClick={() => router.push('/import')}>📄 Import Excel</button>
           <button className="edit-only ord-btn pri" onClick={openNewModal}>+ New order</button>
         </div>
       </div>
