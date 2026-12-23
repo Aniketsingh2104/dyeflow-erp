@@ -2,9 +2,10 @@
 // Leave Requests — a user asks for leave; an approver approves it with a COVER
 // user and the pages that pass to the cover for those days (lib/leaveCover.ts).
 // The cover gets those pages on top of their own only while the leave runs.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { fetchPageList, type PageDef } from '@/lib/permissions'
-import { useAutoRefresh, RefreshStamp } from '@/components/useAutoRefresh'
+import { useAutoRefresh } from '@/components/useAutoRefresh'
+import RecordGrid, { RGCol, rgBtn } from '@/components/RecordGrid'
 
 const NEVER = ['/setup', '/leave/approve']
 const transferable = (p: string) => !NEVER.some(n => p === n || p.startsWith(n + '/'))
@@ -16,22 +17,24 @@ const dt = (iso?: string | null) => {
 }
 const days = (a: string, b: string) => Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 86400000) + 1
 const rights = (p: any) => [p?.view || p?.edit || p?.delete ? 'View' : '', p?.edit ? 'Edit' : '', p?.delete ? 'Delete' : ''].filter(Boolean).join(' + ')
+const plusDays = (ymd: string, n: number) => new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10) + n)).toISOString().slice(0, 10)
 
-const STATUS: Record<string, { bg: string; fg: string; label: string }> = {
-  pending:   { bg: '#FEF3C7', fg: '#92400E', label: '⏳ Pending' },
-  approved:  { bg: '#D1FAE5', fg: '#065F46', label: '✓ Approved' },
-  rejected:  { bg: '#FEE2E2', fg: '#991B1B', label: '✕ Rejected' },
-  cancelled: { bg: '#F3F4F6', fg: '#6B7280', label: 'Cancelled' },
+// [label, chip class]
+const STATUS: Record<string, [string, string]> = {
+  pending: ['Pending', 'wait'], approved: ['Approved', 'ok'], rejected: ['Rejected', 'bad'], cancelled: ['Cancelled', 'grey'],
 }
 
 export default function LeavePage() {
   const [data, setData] = useState<any>(null)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState<'mine' | 'approve' | 'all'>('mine')
+  const [tab, setTab] = useState('mine')
   const [pageDefs, setPageDefs] = useState<PageDef[]>([])
   const [reqOpen, setReqOpen] = useState(false)
   const [review, setReview] = useState<any>(null)
+  const [showPages, setShowPages] = useState<any>(null)
   const [busy, setBusy] = useState(false)
+  const [toast, setToast] = useState('')
+  const say = (m: string) => { setToast(m); setTimeout(() => setToast(''), 4000) }
 
   const load = useCallback(async () => {
     try {
@@ -55,41 +58,102 @@ export default function LeavePage() {
       const r = await fetch('/api/leave', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
         .then(x => x.json()).catch(() => ({ ok: false, error: 'Network error' }))
       if (!r.ok) { alert(r.error || 'Failed'); if (r.stale) load(); return false }
-      if (okMsg) alert(okMsg)
+      if (okMsg) say(okMsg)
       await load()
       return true
     } finally { setBusy(false) }
   }
 
+  // one list: an approver sees everyone's (latest 300) + their own; anyone else only their own
+  const rows: any[] = useMemo(() => {
+    if (!data) return []
+    const seen = new Set<string>(); const out: any[] = []
+    for (const l of [...(data.queue || []), ...(data.all || []), ...(data.mine || [])]) if (!seen.has(l.id)) { seen.add(l.id); out.push(l) }
+    return out.sort((a, b) => String(b.from_date).localeCompare(String(a.from_date)))
+  }, [data])
+
   if (error && !data) return <div className="content"><div className="card" style={{ padding: 24, color: '#991B1B' }}>⚠ {error}</div></div>
   if (!data) return <div className="content" style={{ textAlign: 'center', padding: 60, color: 'var(--text-tertiary)' }}>Loading…</div>
+  const me = data.me; const today: string = data.today
+  const userName = (id: string) => data.users.find((u: any) => u.id === id)?.username || '—'
+  const isNow = (l: any) => l.status === 'approved' && l.from_date <= today && l.to_date >= today
+  const isUpcoming = (l: any) => l.status === 'approved' && l.from_date > today
+  const isHistory = (l: any) => (l.status === 'approved' && l.to_date < today) || l.status === 'rejected' || l.status === 'cancelled'
+  const mineRow = (l: any) => l.user_id === me.id
+  const nil = <span className="ord-nil">—</span>
 
-  const me = data.me
-  const rows: any[] = tab === 'mine' ? data.mine : tab === 'approve' ? data.queue : data.all
   const actionsFor = (l: any) => {
     const out: React.ReactElement[] = []
-    const own = l.user_id === me.id
-    if (tab === 'approve' && l.status === 'pending' && (!own || me.isAdmin))
-      out.push(<button key="r" className="small primary" disabled={busy} onClick={() => setReview(l)}>Review</button>)
+    const own = mineRow(l)
+    const inQueue = (data.queue || []).find((x: any) => x.id === l.id)   // the queue row carries the requester's pages
+    if (l.status === 'pending' && inQueue && me.isApprover && (!own || me.isAdmin))
+      out.push(<button key="r" style={rgBtn('green')} disabled={busy} onClick={() => setReview(inQueue)}>Review</button>)
     if (l.status === 'pending' && (own || me.isApprover))
-      out.push(<button key="c" className="small" disabled={busy} onClick={() => confirm(`Cancel leave ${dmy(l.from_date)} – ${dmy(l.to_date)} for ${l.username}?`) && post({ action: 'cancel', id: l.id })}>Cancel</button>)
-    if (l.status === 'approved' && me.isApprover && l.from_date > data.today)
-      out.push(<button key="c2" className="small" disabled={busy} onClick={() => confirm(`Cancel the approved leave of ${l.username} (${dmy(l.from_date)} – ${dmy(l.to_date)})? The cover will not start.`) && post({ action: 'cancel', id: l.id })}>Cancel</button>)
-    if (l.status === 'approved' && me.isApprover && l.from_date <= data.today && l.to_date >= data.today)
-      out.push(<button key="e" className="small" disabled={busy} onClick={() => confirm(`${l.username} is back today? The cover by ${l.cover_username} ends today.`) && post({ action: 'end_today', id: l.id })}>End leave today</button>)
+      out.push(<button key="c" style={rgBtn('red')} disabled={busy} onClick={() => confirm(`Cancel leave ${dmy(l.from_date)} – ${dmy(l.to_date)} for ${l.username}?`) && post({ action: 'cancel', id: l.id }, `Leave of ${l.username} cancelled`)}>Cancel</button>)
+    if (isUpcoming(l) && me.isApprover)
+      out.push(<button key="c2" style={rgBtn('red')} disabled={busy} onClick={() => confirm(`Cancel the approved leave of ${l.username} (${dmy(l.from_date)} – ${dmy(l.to_date)})? The cover will not start.`) && post({ action: 'cancel', id: l.id }, `Leave of ${l.username} cancelled`)}>Cancel leave</button>)
+    if (isNow(l) && me.isApprover)
+      out.push(<button key="e" style={rgBtn('red')} disabled={busy} onClick={() => confirm(`${l.username} is back today? The cover by ${l.cover_username} ends today.`) && post({ action: 'end_today', id: l.id }, `${l.username} is back — the cover ends today`)}>End today</button>)
     return out
   }
 
-  return (
-    <div className="content" style={{ padding: '12px 16px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
-        <span style={{ fontSize: 17, fontWeight: 800 }}>🏖 Leave Requests</span>
-        <span style={{ flex: 1 }} />
-        <RefreshStamp />
-        <button className="small" onClick={load}>⟳ Refresh</button>
-        <button className="small primary" onClick={() => setReqOpen(true)}>+ Request Leave</button>
-      </div>
+  const cols: RGCol[] = [
+    { key: 'username', label: 'Employee', width: 130, pin: true, sort: l => l.username || '', text: l => l.username || '',
+      render: l => <div><b>{l.username}</b>{l.requested_by && l.requested_by !== l.username && <div className="ord-tiny">asked by {l.requested_by}</div>}</div> },
+    { key: 'from', label: 'From', width: 96, sort: l => l.from_date, text: l => dmy(l.from_date), render: l => dmy(l.from_date) },
+    { key: 'to', label: 'To', width: 96, sort: l => l.to_date, text: l => dmy(l.to_date), render: l => dmy(l.to_date) },
+    { key: 'days', label: 'Days', width: 60, num: true, sort: l => days(l.from_date, l.to_date), text: l => String(days(l.from_date, l.to_date)), render: l => days(l.from_date, l.to_date) },
+    { key: 'reason', label: 'Reason', width: 240, text: l => l.reason || '', render: l => l.reason || nil },
+    { key: 'cover', label: 'Cover', width: 150, sort: l => l.cover_username || '', text: l => l.cover_username || (l.suggested_cover_id ? userName(l.suggested_cover_id) : ''),
+      render: l => l.cover_username ? <b>{l.cover_username}</b> : l.status === 'pending' && l.suggested_cover_id ? <span className="ord-tiny">suggested: {userName(l.suggested_cover_id)}</span> : nil },
+    { key: 'pages', label: 'Pages to cover', width: 116, num: true, noFilter: true, sort: l => Object.keys(l.pages || {}).length,
+      render: l => { const n = Object.keys(l.pages || {}).length
+        return n ? <a style={{ color: 'var(--accent)', fontWeight: 600, cursor: 'pointer' }} title="See the pages" onClick={() => setShowPages(l)}>{n} page{n === 1 ? '' : 's'}</a> : nil } },
+    { key: 'status', label: 'Status', width: 150, sort: l => l.status, text: l => (STATUS[l.status]?.[0] || l.status) + (isNow(l) ? ' on leave now' : ''),
+      render: l => <div><span className={'spl-stg ' + (STATUS[l.status]?.[1] || 'grey')}>{STATUS[l.status]?.[0] || l.status}</span>
+        {isNow(l) && <div className="ord-tiny" style={{ color: '#047857', fontWeight: 700 }}>on leave now</div>}
+        {isUpcoming(l) && <div className="ord-tiny">starts in {days(today, l.from_date) - 1} day{days(today, l.from_date) - 1 === 1 ? '' : 's'}</div>}</div> },
+    { key: 'decided', label: 'Decided', width: 220, text: l => [l.decided_by, l.cancelled_by, l.decision_note].filter(Boolean).join(' '),
+      render: l => !(l.decided_by || l.cancelled_by) ? nil : <div style={{ whiteSpace: 'normal' }}>
+        {l.decided_by ? <>{l.decided_by} · {dt(l.decided_at)}</> : null}
+        {l.cancelled_by && <div className={l.decided_by ? 'ord-tiny' : undefined}>cancelled by {l.cancelled_by} · {dt(l.cancelled_at)}</div>}
+        {l.decision_note && <div className="ord-tiny">“{l.decision_note}”</div>}</div> },
+    { key: 'asked', label: 'Asked on', width: 130, hidden: true, sort: l => l.created_at, text: l => dt(l.created_at), render: l => dt(l.created_at) || nil },
+    { key: 'act', label: 'Actions', width: 190, noFilter: true, render: l => <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{actionsFor(l)}</span> },
+  ]
 
+  const q = (data.queue || []).length
+  const tabs = [
+    { key: 'mine', label: 'My requests', match: mineRow },
+    ...(me.isApprover ? [
+      { key: 'approve', label: 'To approve', match: (l: any) => l.status === 'pending', dot: q > 0 },
+      { key: 'now', label: 'On leave now', match: isNow },
+      { key: 'upcoming', label: 'Upcoming', match: isUpcoming },
+      { key: 'history', label: 'History', match: isHistory },
+      { key: 'all', label: 'All', match: () => true },
+    ] : []),
+  ]
+  const cur = tabs.find(t => t.key === tab) || tabs[0]
+  const soon = rows.filter(l => isUpcoming(l) && l.from_date <= plusDays(today, 7)).length
+  const myPending = rows.filter(l => mineRow(l) && l.status === 'pending').length
+  const myNext = rows.filter(l => mineRow(l) && isUpcoming(l)).map(l => l.from_date).sort()[0]
+
+  const exportExcel = async (list: any[]) => {
+    const XLSX = await import('xlsx')
+    const ws = XLSX.utils.json_to_sheet(list.map(l => ({ Employee: l.username, 'Asked by': l.requested_by || '', From: dmy(l.from_date), To: dmy(l.to_date), Days: days(l.from_date, l.to_date),
+      Reason: l.reason || '', Cover: l.cover_username || '', Pages: Object.keys(l.pages || {}).length, Status: STATUS[l.status]?.[0] || l.status,
+      'Decided by': l.decided_by || '', 'Decided on': dt(l.decided_at), Note: l.decision_note || '', 'Cancelled by': l.cancelled_by || '', 'Cancelled on': dt(l.cancelled_at), 'Asked on': dt(l.created_at) })))
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Leave'); XLSX.writeFile(wb, 'leave-requests.xlsx')
+  }
+
+  // the pages of one leave, by group
+  const pageGroups = (l: any) => { const g = new Map<string, { label: string; perm: any }[]>()
+    for (const [path, perm] of Object.entries(l.pages || {})) { const [grp, ...rest] = labelOf(path).split(' · '); const name = rest.join(' · ') || grp
+      const k = rest.length ? grp : 'Other'; g.set(k, [...(g.get(k) || []), { label: name, perm }]) }
+    return [...g.entries()] }
+
+  return (
+    <div className="content" style={{ padding: '16px 20px' }}>
       {/* today */}
       {(data.coveringToday?.length > 0 || data.onLeaveToday?.length > 0) && (
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
@@ -100,79 +164,57 @@ export default function LeavePage() {
             </div>
           ))}
           {data.onLeaveToday?.length > 0 && (
-            <div style={{ flex: '1 1 320px', background: 'var(--bg-secondary)', border: '1px solid var(--border-light)', borderRadius: 10, padding: '10px 14px', fontSize: 13 }}>
+            <div style={{ flex: '1 1 320px', background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 10, padding: '10px 14px', fontSize: 13 }}>
               <div style={{ fontWeight: 700, marginBottom: 4 }}>On leave today</div>
               {data.onLeaveToday.map((l: any) => (
-                <div key={l.id} style={{ fontSize: 12 }}>🏖 <strong>{l.username}</strong> till {dmy(l.to_date)} · covered by <strong>{l.cover_username || '—'}</strong></div>
+                <div key={l.id} style={{ fontSize: 12 }}><strong>{l.username}</strong> till {dmy(l.to_date)} · covered by <strong>{l.cover_username || '—'}</strong></div>
               ))}
             </div>
           )}
         </div>
       )}
+      <RecordGrid code="LV" color="#0369A1" title="Leave Requests"
+        subtitle="Ask for leave · an approver picks the cover and the pages that pass to the cover for those days"
+        kpis={me.isApprover
+          ? [{ label: 'To approve', value: q, color: q ? '#B45309' : undefined }, { label: 'On leave today', value: (data.onLeaveToday || []).length },
+             { label: 'Starting in 7 days', value: soon }, { label: 'My pending', value: myPending, color: myPending ? '#B45309' : undefined }]
+          : [{ label: 'My pending', value: myPending, color: myPending ? '#B45309' : undefined }, { label: 'My next leave', value: myNext ? dmy(myNext) : '—' },
+             { label: 'On leave today', value: (data.onLeaveToday || []).length }]}
+        tabs={tabs} defaultTab="mine" tab={tab} onTab={setTab}
+        rows={rows} columns={cols} idOf={l => l.id} prefPage="leave-requests" noun="request"
+        pickers={me.isApprover ? [{ key: 'emp', label: 'Employee', of: (l: any) => l.username }, { key: 'cover', label: 'Cover', of: (l: any) => l.cover_username }] : undefined}
+        barExtra={me.isApprover ? <button className="ord-btn" onClick={() => exportExcel(rows.filter(cur.match))}>⬇ Excel</button> : undefined}
+        headerRight={<button style={{ ...rgBtn('green'), padding: '7px 14px', fontSize: 13 }} onClick={() => setReqOpen(true)}>+ Request Leave</button>}
+        searchPlaceholder="Search employee, reason, cover, note…"
+        searchFields={l => [l.username, l.reason, l.cover_username, l.requested_by, l.decided_by, l.decision_note, dmy(l.from_date), dmy(l.to_date)]}
+        onRefresh={load} toast={toast}
+        legend={<>On the leave days the cover gets the ticked pages in the menu on top of their own, and loses them when the leave ends · Setup pages never pass to a cover · History = leaves that are over, rejected or cancelled</>}
+        emptyText={tab === 'mine' ? 'No leave requests yet — use “+ Request Leave”.' : tab === 'approve' ? 'Nothing waiting for approval.' : 'No leave requests here.'} />
 
-      {/* tabs */}
-      <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-        {([['mine', `My requests (${data.mine.length})`], ...(me.isApprover ? [['approve', `To approve (${data.queue.length})`], ['all', 'All']] : [])] as [typeof tab, string][]).map(([k, l]) => (
-          <button key={k} className="small" onClick={() => setTab(k)}
-            style={{ background: tab === k ? 'var(--accent)' : undefined, color: tab === k ? '#fff' : undefined, borderColor: tab === k ? 'var(--accent)' : undefined, fontWeight: tab === k ? 700 : 500 }}>{l}</button>
-        ))}
-      </div>
-
-      <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
-        {rows.length === 0 ? (
-          <div style={{ padding: 30, textAlign: 'center', color: 'var(--text-tertiary)' }}>
-            {tab === 'mine' ? 'No leave requests yet — use "+ Request Leave".' : tab === 'approve' ? '✓ Nothing waiting for approval.' : 'No leave requests.'}
+      {showPages && (
+        <div className="modal-overlay" onClick={() => setShowPages(null)}>
+          <div className="modal" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
+            <div className="modal-header"><span className="modal-title">Pages to cover — {showPages.username}</span><button className="small" onClick={() => setShowPages(null)}>✕</button></div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
+              {dmy(showPages.from_date)} – {dmy(showPages.to_date)} · cover: <b>{showPages.cover_username || '—'}</b> · {Object.keys(showPages.pages || {}).length} pages
+            </div>
+            <div style={{ maxHeight: 380, overflowY: 'auto', border: '1px solid var(--border-light)', borderRadius: 8, padding: '6px 10px' }}>
+              {pageGroups(showPages).map(([grp, list]) => (
+                <div key={grp} style={{ marginBottom: 8 }}>
+                  <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em', margin: '6px 0 2px' }}>{grp} · {list.length}</div>
+                  {list.map((p, i) => <div key={i} style={{ display: 'flex', fontSize: 12, padding: '2px 0' }}><span style={{ flex: 1 }}>{p.label}</span><span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>{rights(p.perm)}</span></div>)}
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}><button onClick={() => setShowPages(null)}>Close</button></div>
           </div>
-        ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-            <thead>
-              <tr style={{ background: 'var(--bg-secondary)' }}>
-                {['Employee', 'From', 'To', 'Days', 'Reason', 'Cover', 'Pages', 'Status', 'Decided', 'Actions'].map(h => (
-                  <th key={h} style={{ textAlign: 'left', padding: '8px 10px', fontSize: 10, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', whiteSpace: 'nowrap', borderBottom: '1px solid var(--border-light)' }}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map(l => {
-                const st = STATUS[l.status] || STATUS.pending
-                const live = l.status === 'approved' && l.from_date <= data.today && l.to_date >= data.today
-                const pages = Object.keys(l.pages || {})
-                return (
-                  <tr key={l.id} style={{ borderBottom: '1px solid var(--border-light)', background: live ? '#F0FDF4' : undefined }}>
-                    <td style={{ padding: '8px 10px', fontWeight: 700, whiteSpace: 'nowrap' }}>{l.username}
-                      {l.requested_by && l.requested_by !== l.username && <div style={{ fontSize: 10, fontWeight: 500, color: 'var(--text-tertiary)' }}>asked by {l.requested_by}</div>}
-                    </td>
-                    <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>{dmy(l.from_date)}</td>
-                    <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>{dmy(l.to_date)}</td>
-                    <td style={{ padding: '8px 10px' }}>{days(l.from_date, l.to_date)}</td>
-                    <td style={{ padding: '8px 10px', maxWidth: 240 }}>{l.reason}</td>
-                    <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>{l.cover_username || (l.status === 'pending' && l.suggested_cover_id
-                      ? <span style={{ color: 'var(--text-tertiary)' }}>suggested: {data.users.find((u: any) => u.id === l.suggested_cover_id)?.username || '—'}</span> : '—')}</td>
-                    <td style={{ padding: '8px 10px', maxWidth: 260 }} title={pages.map(labelOf).join('\n')}>
-                      {pages.length ? <span>{pages.length} page{pages.length === 1 ? '' : 's'} <span style={{ color: 'var(--text-tertiary)' }}>· {pages.slice(0, 2).map(p => labelOf(p).split(' · ').pop()).join(', ')}{pages.length > 2 ? '…' : ''}</span></span> : '—'}
-                    </td>
-                    <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
-                      <span style={{ background: st.bg, color: st.fg, padding: '2px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700 }}>{st.label}</span>
-                      {live && <div style={{ fontSize: 10, fontWeight: 700, color: '#065F46', marginTop: 2 }}>on leave now</div>}
-                    </td>
-                    <td style={{ padding: '8px 10px', fontSize: 11, color: 'var(--text-secondary)', maxWidth: 220 }}>
-                      {l.decided_by ? <>{l.decided_by} · {dt(l.decided_at)}</> : l.cancelled_by ? <>cancelled by {l.cancelled_by} · {dt(l.cancelled_at)}</> : '—'}
-                      {l.decision_note && <div style={{ color: 'var(--text-tertiary)' }}>“{l.decision_note}”</div>}
-                    </td>
-                    <td style={{ padding: '8px 10px' }}><div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>{actionsFor(l)}</div></td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
-
+        </div>
+      )}
       {reqOpen && <RequestModal data={data} busy={busy} onClose={() => setReqOpen(false)}
-        onSave={async b => { if (await post({ action: 'request', ...b }, '✓ Leave requested — waiting for approval.')) setReqOpen(false) }} />}
+        onSave={async b => { if (await post({ action: 'request', ...b }, 'Leave requested — waiting for approval')) setReqOpen(false) }} />}
       {review && <ReviewModal leave={review} data={data} pageDefs={pageDefs} labelOf={labelOf} busy={busy} onClose={() => setReview(null)}
-        onApprove={async b => { if (await post({ action: 'approve', id: review.id, ...b }, `✓ Approved — ${review.username}'s pages go to the cover for ${dmy(review.from_date)} – ${dmy(review.to_date)}.`)) setReview(null) }}
-        onReject={async note => { if (await post({ action: 'reject', id: review.id, note })) setReview(null) }} />}
+        onApprove={async b => { if (await post({ action: 'approve', id: review.id, ...b }, `Approved — ${review.username}'s pages go to the cover for ${dmy(review.from_date)} – ${dmy(review.to_date)}`)) setReview(null) }}
+        onReject={async note => { if (await post({ action: 'reject', id: review.id, note }, `Leave of ${review.username} rejected`)) setReview(null) }} />}
     </div>
   )
 }
