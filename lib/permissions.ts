@@ -64,7 +64,6 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/batches/search',              label: 'Batch Trace',             group: 'Operations' },
   { path: '/repairing-order',             label: 'Repairing Order',         group: 'Operations' },
   { path: '/machines',                    label: 'Machine Board + all machine sheets', group: 'Reports' },
-  { path: '/timeline',                    label: 'Order Timeline',          group: 'Others' },
   { path: '/shifts',                      label: 'Shift Management',        group: 'Others' },
   { path: '/faulty',                      label: 'Faulty Records',          group: 'Faulty & FOB' },
   { path: '/fob',                         label: 'FOB Records',             group: 'Faulty & FOB' },

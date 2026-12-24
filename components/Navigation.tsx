@@ -204,7 +204,6 @@ export default function Navigation() {
     {
       label: 'Others',
       items: [
-        { name: '📅 Order Timeline', path: '/timeline' },
         { name: '⏰ Shift Management', path: '/shifts' },
       ]
     },

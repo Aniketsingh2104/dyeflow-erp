@@ -212,8 +212,8 @@ const SHORTCUTS = [
   { key: 'G D',  desc: 'Go to Dashboard',                  category: 'Go to…' },
   { key: 'G R',  desc: 'Go to Reports',                    category: 'Go to…' },
   { key: 'G A',  desc: 'Go to AI Assistant',               category: 'Go to…' },
-  { key: 'G P',  desc: 'Go to Production Kanban',          category: 'Go to…' },
-  { key: 'G T',  desc: 'Go to Timeline',                   category: 'Go to…' },
+  { key: 'G P',  desc: 'Go to FMS Overview',          category: 'Go to…' },
+  { key: 'G T',  desc: 'Go to Splitted Orders',                  category: 'Go to…' },
   { key: 'G S',  desc: 'Go to Setup',                      category: 'Go to…' },
 ] as const
 
@@ -280,7 +280,7 @@ export function KeyboardShortcuts() {
         if (gTimer.current) clearTimeout(gTimer.current)
         const routes: Record<string, string> = {
           o: '/orders', d: '/', r: '/reports', a: '/ai-assistant',
-          p: '/fms', t: '/timeline', s: '/setup',
+          p: '/fms', t: '/splitted-orders', s: '/setup',
         }
         const dest = routes[key.toLowerCase()]
         if (dest) { e.preventDefault(); window.location.href = dest }
