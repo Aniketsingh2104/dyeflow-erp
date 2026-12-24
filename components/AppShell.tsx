@@ -280,7 +280,7 @@ export function KeyboardShortcuts() {
         if (gTimer.current) clearTimeout(gTimer.current)
         const routes: Record<string, string> = {
           o: '/orders', d: '/', r: '/reports', a: '/ai-assistant',
-          p: '/production', t: '/timeline', s: '/setup',
+          p: '/fms', t: '/timeline', s: '/setup',
         }
         const dest = routes[key.toLowerCase()]
         if (dest) { e.preventDefault(); window.location.href = dest }
