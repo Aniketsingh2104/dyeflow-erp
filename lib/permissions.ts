@@ -94,7 +94,6 @@ export const STATIC_PAGES: PageDef[] = [
   { path: '/lab/edit-requests',           label: 'Lab — edit / cancel requests (before FMS)', group: 'Lab' },
   { path: '/inventory/colour-store-ims',  label: 'Colour Store IMS (Edit = upload daily stock)', group: 'Inventory' },
   { path: '/reports',                     label: 'Reports',                 group: 'Reports' },
-  { path: '/report-agent',                label: 'Report Agent',            group: 'Reports' },
   { path: '/audit-log',                   label: 'Audit Log',               group: 'Reports' },
   { path: '/ai-assistant',                label: 'AI Assistant',            group: 'AI' },
   { path: '/supervisor',                  label: 'All supervisor sheets',   group: 'Supervisors' },   // every /supervisor/<id> page (the old Supervisors Overview page is gone)

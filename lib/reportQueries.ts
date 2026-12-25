@@ -3,8 +3,10 @@
 // Pre-written, verified query functions for every report type.
 // The AI picks the right function + parameters instead of writing raw code.
 //
-// PHASE 10: All functions now accept an injected `db` snapshot from Supabase
-// instead of calling localStorage directly. getDb() is kept as a fallback.
+// Each function gets the snapshot from /api/snapshot (lib/snapshotBuild.ts).
+// Rules: done and cancelled orders are not pending · dispatch date = the Date
+// Calculator's Final Dispatch · machine = the batch's own machine.
+// REPORT_LIST (bottom) is the list the AI Assistant page shows as buttons.
 // ─────────────────────────────────────────────────────────────────────────────
 import { daysUntil as daysUntilIST } from '@/lib/istDate'
 
@@ -78,6 +80,10 @@ function getAllBatches(db: DbSnapshot): any[] {
 }
 
 const now = () => new Date().toISOString()
+/** the order's dispatch date: the Date Calculator's Final Dispatch (lib/snapshotBuild.ts) */
+const disp = (o: any): string => o?.dispatchDate || (o?.plannedDates || {})['FinalDispatch'] || (o?.plannedDates || {})['Dispatch'] || ''
+/** done or cancelled — not pending work */
+const closed = (o: any) => o?.status === 'done' || o?.status === 'cancelled'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // QUERY LIBRARY
@@ -92,15 +98,15 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
   batchesAtProcess: ({ processCode, processName }, db = getLocalDb()) => {
     const batches = getAllBatches(db)
     const found = batches.filter(b =>
-      b.fmsCurrentProcess === processCode && !b.fmsDone && b._order.status !== 'done'
+      b.fmsCurrentProcess === processCode && !b.fmsDone && !closed(b._order)
     )
     const rows = found.map(b => {
       const o = b._order
       const enteredAt = (b.fmsEnterAt || {})[processCode] || ''
-      const plannedDate = (o.plannedDates || {})[processCode] || (o.plannedDates || {})['Dispatch'] || ''
+      const plannedDate = (o.plannedDates || {})[processCode] || disp(o)
       return [
         b.batchId || '-', b.subProdNo || '-', o.orderNumber || '-', o.party || '-', o.article || '-',
-        o.color || '-', String(b.kg || '-'), o.supervisor || '-', o.machine || '-',
+        o.color || '-', String(b.kg || '-'), o.supervisor || '-', b.machine || o.machine || '-',
         fmtDate(plannedDate), enteredAt ? daysSince(enteredAt) + ' days' : '-',
       ]
     })
@@ -117,7 +123,7 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
   batchesStuckAtProcess: ({ processCode, processName, days }, db = getLocalDb()) => {
     const batches = getAllBatches(db)
     const found = batches.filter(b => {
-      if (b.fmsCurrentProcess !== processCode || b.fmsDone || b._order.status === 'done') return false
+      if (b.fmsCurrentProcess !== processCode || b.fmsDone || closed(b._order)) return false
       const enteredAt = (b.fmsEnterAt || {})[processCode] || ''
       return enteredAt ? daysSince(enteredAt) > days : false
     }).sort((a, b) => daysSince((b.fmsEnterAt || {})[processCode] || '') - daysSince((a.fmsEnterAt || {})[processCode] || ''))
@@ -216,17 +222,17 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
   ordersDueInDays: ({ days }, db = getLocalDb()) => {
     const orders = (db.orders || [])
       .filter((o: any) => {
-        if (o.status === 'done') return false
-        const d = (o.plannedDates || {})['Dispatch'] || ''
+        if (closed(o) || o.status === 'hold') return false
+        const d = disp(o)
         const du = daysUntil(d)
         return d && du >= 0 && du <= days
       })
-      .sort((a: any, b: any) => daysUntil((a.plannedDates || {})['Dispatch'] || '') - daysUntil((b.plannedDates || {})['Dispatch'] || ''))
+      .sort((a: any, b: any) => daysUntil(disp(a)) - daysUntil(disp(b)))
     const rows = orders.map((o: any) => [
       o.orderNumber || '-', o.party || '-', o.article || '-', o.color || '-',
       String(o.qtyKg || '-'), o.status || '-', o.supervisor || '-', o.machine || '-',
-      fmtDate((o.plannedDates || {})['Dispatch'] || ''),
-      daysUntil((o.plannedDates || {})['Dispatch'] || '') + ' days',
+      fmtDate(disp(o)),
+      daysUntil(disp(o)) + ' days',
     ])
     return {
       title: `Orders Due in Next ${days} Days`,
@@ -239,10 +245,10 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
   // ── 8. Overdue orders ─────────────────────────────────────────────────────
   overdueOrders: ({ groupBy }, db = getLocalDb()) => {
     const orders = (db.orders || []).filter((o: any) => {
-      if (['done', 'new'].includes(o.status)) return false
-      const d = (o.plannedDates || {})['Dispatch'] || ''
+      if (closed(o)) return false
+      const d = disp(o)
       return d && daysUntil(d) < 0
-    }).sort((a: any, b: any) => daysUntil((a.plannedDates || {})['Dispatch'] || '') - daysUntil((b.plannedDates || {})['Dispatch'] || ''))
+    }).sort((a: any, b: any) => daysUntil(disp(a)) - daysUntil(disp(b)))
 
     if (groupBy) {
       const groups: Record<string, number> = {}
@@ -259,8 +265,8 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
     const rows = orders.map((o: any) => [
       o.orderNumber || '-', o.party || '-', o.article || '-', o.color || '-',
       String(o.qtyKg || '-'), o.status || '-', o.supervisor || '-', o.machine || '-',
-      fmtDate((o.plannedDates || {})['Dispatch'] || ''),
-      Math.abs(daysUntil((o.plannedDates || {})['Dispatch'] || '')) + ' days overdue',
+      fmtDate(disp(o)),
+      Math.abs(daysUntil(disp(o))) + ' days overdue',
     ])
     return {
       title: 'Overdue Orders',
@@ -290,10 +296,10 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
   machineWiseBatches: (_p, db = getLocalDb()) => {
     const machineMap: Record<string, { count: number; kg: number; orders: Set<string> }> = {}
     for (const order of (db.orders || [])) {
-      if (order.status === 'done') continue
-      const machineName = order.machine || 'Unassigned'
+      if (closed(order)) continue
       for (const batch of (order.splits || [])) {
         if (batch.fmsDone) continue
+        const machineName = batch.machine || order.machine || 'No machine yet'   // the batch's own machine
         if (!machineMap[machineName]) machineMap[machineName] = { count: 0, kg: 0, orders: new Set() }
         machineMap[machineName].count++
         machineMap[machineName].kg += parseFloat(batch.kg) || 0
@@ -317,12 +323,12 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
   supervisorWiseOrders: (_p, db = getLocalDb()) => {
     const supMap: Record<string, { inbox: number; active: number; overdue: number }> = {}
     for (const o of (db.orders || [])) {
-      if (o.status === 'done') continue
-      const sup = o.supervisor || 'Unassigned'
+      if (closed(o)) continue
+      const sup = o.supervisor || 'No supervisor'
       if (!supMap[sup]) supMap[sup] = { inbox: 0, active: 0, overdue: 0 }
-      if (o.status === 'assigned') supMap[sup].inbox++
+      if (['new', 'pending', 'assigned', 'hold'].includes(o.status)) supMap[sup].inbox++
       if (['splitting', 'in-process'].includes(o.status)) supMap[sup].active++
-      const d = (o.plannedDates || {})['Dispatch'] || ''
+      const d = disp(o)
       if (d && daysUntil(d) < 0) supMap[sup].overdue++
     }
     const rows = Object.entries(supMap)
@@ -330,7 +336,7 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
       .map(([name, data]) => [name, data.inbox, data.active, data.overdue, data.inbox + data.active])
     return {
       title: 'Supervisor Wise Pending Orders',
-      columns: ['Supervisor', 'Inbox', 'Active', 'Overdue', 'Total Pending'],
+      columns: ['Supervisor', 'Waiting', 'Running', 'Overdue', 'Total Pending'],
       rows, summary: `${rows.length} supervisor(s) with pending work`,
       totalRows: rows.length, generatedAt: now(),
     }
@@ -340,12 +346,12 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
   partyWiseOrders: (_p, db = getLocalDb()) => {
     const partyMap: Record<string, { count: number; kg: number; overdue: number }> = {}
     for (const o of (db.orders || [])) {
-      if (o.status === 'done') continue
+      if (closed(o)) continue
       const party = o.party || 'Unknown'
       if (!partyMap[party]) partyMap[party] = { count: 0, kg: 0, overdue: 0 }
       partyMap[party].count++
       partyMap[party].kg += parseFloat(o.qtyKg) || 0
-      const d = (o.plannedDates || {})['Dispatch'] || ''
+      const d = disp(o)
       if (d && daysUntil(d) < 0) partyMap[party].overdue++
     }
     const rows = Object.entries(partyMap).sort((a, b) => b[1].count - a[1].count)
@@ -362,7 +368,7 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
   batchesByProcess: (_p, db = getLocalDb()) => {
     const procMap: Record<string, number> = {}
     for (const b of getAllBatches(db)) {
-      if (b.fmsDone || b._order.status === 'done') continue
+      if (b.fmsDone || closed(b._order)) continue
       const proc = b.fmsCurrentProcess || 'Not Started'
       procMap[proc] = (procMap[proc] || 0) + 1
     }
@@ -397,8 +403,8 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
   // ── 15. Orders without planned dates ──────────────────────────────────────
   ordersNoPlanDate: (_p, db = getLocalDb()) => {
     const orders = (db.orders || []).filter((o: any) => {
-      if (o.status === 'done') return false
-      return !((o.plannedDates || {})['Dispatch'])
+      if (closed(o)) return false
+      return !disp(o)
     })
     const rows = orders.map((o: any) => [
       o.orderNumber || '-', o.party || '-', o.article || '-', o.color || '-',
@@ -425,7 +431,7 @@ export const QUERY_LIBRARY: Record<string, QueryFn> = {
         rows.push([
           o.orderNumber, o.party, o.article, o.color, b.batchId || '-', b.subProdNo || '-',
           String(b.kg || '-'), b.fmsCurrentProcess || '-',
-          b.fmsDone ? 'Done' : 'Active', fmtDate((o.plannedDates || {})['Dispatch'] || ''),
+          b.fmsDone ? 'Done' : 'Active', fmtDate(disp(o)),
         ])
       }
     }
@@ -491,3 +497,25 @@ AVAILABLE QUERIES (use one of these function names + params):
 16. batchesForParty({partyName})
     → All batches for orders matching a party name or order number
 `
+
+// ── The lists as the AI Assistant page shows them (click to run, no AI needed) ──
+export type ParamKind = 'process' | 'days' | 'party' | 'fobType' | 'groupBy'
+export interface ReportDef { fn: string; group: 'Batches' | 'Orders' | 'FOB and Faulty'; label: string; hint: string; params?: { key: string; kind: ParamKind; label: string; def?: any; optional?: boolean }[] }
+export const REPORT_LIST: ReportDef[] = [
+  { fn: 'batchesByProcess', group: 'Batches', label: 'Batches at each process', hint: 'how many running batches each process has' },
+  { fn: 'batchesAtProcess', group: 'Batches', label: 'Batches at a process', hint: 'every running batch at one process', params: [{ key: 'processCode', kind: 'process', label: 'Process' }] },
+  { fn: 'batchesStuckAtProcess', group: 'Batches', label: 'Batches stuck at a process', hint: 'at one process for more than N days', params: [{ key: 'processCode', kind: 'process', label: 'Process' }, { key: 'days', kind: 'days', label: 'More than (days)', def: 2 }] },
+  { fn: 'machineWiseBatches', group: 'Batches', label: 'Batches on each machine', hint: 'running batches and kg per machine' },
+  { fn: 'batchesForParty', group: 'Batches', label: 'Batches of a party or order', hint: 'all batches for a party name or order number', params: [{ key: 'partyName', kind: 'party', label: 'Party or order no.' }] },
+  { fn: 'ordersDueInDays', group: 'Orders', label: 'Orders due soon', hint: 'dispatch date within the next N days', params: [{ key: 'days', kind: 'days', label: 'Within (days)', def: 7 }] },
+  { fn: 'overdueOrders', group: 'Orders', label: 'Overdue orders', hint: 'dispatch date has passed', params: [{ key: 'groupBy', kind: 'groupBy', label: 'Count by', optional: true }] },
+  { fn: 'ordersNoPlanDate', group: 'Orders', label: 'Orders without a dispatch date', hint: 'not planned by the Date Calculator yet' },
+  { fn: 'ordersOnHold', group: 'Orders', label: 'Orders on hold', hint: 'with the hold reason' },
+  { fn: 'supervisorWiseOrders', group: 'Orders', label: 'Pending orders by supervisor', hint: 'waiting, running and overdue per supervisor' },
+  { fn: 'partyWiseOrders', group: 'Orders', label: 'Pending orders by party', hint: 'orders, kg and overdue per party' },
+  { fn: 'fobAllOpen', group: 'FOB and Faulty', label: 'Open FOB', hint: 'not approved yet', params: [{ key: 'type', kind: 'fobType', label: 'Type', optional: true }] },
+  { fn: 'fobNotSent', group: 'FOB and Faulty', label: 'FOB not sent yet', hint: 'raised but the sample is not sent' },
+  { fn: 'fobPendingApproval', group: 'FOB and Faulty', label: 'FOB waiting for approval', hint: 'optionally waiting at least N days', params: [{ key: 'minDays', kind: 'days', label: 'At least (days)', def: 0, optional: true }] },
+  { fn: 'fobReprocessPending', group: 'FOB and Faulty', label: 'FOB in reprocess', hint: 'marked for reprocess' },
+  { fn: 'faultyOpenMoreThan', group: 'FOB and Faulty', label: 'Faulty open for long', hint: 'waiting for a decision N days or more', params: [{ key: 'days', kind: 'days', label: 'At least (days)', def: 2 }] },
+]

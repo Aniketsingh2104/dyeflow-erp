@@ -22,7 +22,7 @@ interface Prefs { hidden?: string[]; widths?: Record<string, number> }
 
 export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, defaultTab, rows, columns, idOf, prefPage,
   searchFields, processOf, processNames, onRefresh, toast, legend, emptyText,
-  tab: tabProp, onTab, headerRight, searchPlaceholder, noun, codeRound, pickLabel, pickers, barExtra, defaultSort, select }: {
+  tab: tabProp, onTab, headerRight, searchPlaceholder, noun, codeRound, pickLabel, pickers, barExtra, defaultSort, select, above }: {
   code: string; color: string; title: string; subtitle: string
   kpis: { label: string; value: React.ReactNode; color?: string }[]
   // count: a fixed number instead of counting the rows · dot: a red dot (something to do)
@@ -47,6 +47,7 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
   pickLabel?: string                            // the picker next to Filter (default: Process)
   pickers?: { key: string; label: string; of: (r: any) => string }[]   // more pickers (Supplier, Type …)
   barExtra?: React.ReactNode                    // more buttons in the bar
+  above?: React.ReactNode                       // shown between the header and the bar (AI Assistant: question box and lists)
   defaultSort?: { key: string; dir: 1 | -1 }
   // tick boxes in front of the rows (the page keeps the ticked ids); the header box ticks every row shown
   select?: { ids: Set<string>; onChange: (ids: Set<string>) => void; can?: (r: any) => boolean }
@@ -149,9 +150,10 @@ export default function RecordGrid({ code, color, title, subtitle, kpis, tabs, d
         </div>
         {headerRight && <div style={{ marginLeft: 'auto' }}>{headerRight}</div>}
       </div>
-      <div className="ord-top" style={{ flexShrink: 0 }}><div className="ord-tabs">
+      {above}
+      {tabs.length > 1 && <div className="ord-top" style={{ flexShrink: 0 }}><div className="ord-tabs">
         {tabs.map(t => <button key={t.key} className={'ord-tab' + (cur.key === t.key ? ' cur' : '')} onClick={() => setTab(t.key)}><b>{t.count ?? base.filter(t.match).length}</b>{t.label}{t.dot && <span className="ord-dot" style={{ marginLeft: 5 }} />}</button>)}
-      </div></div>
+      </div></div>}
       {toast && <div style={{ flexShrink: 0, background: 'var(--success-light)', color: 'var(--success)', border: '1px solid var(--success)', borderRadius: 8, padding: '8px 14px', marginBottom: 8, fontSize: 13, fontWeight: 600 }}>{toast}</div>}
       <div className="ord-bar" style={{ flexShrink: 0 }}>
         <input className="ord-search" value={search} onChange={e => setSearch(e.target.value)} placeholder={searchPlaceholder || 'Search batch, sub prod no, order, party, colour…'} style={{ width: 310 }} />

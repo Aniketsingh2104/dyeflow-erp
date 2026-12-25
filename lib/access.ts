@@ -151,8 +151,8 @@ export const POLICY: Record<string, Record<string, Rule>> = {
   // reading / AI
   predict: { GET: 'staff', POST: 'staff' },
   context: { GET: 'staff' },
-  snapshot: { GET: { view: ['/report-agent'] } },
-  ai:      { POST: { view: ['/ai-assistant', '/report-agent', '/'] } },
+  snapshot: { GET: { view: ['/ai-assistant'] } },
+  ai:      { POST: { view: ['/ai-assistant', '/'] } },
   'ai-rag': { POST: { view: ['/ai-assistant'] } },
   'ai-embed': { GET: 'admin', POST: 'admin' },
   'ai-seed': { GET: 'admin', POST: 'admin' },

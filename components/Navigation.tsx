@@ -260,7 +260,6 @@ export default function Navigation() {
       items: [
         { name: 'Reports', path: '/reports' },
         { name: '🏭 Machine Board', path: '/machines' },
-        { name: '📊 Report Agent', path: '/report-agent' },
         { name: 'Audit Log', path: '/audit-log' },
       ]
     },
@@ -268,13 +267,6 @@ export default function Navigation() {
       label: 'AI Assistant',
       items: [
         { name: '🤖 AI Assistant', path: '/ai-assistant' },
-        { name: '💬 Chat Assistant', path: '/ai-assistant' },
-        { name: '📋 Daily Briefing', path: '/ai-assistant' },
-        { name: '🎯 Smart Assignment', path: '/ai-assistant' },
-        { name: '⚠ Faulty Analyzer', path: '/ai-assistant' },
-        { name: '⏱ Delay Predictor', path: '/ai-assistant' },
-        { name: '✏ AI Actions Agent', path: '/ai-assistant' },
-        { name: '📄 Weekly Report', path: '/ai-assistant' },
       ]
     },
     {
