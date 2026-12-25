@@ -202,12 +202,6 @@ export default function Navigation() {
       ]
     },
     {
-      label: 'Others',
-      items: [
-        { name: '⏰ Shift Management', path: '/shifts' },
-      ]
-    },
-    {
       label: 'Machines',
       items: machines.length > 0 ? machines : [{ name: 'No machines yet', path: '/setup/machine-master' }]
     },
