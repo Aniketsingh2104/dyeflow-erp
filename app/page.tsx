@@ -292,7 +292,7 @@ function ProductionHeatmap() {
         <span style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>None</span>
         {['#BAE6FD','#38BDF8','#0284C7','#0C4A6E'].map(c => <div key={c} style={{ width: 16, height: 12, background: c, borderRadius: 2 }} />)}
         <span style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>High</span>
-        <Link href="/reports/daily" style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--accent)', textDecoration: 'none', fontWeight: 600 }}>Daily Report →</Link>
+        <Link href="/reports?period=today" style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--accent)', textDecoration: 'none', fontWeight: 600 }}>Daily Report →</Link>
       </div>
     </div>
   )

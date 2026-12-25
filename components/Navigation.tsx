@@ -259,7 +259,6 @@ export default function Navigation() {
       label: 'Reports',
       items: [
         { name: 'Reports', path: '/reports' },
-        { name: '📋 Daily Summary', path: '/reports/daily' },
         { name: '🏭 Machine Board', path: '/machines' },
         { name: '📊 Report Agent', path: '/report-agent' },
         { name: 'Audit Log', path: '/audit-log' },

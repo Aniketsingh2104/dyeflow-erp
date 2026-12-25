@@ -1,7 +1,7 @@
 // Reports page: what happened in a period (lib/periodReport.ts)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { periodReport, periodOf } from '@/lib/periodReport'
+import { periodReport, periodOf, whatsappText } from '@/lib/periodReport'
 import { ymdIST } from '@/lib/istDate'
 
 const procs = [{ code: 'C', name: 'CBR', display_order: 1 }, { code: 'D', name: 'Dyeing', display_order: 2 }, { code: 'Dispatch', name: 'Dispatch', display_order: 9 }]
@@ -69,4 +69,15 @@ test('ready-made periods', () => {
   assert.deepEqual(periodOf('month', '2026-12-25'), { from: '2026-12-01', to: '2026-12-25' })
   assert.deepEqual(periodOf('lastmonth', '2027-01-10'), { from: '2026-12-01', to: '2026-12-31' })
   assert.deepEqual(periodOf('lastmonth', '2026-03-05'), { from: '2026-02-01', to: '2026-02-28' })
+})
+test('WhatsApp summary: the page\'s numbers, one day named with its weekday, empty parts left out', () => {
+  const t = whatsappText(run('2026-12-12', '2026-12-12'))
+  assert.ok(t.includes('📅 12/12/2026 (Saturday)'))
+  assert.ok(t.includes('• Steps done: *2* (170 kg)')); assert.ok(t.includes('• Dispatched: *1* (70 kg)'))
+  assert.ok(t.includes('• Dyeing: 1 step, 100 kg')); assert.ok(t.includes('• Kundan: 1 step done, 100 kg'))
+  assert.ok(t.includes('• Faulty at Dyeing — Shade: 1 (20 kg)')); assert.ok(t.includes('• FOB at Dyeing — dyeing · sample: 1 (10 kg)'))
+  const m = whatsappText(run('2026-12-01', '2026-12-31'))
+  assert.ok(m.includes('📅 01/12/2026 to 31/12/2026')); assert.ok(m.includes('• No supervisor: 1 order received'))
+  const e = whatsappText(run('2026-10-01', '2026-10-31'))
+  assert.ok(!e.includes('BY PROCESS') && !e.includes('BY SUPERVISOR') && !e.includes('FAULTY AND FOB'))
 })

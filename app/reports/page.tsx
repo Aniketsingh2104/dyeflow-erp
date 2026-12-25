@@ -9,7 +9,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import RecordGrid, { RGCol } from '@/components/RecordGrid'
 import { todayIST } from '@/lib/istDate'
-import { periodOf } from '@/lib/periodReport'
+import { periodOf, whatsappText } from '@/lib/periodReport'
 
 const kgf = (v: number) => (Math.round((v || 0) * 10) / 10).toLocaleString('en-IN')
 const dmy = (ymd: string) => ymd ? ymd.split('-').reverse().join('/') : ''
@@ -26,6 +26,10 @@ export default function ReportsPage() {
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
   const [tab, setTab] = useState('day')
+  const [wa, setWa] = useState(false)
+  const [copied, setCopied] = useState(false)
+  // a link can open a ready-made period: /reports?period=today (Dashboard → Daily summary)
+  useEffect(() => { try { const k = new URLSearchParams(window.location.search).get('period'); if (k && PERIODS.some(p => p[0] === k)) { setPkey(k); setRange(periodOf(k, todayIST())) } } catch {} }, [])
 
   const load = useCallback(async () => {
     if (!range.from || !range.to || range.from > range.to) { setErr('Pick a From date that is not after the To date.'); return }
@@ -131,11 +135,25 @@ export default function ReportsPage() {
         tabs={Object.entries(VIEWS).map(([k, v]) => ({ key: k, label: v.label, match: () => true, count: v.rows.length }))}
         defaultTab="day" tab={tab} onTab={setTab}
         rows={view.rows} columns={view.cols} idOf={view.id} prefPage={`reports-${tab}`} noun={view.noun}
-        barExtra={<button className="ord-btn" onClick={exportExcel} disabled={!rep}>⬇ Excel (all tabs)</button>}
+        barExtra={<><button className="ord-btn" onClick={exportExcel} disabled={!rep}>⬇ Excel (all tabs)</button>
+          <button className="ord-btn" onClick={() => { setCopied(false); setWa(true) }} disabled={!rep}>💬 WhatsApp summary</button></>}
         searchPlaceholder="Search…" searchFields={view.search}
         onRefresh={load}
         legend={<>Orders received = created in the period (cancelled not counted) · Steps done = marked ✓ Done on that day, with the batch&apos;s kg · Dispatched = Dispatch step marked done · Faulty / FOB = raised in the period · columns ending in “now” are today&apos;s position, not the period&apos;s</>}
         emptyText={rep ? view.empty : 'Loading…'} />
+      {wa && rep && (() => { const text = whatsappText(rep); return (
+        <div className="modal-overlay" onClick={() => setWa(false)}>
+          <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
+            <div className="modal-header"><span className="modal-title">WhatsApp summary — {rep.from === rep.to ? dmy(rep.from) : `${dmy(rep.from)} to ${dmy(rep.to)}`}</span><button className="small" onClick={() => setWa(false)}>✕</button></div>
+            <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: 12.5, lineHeight: 1.55, background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: 8, padding: '10px 14px', margin: '0 0 12px', maxHeight: 400, overflowY: 'auto' }}>{text}</pre>
+            <div className="ord-tiny" style={{ marginBottom: 10 }}>The same numbers as the page, for the period picked. *stars* show as bold in WhatsApp.</div>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button onClick={() => setWa(false)}>Close</button>
+              <button onClick={() => navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2500) }).catch(() => alert('Could not copy — select the text and copy it by hand.'))}>{copied ? '✓ Copied' : '📋 Copy for WhatsApp'}</button>
+              <a href={`https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer"><button className="primary">Open WhatsApp</button></a>
+            </div>
+          </div>
+        </div>) })()}
     </div>
   )
 }
