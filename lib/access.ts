@@ -63,6 +63,7 @@ export const POLICY: Record<string, Record<string, Rule>> = {
   leave: { GET: { view: ['/leave'] }, POST: { edit: ['/leave'] } },
   // Branch & Unit Master (Lab Indent people) · Customer Master suggestions from Lab Indents
   'lab-masters':       { GET: 'staff', POST: { edit: ['/setup/branch-unit-master'] } },
+  'reports-period':    { GET: { view: ['/reports'] } },
   'party-suggestions': { GET: 'staff', POST: { edit: ['/setup/customer-master'] } },
   orders: {
     GET: 'staff',

@@ -1,456 +1,141 @@
 'use client'
+// Reports — what happened in a period (India dates), worked out on the server
+// (GET /api/reports/period, lib/periodReport.ts):
+//   Orders received   the order's created date (cancelled orders not counted)
+//   Steps done        a process step marked ✓ Done on that day, with the batch's kg
+//   Dispatched        the batch's Dispatch step marked done
+//   Faulty / FOB      the day the record was raised
+// "now" columns (By supervisor, By party) are today's position, not the period's.
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import RecordGrid, { RGCol } from '@/components/RecordGrid'
+import { todayIST } from '@/lib/istDate'
+import { periodOf } from '@/lib/periodReport'
 
-import { useEffect, useState, useCallback } from 'react'
-import * as XLSX from 'xlsx'
-import Link from 'next/link'
-import { isFaultyOpen, isFaultyRepairing, isFaultyClosed, isFobOpen, isFobRepairing, isFobClosed } from '@/lib/recordStatus'
-import { isBatchFinished } from '@/lib/batchStatus'
-
-function StatCard({ label, value, sub, color }: { label: string; value: string | number; sub?: string; color?: string }) {
-  return (
-    <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
-      borderRadius: 10, padding: '14px 16px',
-      borderTop: color ? `3px solid ${color}` : undefined }}>
-      <div style={{ fontSize: 11, color: 'var(--text-tertiary)', fontWeight: 600,
-        textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>{label}</div>
-      <div style={{ fontSize: 28, fontWeight: 600, color: color || 'var(--text-primary)', lineHeight: 1 }}>{value}</div>
-      {sub && <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>{sub}</div>}
-    </div>
-  )
-}
-
-function SectionTitle({ children }: { children: React.ReactNode }) {
-  return (
-    <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-secondary)',
-      textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10, marginTop: 22,
-      paddingBottom: 6, borderBottom: '1px solid var(--border-light)' }}>
-      {children}
-    </div>
-  )
-}
-
-type Tab = 'overview' | 'supervisors' | 'machines' | 'faulty' | 'fob'
+const kgf = (v: number) => (Math.round((v || 0) * 10) / 10).toLocaleString('en-IN')
+const dmy = (ymd: string) => ymd ? ymd.split('-').reverse().join('/') : ''
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const dayName = (ymd: string) => DAYS[new Date(ymd + 'T00:00:00Z').getUTCDay()]
+const PERIODS: [string, string][] = [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month'], ['lastmonth', 'Last month']]
+const nil = <span className="ord-nil">·</span>
 
 export default function ReportsPage() {
-  const [data,    setData]    = useState<any>(null)
+  const today = todayIST()
+  const [pkey, setPkey] = useState('month')
+  const [range, setRange] = useState(() => periodOf('month', today))
+  const [rep, setRep] = useState<any>(null)
+  const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
-  const [tab,     setTab]     = useState<Tab>('overview')
+  const [tab, setTab] = useState('day')
 
   const load = useCallback(async () => {
+    if (!range.from || !range.to || range.from > range.to) { setErr('Pick a From date that is not after the To date.'); return }
     setLoading(true)
-    try {
-      const [ordersRes, batchesRes, machinesRes, supervisorsRes, faultyRes, fobRes] = await Promise.all([
-        fetch('/api/orders', { cache: 'no-store' }).then(r => r.json()),
-        fetch('/api/batches', { cache: 'no-store' }).then(r => r.json()),
-        fetch('/api/machines',  { cache: 'no-store' }).then(r => r.json()),
-        fetch('/api/supervisors',{ cache: 'no-store' }).then(r => r.json()),
-        fetch('/api/faulty',    { cache: 'no-store' }).then(r => r.json()),
-        fetch('/api/fob',       { cache: 'no-store' }).then(r => r.json()),
-      ])
-
-      const orders      = ordersRes.data      || []
-      const batches     = batchesRes.data     || []
-      const machines    = machinesRes.data    || []
-      const supervisors = supervisorsRes.data  || []
-      const faulty      = faultyRes.data      || []
-      const fob         = fobRes.data         || []
-
-      // Build batch map
-      const batchMap: Record<string, any[]> = {}
-      for (const b of batches) {
-        if (!batchMap[b.order_id]) batchMap[b.order_id] = []
-        batchMap[b.order_id].push(b)
-      }
-
-      // Status groups
-      const byStatus: Record<string, number> = {}
-      orders.forEach((o: any) => { byStatus[o.status || 'new'] = (byStatus[o.status || 'new'] || 0) + 1 })
-
-      // Kg stats
-      const totalKgOrdered   = orders.reduce((s: number, o: any) => s + (parseFloat(o.qty_kg) || 0), 0)
-      const totalKgDone      = orders.filter((o: any) => o.status === 'done').reduce((s: number, o: any) => s + (parseFloat(o.qty_kg) || 0), 0)
-      const totalKgInProcess = orders.filter((o: any) => ['in-process','splitting','assigned'].includes(o.status))
-                                      .reduce((s: number, o: any) => s + (parseFloat(o.qty_kg) || 0), 0)
-
-      // Batch stats
-      const activeBatches = batches.filter((b: any) => b.status === 'in-process').length
-      const doneBatches   = batches.filter((b: any) => b.status === 'done').length
-
-      // Today
-      const todayStr = new Date().toDateString()
-      const ordersToday     = orders.filter((o: any) => new Date(o.created_at).toDateString() === todayStr).length
-      const ordersThisWeek  = orders.filter((o: any) => {
-        const d = new Date(o.created_at)
-        const weekAgo = new Date(); weekAgo.setDate(weekAgo.getDate() - 7)
-        return d >= weekAgo
-      }).length
-      const ordersThisMonth = orders.filter((o: any) => {
-        const d = new Date(o.created_at)
-        const now = new Date()
-        return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()
-      }).length
-
-      // Machine loads
-      const machineStats = machines.map((m: any) => {
-        const mBatches = batches.filter((b: any) => {
-          const machine = b.machines?.name || b.machine_id
-          return machine === m.name || machine === m.id
-        })
-        const activeMBatches = mBatches.filter((b: any) => !isBatchFinished(b))
-        const loadedKg = activeMBatches.reduce((s: number, b: any) => s + (parseFloat(b.kg) || 0), 0)
-        const loadPct  = m.capacity ? Math.min(100, Math.round((loadedKg / m.capacity) * 100)) : 0
-        return { ...m, loadedKg: Math.round(loadedKg), loadPct, activeBatches: activeMBatches.length }
-      })
-
-      // Supervisor stats
-      const supervisorStats = supervisors.map((s: any) => {
-        const sOrders = orders.filter((o: any) => o.supervisor_id === s.id || o.supervisors?.name === s.name)
-        return {
-          ...s,
-          inbox:  sOrders.filter((o: any) => ['new','pending','assigned'].includes(o.status)).length,
-          active: sOrders.filter((o: any) => ['in-process','splitting'].includes(o.status)).length,
-          done:   sOrders.filter((o: any) => o.status === 'done').length,
-          total:  sOrders.length,
-        }
-      }).sort((a: any, b: any) => b.total - a.total)
-
-      // Faulty by process
-      const faultyByProcess: Record<string, number> = {}
-      faulty.forEach((r: any) => {
-        const key = r.process_code || r.faulty_type || 'Unknown'
-        faultyByProcess[key] = (faultyByProcess[key] || 0) + 1
-      })
-
-      // FOB by type
-      const fobOpen     = fob.filter(isFobOpen)          // open + sample sent (lib/recordStatus.ts)
-      const fobDyeing   = fob.filter((r: any) => r.fob_type === 'dyeing').length
-      const fobRolling  = fob.filter((r: any) => r.fob_type === 'rolling').length
-
-      setData({
-        totalOrders: orders.length, ordersToday, ordersThisWeek, ordersThisMonth,
-        byStatus,
-        totalKgOrdered: Math.round(totalKgOrdered),
-        totalKgDone:    Math.round(totalKgDone),
-        totalKgInProcess: Math.round(totalKgInProcess),
-        totalBatches: batches.length, activeBatches, doneBatches,
-        machines: machineStats,
-        supervisors: supervisorStats,
-        totalFaulty: faulty.length,
-        faultyOpen:      faulty.filter(isFaultyOpen).length,
-        faultyRepairing: faulty.filter(isFaultyRepairing).length,
-        faultyResolved:  faulty.filter(isFaultyClosed).length,
-        fobRepairing:    fob.filter(isFobRepairing).length,
-        fobApproved:     fob.filter(isFobClosed).length,
-        faultyByProcess,
-        totalFob: fob.length, fobOpen: fobOpen.length, fobDyeing, fobRolling,
-        // Raw for export
-        _orders: orders, _batches: batches, _faulty: faulty, _fob: fob,
-      })
-    } finally { setLoading(false) }
-  }, [])
-
+    const res = await fetch(`/api/reports/period?from=${range.from}&to=${range.to}`, { cache: 'no-store' }).then(r => r.json()).catch(() => null)
+    setLoading(false)
+    if (!res?.ok) { setErr(res?.error || 'Could not load — try again'); return }
+    setErr(''); setRep(res.report)
+  }, [range])
   useEffect(() => { load() }, [load])
 
-  const exportToExcel = () => {
-    if (!data) return
-    const wb   = XLSX.utils.book_new()
-    const date = new Date().toLocaleDateString('en-GB').replace(/\//g, '-')
+  const pick = (k: string) => { setPkey(k); setRange(periodOf(k, today)) }
+  const custom = (side: 'from' | 'to', v: string) => { setPkey('custom'); setRange(r => ({ ...r, [side]: v })) }
 
-    // Orders
-    const oh = ['Order #','Party','Article','Color','Qty Kg','Status','Supervisor','Created']
-    const or = data._orders.map((o: any) => [
-      o.order_number, o.party, o.article, o.color, o.qty_kg, o.status,
-      o.supervisors?.name || '-', new Date(o.created_at).toLocaleDateString('en-GB'),
-    ])
-    const wo = XLSX.utils.aoa_to_sheet([oh, ...or])
-    XLSX.utils.book_append_sheet(wb, wo, 'Orders')
+  const n = (v: number, color?: string) => v ? <span style={{ fontWeight: 700, color }}>{v.toLocaleString('en-IN')}</span> : nil
+  const kg = (v: number, color?: string) => v ? <span style={{ color }}>{kgf(v)}</span> : nil
+  // the columns every breakdown shares
+  const flow = (o: { orders?: boolean } = {}): RGCol[] => [
+    ...(o.orders === false ? [] : [
+      { key: 'orders', label: 'Orders received', width: 118, num: true, sort: (r: any) => r.orders, text: (r: any) => String(r.orders), render: (r: any) => n(r.orders) },
+      { key: 'ordersKg', label: 'Kg received', width: 108, num: true, sort: (r: any) => r.ordersKg, text: (r: any) => String(r.ordersKg), render: (r: any) => kg(r.ordersKg) },
+    ] as RGCol[]),
+    { key: 'steps', label: 'Steps done', width: 96, num: true, sort: r => r.steps, text: r => String(r.steps), title: 'process steps marked ✓ Done', render: r => n(r.steps, '#047857') },
+    { key: 'stepsKg', label: 'Kg processed', width: 108, num: true, sort: r => r.stepsKg, text: r => String(r.stepsKg), title: 'kg of the batches whose step was marked done', render: r => kg(r.stepsKg) },
+    { key: 'dispatched', label: 'Dispatched', width: 96, num: true, sort: r => r.dispatched, text: r => String(r.dispatched), title: 'batches whose Dispatch step was marked done', render: r => n(r.dispatched, '#185FA5') },
+    { key: 'dispatchedKg', label: 'Kg dispatched', width: 110, num: true, sort: r => r.dispatchedKg, text: r => String(r.dispatchedKg), render: r => kg(r.dispatchedKg) },
+    { key: 'faulty', label: 'Faulty', width: 70, num: true, sort: r => r.faulty, text: r => String(r.faulty), render: r => n(r.faulty, '#B91C1C') },
+    { key: 'faultyKg', label: 'Faulty kg', width: 90, num: true, sort: r => r.faultyKg, text: r => String(r.faultyKg), render: r => kg(r.faultyKg, '#B91C1C') },
+    { key: 'fob', label: 'FOB', width: 60, num: true, sort: r => r.fob, text: r => String(r.fob), render: r => n(r.fob, '#B45309') },
+    { key: 'fobKg', label: 'FOB kg', width: 84, num: true, sort: r => r.fobKg, text: r => String(r.fobKg), render: r => kg(r.fobKg, '#B45309') },
+  ]
+  const VIEWS: Record<string, { label: string; rows: any[]; id: (r: any) => string; cols: RGCol[]; search: (r: any) => any[]; noun: string; empty: string }> = useMemo(() => ({
+    day: { label: 'By day', rows: rep?.byDay || [], id: r => r.day, noun: 'day', empty: 'Nothing happened in this period.', search: r => [dmy(r.day), dayName(r.day)],
+      cols: [{ key: 'day', label: 'Day', width: 130, pin: true, sort: r => r.day, text: r => `${dmy(r.day)} ${dayName(r.day)}`,
+        render: r => <span><b>{dmy(r.day)}</b> <span className="ord-tiny">{dayName(r.day)}</span></span> }, ...flow()] },
+    process: { label: 'By process', rows: rep?.byProcess || [], id: r => r.code, noun: 'row', empty: 'No step was marked done and no faulty / FOB was raised in this period.', search: r => [r.name, r.code],
+      cols: [{ key: 'name', label: 'Process', width: 170, pin: true, text: r => `${r.name} ${r.code}`,
+        render: r => <div><a href={`/fms/${encodeURIComponent(r.code)}`} style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{r.name}</a> <span className="ord-tiny">{r.code}</span></div> },
+        ...flow({ orders: false }).filter(c => !c.key.startsWith('dispatched')),
+        { key: 'issuePct', label: 'Faulty + FOB %', width: 116, num: true, sort: r => r.issuePct ?? -1, text: r => r.issuePct == null ? '' : String(r.issuePct),
+          title: 'faulty + FOB kg raised at this process ÷ kg processed here in the period',
+          render: r => r.issuePct == null ? (r.faulty || r.fob ? <span className="ord-tiny">nothing processed</span> : nil)
+            : <b style={{ color: r.issuePct >= 10 ? '#B91C1C' : r.issuePct > 0 ? '#B45309' : '#047857' }}>{r.issuePct}%</b> }] },
+    supervisor: { label: 'By supervisor', rows: rep?.bySupervisor || [], id: r => r.name, noun: 'supervisor', empty: 'No supervisors.', search: r => [r.name],
+      cols: [{ key: 'name', label: 'Supervisor', width: 170, pin: true, sort: r => r.name, text: r => r.name, render: r => <b>{r.name}</b> }, ...flow(),
+        { key: 'waitingNow', label: 'Waiting now', width: 100, num: true, sort: r => r.waitingNow, text: r => String(r.waitingNow), title: 'orders today: new, assigned or on hold — not the period', render: r => n(r.waitingNow, '#B45309') },
+        { key: 'runningNow', label: 'Running now', width: 100, num: true, sort: r => r.runningNow, text: r => String(r.runningNow), title: 'orders today: splitting or in process — not the period', render: r => n(r.runningNow) }] },
+    party: { label: 'By party', rows: rep?.byParty || [], id: r => r.party, noun: 'row', empty: 'No parties.', search: r => [r.party],
+      cols: [{ key: 'party', label: 'Party', width: 250, pin: true, sort: r => r.party, text: r => r.party, render: r => <b>{r.party}</b> }, ...flow(),
+        { key: 'openKgNow', label: 'Open kg now', width: 110, num: true, sort: r => r.openKgNow, text: r => String(r.openKgNow), title: 'kg of this party’s orders not done or cancelled today — not the period', render: r => kg(r.openKgNow) }] },
+    issues: { label: 'Faulty and FOB', rows: rep?.issues || [], id: r => `${r.kind}|${r.code}|${r.type}`, noun: 'line', empty: 'No faulty or FOB was raised in this period.', search: r => [r.kind, r.process, r.code, r.type],
+      cols: [{ key: 'kind', label: 'Record', width: 90, pin: true, sort: r => r.kind, text: r => r.kind, render: r => <span className={'spl-stg ' + (r.kind === 'Faulty' ? 'bad' : 'wait')}>{r.kind}</span> },
+        { key: 'process', label: 'Raised at', width: 150, sort: r => r.process, text: r => `${r.process} ${r.code}`, render: r => <span><b>{r.process}</b> <span className="ord-tiny">{r.code}</span></span> },
+        { key: 'type', label: 'Type', width: 220, sort: r => r.type, text: r => r.type },
+        { key: 'n', label: 'Count', width: 76, num: true, sort: r => r.n, text: r => String(r.n), render: r => n(r.n) },
+        { key: 'kg', label: 'Kg', width: 96, num: true, sort: r => r.kg, text: r => String(r.kg), render: r => kg(r.kg) },
+        { key: 'open', label: 'Open now', width: 90, num: true, sort: r => r.open, text: r => String(r.open), title: 'waiting for a decision today', render: r => n(r.open, '#B91C1C') },
+        { key: 'repairing', label: 'In repair now', width: 104, num: true, sort: r => r.repairing, text: r => String(r.repairing), render: r => n(r.repairing, '#B45309') },
+        { key: 'closed', label: 'Closed', width: 80, num: true, sort: r => r.closed, text: r => String(r.closed), render: r => n(r.closed, '#047857') }] },
+  }), [rep])   // eslint-disable-line react-hooks/exhaustive-deps
+  const view = VIEWS[tab] || VIEWS.day
+  const t = rep?.totals || {}
 
-    // Summary
-    const ws = XLSX.utils.aoa_to_sheet([
-      ['DyeFlow ERP — Report'],
-      ['Generated:', new Date().toLocaleString('en-GB')],
-      [''],
-      ['Total Orders', data.totalOrders],
-      ['Total Kg Ordered', data.totalKgOrdered],
-      ['Kg Done', data.totalKgDone],
-      ['Kg In Process', data.totalKgInProcess],
-      ['Total Batches', data.totalBatches],
-      ['Open Faulty (waiting for decision)', data.faultyOpen],
-      ['Faulty in Repair', data.faultyRepairing],
-      ['Faulty Resolved', data.faultyResolved],
-      ['Open FOB (incl. sample sent)', data.fobOpen],
-      ['FOB in Repair', data.fobRepairing],
-      ['FOB Approved', data.fobApproved],
-    ])
-    XLSX.utils.book_append_sheet(wb, ws, 'Summary')
-
-    XLSX.writeFile(wb, `DyeFlow-Report-${date}.xlsx`)
+  const exportExcel = async () => {
+    if (!rep) return
+    const XLSX = await import('xlsx')
+    const wb = XLSX.utils.book_new()
+    const sums = (r: any, o = true) => ({ ...(o ? { 'Orders received': r.orders, 'Kg received': r.ordersKg } : {}), 'Steps done': r.steps, 'Kg processed': r.stepsKg,
+      Dispatched: r.dispatched, 'Kg dispatched': r.dispatchedKg, Faulty: r.faulty, 'Faulty kg': r.faultyKg, FOB: r.fob, 'FOB kg': r.fobKg })
+    const sheet = (name: string, rows: any[]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{ '': 'Nothing in this period' }]), name)
+    sheet('Summary', [{ Period: `${dmy(rep.from)} to ${dmy(rep.to)}`, ...sums(t) }])
+    sheet('By day', rep.byDay.map((r: any) => ({ Day: dmy(r.day), Weekday: dayName(r.day), ...sums(r) })))
+    sheet('By process', rep.byProcess.map((r: any) => ({ Process: r.name, Code: r.code, 'Steps done': r.steps, 'Kg processed': r.stepsKg, Faulty: r.faulty, 'Faulty kg': r.faultyKg, FOB: r.fob, 'FOB kg': r.fobKg, 'Faulty + FOB %': r.issuePct ?? '' })))
+    sheet('By supervisor', rep.bySupervisor.map((r: any) => ({ Supervisor: r.name, ...sums(r), 'Waiting now': r.waitingNow, 'Running now': r.runningNow })))
+    sheet('By party', rep.byParty.map((r: any) => ({ Party: r.party, ...sums(r), 'Open kg now': r.openKgNow })))
+    sheet('Faulty and FOB', rep.issues.map((r: any) => ({ Record: r.kind, 'Raised at': r.process, Code: r.code, Type: r.type, Count: r.n, Kg: r.kg, 'Open now': r.open, 'In repair now': r.repairing, Closed: r.closed })))
+    XLSX.writeFile(wb, `DyeFlow-report-${rep.from}-to-${rep.to}.xlsx`)
   }
 
-  const tabStyle = (t: Tab) => ({
-    padding: '7px 16px', fontSize: 13, fontWeight: tab === t ? 600 : 400,
-    border: 'none', borderRadius: 6, cursor: 'pointer',
-    background: tab === t ? 'var(--accent)' : 'var(--bg-secondary)',
-    color: tab === t ? '#fff' : 'var(--text-secondary)',
-  })
-
-  const statusColors: Record<string, string> = {
-    new: '#EF9F27', pending: '#EF9F27', assigned: '#185FA5', splitting: '#3C3489',
-    'in-process': '#185FA5', done: '#1D9E75', hold: '#A32D2D'
-  }
-
-  if (loading) return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
-      height: '60vh', color: 'var(--text-tertiary)', fontSize: 14 }}>
-      Loading reports…
-    </div>
-  )
-
-  if (!data) return (
-    <div style={{ textAlign: 'center', padding: 60, color: 'var(--text-tertiary)', fontSize: 14 }}>
-      No data yet.
-    </div>
-  )
+  const pb = (on: boolean): React.CSSProperties => ({ padding: '5px 11px', fontSize: 12, fontWeight: on ? 700 : 500, borderRadius: 7, cursor: 'pointer',
+    border: '1px solid ' + (on ? 'var(--accent)' : 'var(--border-light)'), background: on ? 'var(--accent)' : 'var(--bg-primary)', color: on ? '#fff' : 'var(--text-secondary)' })
+  const two = (a: number, b: number) => <span>{(a || 0).toLocaleString('en-IN')} <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)' }}>· {kgf(b)} kg</span></span>
 
   return (
     <div className="content" style={{ padding: '16px 20px' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <div style={{ fontSize: 16, fontWeight: 700 }}>Reports & Analytics</div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Link href="/reports/daily"><button className="small">📋 Daily Report</button></Link>
-          <button className="small" onClick={load}>⟳ Refresh</button>
-          <button className="small" style={{ background: 'var(--success)', color: '#fff', border: 'none', fontWeight: 600 }}
-            onClick={exportToExcel}>⬇ Export xlsx</button>
-        </div>
+      {/* period */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 12, background: 'var(--bg-primary)', border: '1px solid var(--border-light)', borderRadius: 10, padding: '8px 12px' }}>
+        <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginRight: 4 }}>Period</span>
+        {PERIODS.map(([k, l]) => <button key={k} style={pb(pkey === k)} onClick={() => pick(k)}>{l}</button>)}
+        <span style={{ width: 1, height: 22, background: 'var(--border-light)', margin: '0 6px' }} />
+        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>From</span>
+        <input type="date" value={range.from} max={range.to || today} onChange={e => custom('from', e.target.value)} style={{ width: 150, fontSize: 12, padding: '4px 8px', borderColor: pkey === 'custom' ? 'var(--accent)' : undefined }} />
+        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>To</span>
+        <input type="date" value={range.to} min={range.from} max={today} onChange={e => custom('to', e.target.value)} style={{ width: 150, fontSize: 12, padding: '4px 8px', borderColor: pkey === 'custom' ? 'var(--accent)' : undefined }} />
+        {loading && <span className="ord-tiny" style={{ marginLeft: 6 }}>Loading…</span>}
       </div>
-
-      {/* Tabs */}
-      <div style={{ display: 'flex', gap: 6, marginBottom: 16, flexWrap: 'wrap' }}>
-        {(['overview','supervisors','machines','faulty','fob'] as Tab[]).map(t => (
-          <button key={t} style={tabStyle(t)} onClick={() => setTab(t)}>
-            {{ overview: '📊 Overview', supervisors: '👷 Supervisors',
-               machines: '⚙ Machines', faulty: '⚠ Faulty', fob: '📦 FOB' }[t]}
-          </button>
-        ))}
-      </div>
-
-      {/* ── OVERVIEW ────────────────────────────────────────────────────────── */}
-      {tab === 'overview' && (
-        <>
-          <SectionTitle>Orders</SectionTitle>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 10, marginBottom: 4 }}>
-            <StatCard label="Total Orders"  value={data.totalOrders} />
-            <StatCard label="Today"         value={data.ordersToday}     color="#185FA5" />
-            <StatCard label="This Week"     value={data.ordersThisWeek}  color="#3C3489" />
-            <StatCard label="This Month"    value={data.ordersThisMonth} color="#1D9E75" />
-          </div>
-
-          <SectionTitle>Status Breakdown</SectionTitle>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6,1fr)', gap: 10, marginBottom: 4 }}>
-            {['new','pending','assigned','in-process','done','hold'].map(s => (
-              <StatCard key={s} label={s.replace('-',' ')} value={data.byStatus[s] || 0} color={statusColors[s]} />
-            ))}
-          </div>
-
-          <SectionTitle>Production</SectionTitle>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 10, marginBottom: 4 }}>
-            <StatCard label="Total Kg Ordered"  value={`${data.totalKgOrdered.toLocaleString()} Kg`} />
-            <StatCard label="Kg In Process"     value={`${data.totalKgInProcess.toLocaleString()} Kg`} color="#185FA5" />
-            <StatCard label="Kg Completed"      value={`${data.totalKgDone.toLocaleString()} Kg`}      color="#1D9E75" />
-          </div>
-
-          <SectionTitle>Batches</SectionTitle>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 10 }}>
-            <StatCard label="Total Batches"  value={data.totalBatches} />
-            <StatCard label="Active Batches" value={data.activeBatches} color="#185FA5" />
-            <StatCard label="Done Batches"   value={data.doneBatches}   color="#1D9E75" />
-          </div>
-
-          {data.totalKgOrdered > 0 && (
-            <div style={{ marginTop: 16, background: 'var(--bg-primary)',
-              border: '1px solid var(--border-light)', borderRadius: 10, padding: '14px 16px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12,
-                fontWeight: 600, marginBottom: 8 }}>
-                <span>Overall Completion</span>
-                <span style={{ color: 'var(--accent)' }}>
-                  {Math.round((data.totalKgDone / data.totalKgOrdered) * 100)}%
-                </span>
-              </div>
-              <div style={{ background: 'var(--bg-secondary)', borderRadius: 20, height: 10, overflow: 'hidden' }}>
-                <div style={{ width: `${Math.min(100, Math.round((data.totalKgDone / data.totalKgOrdered) * 100))}%`,
-                  height: '100%', background: 'var(--accent)', borderRadius: 20 }} />
-              </div>
-            </div>
-          )}
-        </>
-      )}
-
-      {/* ── SUPERVISORS ─────────────────────────────────────────────────────── */}
-      {tab === 'supervisors' && (
-        <>
-          <SectionTitle>Supervisor Workload</SectionTitle>
-          {data.supervisors.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 40, color: 'var(--text-tertiary)' }}>
-              No supervisors. Go to Setup → Supervisor Master.
-            </div>
-          ) : (
-            <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
-              borderRadius: 10, overflow: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                <thead style={{ background: 'var(--bg-secondary)' }}>
-                  <tr>
-                    {['Supervisor','Inbox','Active','Done','Total','Workload'].map(h => (
-                      <th key={h} style={{ padding: '9px 14px', textAlign: 'left', fontSize: 10,
-                        fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
-                        letterSpacing: '0.05em', borderBottom: '1px solid var(--border-light)' }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.supervisors.map((sup: any, i: number) => (
-                    <tr key={sup.id || i} style={{
-                      background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
-                      borderBottom: '1px solid var(--border-light)' }}>
-                      <td style={{ ...td, fontWeight: 600 }}>{sup.name}</td>
-                      <td style={td}>
-                        <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 12,
-                          background: 'var(--warning-light)', color: 'var(--warning)' }}>{sup.inbox}</span>
-                      </td>
-                      <td style={td}>
-                        <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 12,
-                          background: 'var(--accent-light)', color: 'var(--accent)' }}>{sup.active}</span>
-                      </td>
-                      <td style={td}>
-                        <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 12,
-                          background: 'var(--success-light)', color: 'var(--success)' }}>{sup.done}</span>
-                      </td>
-                      <td style={{ ...td, fontWeight: 600 }}>{sup.total}</td>
-                      <td style={td}>
-                        <div style={{ background: 'var(--bg-secondary)', borderRadius: 20, height: 6, overflow: 'hidden', minWidth: 80 }}>
-                          <div style={{ width: `${sup.total > 0 ? Math.round((sup.done / sup.total) * 100) : 0}%`,
-                            height: '100%', background: 'var(--accent)', borderRadius: 20 }} />
-                        </div>
-                        <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 2 }}>
-                          {sup.total > 0 ? Math.round((sup.done / sup.total) * 100) : 0}%
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </>
-      )}
-
-      {/* ── MACHINES ────────────────────────────────────────────────────────── */}
-      {tab === 'machines' && (
-        <>
-          <SectionTitle>Machine Utilization</SectionTitle>
-          {data.machines.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 40, color: 'var(--text-tertiary)' }}>
-              No machines. Go to Setup → Machine Master.
-            </div>
-          ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px,1fr))', gap: 12 }}>
-              {data.machines.map((m: any) => (
-                <div key={m.id} style={{ background: 'var(--bg-primary)',
-                  border: '1px solid var(--border-light)', borderRadius: 10, padding: '14px 16px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                    <span style={{ fontSize: 14, fontWeight: 600 }}>{m.name}</span>
-                    <span style={{ fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 12,
-                      background: m.status === 'running' ? 'var(--success-light)' : 'var(--bg-secondary)',
-                      color: m.status === 'running' ? 'var(--success)' : 'var(--text-tertiary)' }}>
-                      {m.status || 'idle'}
-                    </span>
-                  </div>
-                  <div style={{ background: 'var(--bg-secondary)', borderRadius: 20, height: 8, overflow: 'hidden', marginBottom: 6 }}>
-                    <div style={{ width: `${m.loadPct}%`, height: '100%', borderRadius: 20,
-                      background: m.loadPct > 80 ? 'var(--danger)' : m.loadPct > 50 ? 'var(--warning)' : 'var(--success)' }} />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-tertiary)' }}>
-                    <span>{m.loadedKg} / {m.capacity} Kg</span>
-                    <span style={{ fontWeight: 600, color: m.loadPct > 80 ? 'var(--danger)' : 'var(--text-secondary)' }}>
-                      {m.loadPct}% · {m.activeBatches} batches
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-
-      {/* ── FAULTY ──────────────────────────────────────────────────────────── */}
-      {tab === 'faulty' && (
-        <>
-          <SectionTitle>Faulty Summary</SectionTitle>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 10, marginBottom: 16 }}>
-            <StatCard label="Total Faulty" value={data.totalFaulty} />
-            <StatCard label="Open"         value={data.faultyOpen}      color={data.faultyOpen > 0 ? 'var(--danger)' : undefined} />
-            <StatCard label="In Repair"    value={data.faultyRepairing} color={data.faultyRepairing > 0 ? 'var(--warning)' : undefined} />
-            <StatCard label="Resolved"     value={data.faultyResolved}  color="var(--success)" />
-          </div>
-          {Object.keys(data.faultyByProcess).length > 0 && (
-            <>
-              <SectionTitle>By Process / Type</SectionTitle>
-              <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-light)',
-                borderRadius: 10, overflow: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                  <thead style={{ background: 'var(--bg-secondary)' }}>
-                    <tr>
-                      {['Process / Type','Count','Share'].map(h => (
-                        <th key={h} style={{ padding: '9px 14px', textAlign: 'left', fontSize: 10,
-                          fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase',
-                          letterSpacing: '0.05em', borderBottom: '1px solid var(--border-light)' }}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(data.faultyByProcess)
-                      .sort(([,a],[,b]) => (b as number) - (a as number))
-                      .map(([key, count], i) => (
-                        <tr key={key} style={{
-                          background: i % 2 === 0 ? 'var(--bg-primary)' : 'var(--bg-secondary)',
-                          borderBottom: '1px solid var(--border-light)' }}>
-                          <td style={{ ...td, fontWeight: 500 }}>{key}</td>
-                          <td style={td}>
-                            <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 12,
-                              background: 'var(--danger-light)', color: 'var(--danger)' }}>{count as number}</span>
-                          </td>
-                          <td style={{ ...td, fontSize: 11 }}>
-                            {Math.round((count as number) / data.totalFaulty * 100)}%
-                          </td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </>
-      )}
-
-      {/* ── FOB ─────────────────────────────────────────────────────────────── */}
-      {tab === 'fob' && (
-        <>
-          <SectionTitle>FOB Summary</SectionTitle>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 10, marginBottom: 16 }}>
-            <StatCard label="Total FOB"    value={data.totalFob}  />
-            <StatCard label="Open / Sent"  value={data.fobOpen}   color={data.fobOpen > 0 ? 'var(--danger)' : undefined} />
-            <StatCard label="In Repair"    value={data.fobRepairing} color={data.fobRepairing > 0 ? 'var(--warning)' : undefined} />
-            <StatCard label="Approved"     value={data.fobApproved}  color="var(--success)" />
-            <StatCard label="Dyeing FOB"   value={data.fobDyeing}  color="var(--accent)" />
-            <StatCard label="Rolling FOB"  value={data.fobRolling} color="var(--purple)" />
-          </div>
-          <div style={{ textAlign: 'center', marginTop: 20 }}>
-            <Link href="/fob"><button className="primary">View All FOB Records →</button></Link>
-          </div>
-        </>
-      )}
+      {err && <div style={{ background: '#FEE2E2', border: '1px solid #FCA5A5', color: '#991B1B', borderRadius: 8, padding: '8px 12px', fontSize: 12, fontWeight: 600, marginBottom: 10 }}>{err}</div>}
+      <RecordGrid key={tab} code="RP" color="#4338CA" title="Reports"
+        subtitle={rep ? `${dmy(rep.from)} to ${dmy(rep.to)} · India dates` : 'Pick a period'}
+        kpis={[{ label: 'Orders received', value: two(t.orders, t.ordersKg) }, { label: 'Steps done', value: two(t.steps, t.stepsKg), color: '#047857' },
+          { label: 'Dispatched', value: two(t.dispatched, t.dispatchedKg), color: '#185FA5' },
+          { label: 'Faulty raised', value: two(t.faulty, t.faultyKg), color: t.faulty ? '#B91C1C' : undefined }, { label: 'FOB raised', value: two(t.fob, t.fobKg), color: t.fob ? '#B45309' : undefined }]}
+        tabs={Object.entries(VIEWS).map(([k, v]) => ({ key: k, label: v.label, match: () => true, count: v.rows.length }))}
+        defaultTab="day" tab={tab} onTab={setTab}
+        rows={view.rows} columns={view.cols} idOf={view.id} prefPage={`reports-${tab}`} noun={view.noun}
+        barExtra={<button className="ord-btn" onClick={exportExcel} disabled={!rep}>⬇ Excel (all tabs)</button>}
+        searchPlaceholder="Search…" searchFields={view.search}
+        onRefresh={load}
+        legend={<>Orders received = created in the period (cancelled not counted) · Steps done = marked ✓ Done on that day, with the batch&apos;s kg · Dispatched = Dispatch step marked done · Faulty / FOB = raised in the period · columns ending in “now” are today&apos;s position, not the period&apos;s</>}
+        emptyText={rep ? view.empty : 'Loading…'} />
     </div>
   )
 }
-
-const td: React.CSSProperties = { padding: '10px 14px', fontSize: 12, color: 'var(--text-primary)' }
